@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "agent": {
+      "command": "C:\\Users\\user\\agent-runtime\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\Users\\user\\agent-runtime\\memory_mcp\\server.py"],
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    },
+    "papers": {
+      "command": "C:\\Users\\user\\agent-runtime\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "paper_search_mcp.server"],
+      "env": {
+        "PYTHONUTF8": "1",
+        "PAPER_SEARCH_MCP_UNPAYWALL_EMAIL": "agent@example.com"
+      }
+    }
+  }
+}

@@ -1,0 +1,70 @@
+[
+  {
+    "name": "daily-summary",
+    "at": "23:20",
+    "window_min": 120,
+    "kind": "housekeeping",
+    "task": "daily_summary"
+  },
+  {
+    "name": "prune-transcripts",
+    "at": "23:30",
+    "window_min": 120,
+    "kind": "housekeeping",
+    "task": "prune_cap_transcripts",
+    "needs_model": false
+  },
+  {
+    "name": "reindex",
+    "at": "23:35",
+    "window_min": 120,
+    "kind": "script",
+    "script": "scripts/reindex.ps1"
+  },
+  {
+    "name": "nightly-sync",
+    "at": "23:45",
+    "window_min": 120,
+    "kind": "housekeeping",
+    "task": "nightly_sync",
+    "needs_model": false
+  },
+  {
+    "name": "weekly-summary",
+    "at": "00:30",
+    "window_min": 600,
+    "days": [
+      0
+    ],
+    "kind": "housekeeping",
+    "task": "weekly_summary"
+  },
+  {
+    "name": "monthly-summary",
+    "at": "01:00",
+    "window_min": 600,
+    "dom": 1,
+    "kind": "housekeeping",
+    "task": "monthly_summary"
+  },
+  {
+    "name": "proposals-digest",
+    "at": "09:05",
+    "window_min": 600,
+    "days": [
+      0
+    ],
+    "kind": "housekeeping",
+    "task": "proposals_digest"
+  },
+  {
+    "name": "skill-mining",
+    "at": "01:30",
+    "window_min": 600,
+    "days": [
+      6
+    ],
+    "kind": "housekeeping",
+    "task": "skill_mining"
+  }
+]

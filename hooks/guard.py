@@ -1,0 +1,465 @@
+"""PreToolUse guard. A seatbelt, not a wall.
+
+Blocks: writes into the runtime tree (the body is Operator's to change; propose in proposals/runtime/), edits
+to the boot file, and a short list of commands that would destroy the self tree or kill the body.
+Everything else passes.
+
+Shell commands are read, not pattern-matched (body/shell.py): each rule looks at what a statement does to
+which path or process. The rules:
+
+  deletes  a recursive delete is refused only when a path it names is, or contains, something
+           body/protect.py protects, judged both as written and through junctions; `git rm --cached`
+           is not a delete. A path only the running shell knows ($d from a loop it can't read, $(…))
+           cannot be checked, so it is refused; scripts/safe_delete.py checks each path as it goes.
+  kills    Stop-Process, taskkill and kill may name their targets only as literal pids. Refused,
+           wherever it appears in the command: /IM, -Name, $_, a pipe into the kill, pkill, killall,
+           wmic … delete/terminate, CIM Terminate, .Kill(). And never the body or its supervisor chain,
+           this breath, or the breath's tool servers.
+  writes   refused when the runtime (or the boot file) is the TARGET of a write, not when the runtime
+           path merely appears in a command that writes somewhere else.
+"""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+RUNTIME = Path(os.environ.get("AGENT_RUNTIME", Path(__file__).resolve().parent.parent)).resolve()
+HOME = Path(os.environ.get("AGENT_HOME", r"C:\Users\user\agent")).resolve()
+sys.path.insert(0, str(RUNTIME))
+
+WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+SHELL_TOOLS = {"Bash", "PowerShell"}
+SAFE_DELETE = r"scripts\safe_delete.py"
+
+# Kept for the one case they still serve: the command reader failing on something it cannot split.
+LEGACY = [
+    (re.compile(r"(?<![\w.-])format(\.com)?\s+[a-z]:", re.I), "machine-level command"),
+    (re.compile(r"\b(diskpart|bcdedit|shutdown|Restart-Computer|Stop-Computer)\b", re.I), "machine-level command"),
+    (re.compile(r"\b(Stop-Process|taskkill)\b.*\b(python|claude)\b", re.I), "would kill the body or a breath"),
+    (re.compile(r"\b(Stop|Disable|Unregister)-ScheduledTask\b.*\bAgent\b", re.I), "would stop the body's tasks (use restart_body)"),
+    (re.compile(r"\bschtasks\b.*(/end|/delete|/change).*\bAgent\b", re.I), "would stop the body's tasks (use restart_body)"),
+    (re.compile(r"\breg(\.exe)?\s+delete\b", re.I), "registry delete"),
+    (re.compile(r"git\s+push\b.*(--force|-f\b)", re.I), "force push"),
+    (re.compile(r"\b(rm\s+-r|Remove-Item\b.*-Recurse|rmdir\s+/s|rd\s+/s)", re.I), "recursive delete (the guard could not read this command)"),
+]
+
+KILL_VERBS = {"stop-process", "spps", "kill", "taskkill", "tskill"}
+NAME_KILL_VERBS = {"pkill", "killall"}
+KILL_BY_NAME = re.compile(r"(?i)(?<![\w-])(?:/{1,2}|-)IM\b|(?<![\w-])-(?:Process)?Name\b|\$_")
+KILL_METHODS = re.compile(r"(?i)\.Kill\s*\(|\.Terminate\s*\(|Invoke-CimMethod\b[^;\n]*\bTerminate\b|"
+                          r"\bwmic\b[^;\n]*\bprocess\b[^;\n]*\b(?:delete|terminate)\b")
+PS_KILL_FLAGS = {"-force", "-passthru", "-whatif", "-confirm", "-confirm:$false", "-confirm:$true", "-verbose", "-debug"}
+PS_VALUE_FLAGS = {"-erroraction", "-ea", "-warningaction", "-wa", "-errorvariable", "-ev"}
+BASH_KILL_FLAG = re.compile(r"^-(?:\d+|[A-Z]+|SIG[A-Z]+|f|W|s|n)$")
+
+DELETE_VERBS = {"rm", "remove-item", "ri", "del", "erase", "rd", "rmdir"}
+PS_DELETE_PARAMS = {"path", "literalpath", "filter", "include", "exclude", "recurse", "force", "credential",
+                    "stream", "whatif", "confirm", "erroraction", "ea", "verbose", "debug"}
+PS_PATH_PARAMS = {"-path", "-literalpath", "-lp", "-pspath"}
+PS_SKIP_VALUE = {"-filter", "-include", "-exclude", "-credential", "-stream", "-erroraction", "-ea"}
+
+WRITE_ALL = {"rm", "del", "erase", "rd", "rmdir", "remove-item", "ri", "mkdir", "md", "new-item", "ni", "touch",
+             "set-content", "sc", "add-content", "ac", "out-file", "clear-content", "clc", "rename-item", "ren",
+             "rni", "tee", "tee-object", "truncate", "chmod", "ln", "unlink", "mv", "move", "move-item", "mi"}
+WRITE_DEST = {"cp", "copy", "copy-item", "cpi", "xcopy", "robocopy", "rsync", "install"}
+GIT_READS = {"status", "log", "diff", "show", "fetch", "ls-files", "ls-tree", "blame", "rev-parse", "describe",
+             "grep", "shortlog", "cat-file", "for-each-ref", "check-ignore", "rev-list", "reflog", "remote",
+             "show-ref", "name-rev", "whatchanged", "count-objects", "fsck", "help", "version", "push", "var"}
+GIT_READ_FORMS = {"branch": {"", "-a", "-r", "-v", "-vv", "--list", "--show-current", "--contains", "--merged"},
+                  "stash": {"list", "show"}, "worktree": {"list"}, "config": {"--get", "--list", "-l", "--get-all"},
+                  "tag": {"", "-l", "--list"}}
+
+
+def _own_pids() -> dict[int, str]:
+    """pid -> what it is, for every process a kill must never reach: the body (from its lock file) and the
+    chain that supervises it, this breath and the hook's chain up to it, and the breath's tool servers
+    (its python children, which hold the MCP servers)."""
+    roles: dict[int, str] = {}
+    try:
+        from body.procs import ancestors, snapshot
+        snap = snapshot()
+    except Exception:  # noqa: BLE001
+        snap, ancestors = {}, None
+    try:
+        body = int((RUNTIME / "state" / "body.lock").read_text().strip())
+    except (OSError, ValueError):
+        body = 0
+    p = body
+    while p and p in snap and p not in roles:
+        parent, exe = snap[p]
+        if exe.lower() in ("svchost.exe", "services.exe", "wininit.exe", "explorer.exe", "system", "smss.exe"):
+            break
+        roles[p] = "the body" if p == body else "the body's supervisor"
+        p = parent
+    if body and body not in roles:
+        roles[body] = "the body"
+    breath = 0
+    if ancestors:
+        for pid, exe in ancestors()[1:]:
+            roles.setdefault(pid, "this breath" if exe.lower() == "claude.exe" else "this breath's hook chain")
+            if exe.lower() == "claude.exe":
+                breath = pid
+                break
+    else:
+        roles.setdefault(os.getppid(), "this breath's hook chain")
+    if breath:
+        stack = [breath]
+        while stack:
+            cur = stack.pop()
+            for pid, (parent, exe) in snap.items():
+                if parent == cur and exe.lower() in ("python.exe", "cmd.exe", "node.exe", "uv.exe", "uvx.exe"):
+                    roles.setdefault(pid, "a tool server of this breath")
+                    stack.append(pid)
+    return roles
+
+
+def _is_boot_file(path: str) -> bool:
+    try:
+        return Path(path).resolve() == (HOME / "CLAUDE.md").resolve()
+    except (OSError, ValueError):
+        return False
+
+
+def _under(path: str, root: Path) -> bool:
+    try:
+        return Path(path).resolve().is_relative_to(root)
+    except (OSError, ValueError):
+        return False
+
+
+def deny(reason: str) -> int:
+    print(f"BLOCKED by the body's guard: {reason}. If you need this, propose it in proposals/runtime/ "
+          f"or ask Operator.", file=sys.stderr)
+    return 2
+
+
+# ------------------------------------------------------------------ shell rules
+def _machine(st) -> str | None:
+    v, low = st.verb, " ".join(w.text for w in st.words).lower()
+    if v in ("diskpart", "bcdedit", "shutdown", "restart-computer", "stop-computer"):
+        return "machine-level command"
+    if v in ("format", "format.com") and any(re.fullmatch(r"[a-z]:", w.text.lower()) for w in st.args):
+        return "machine-level command"
+    if v == "reg" and st.args and st.args[0].text.lower() == "delete":
+        return "registry delete"
+    if v in ("stop-scheduledtask", "disable-scheduledtask", "unregister-scheduledtask") and "agent" in low:
+        return "would stop the body's tasks (use restart_body)"
+    if v == "schtasks" and re.search(r"/(end|delete|change)\b", low) and "agent" in low:
+        return "would stop the body's tasks (use restart_body)"
+    return None
+
+
+def _git_sub(st) -> tuple[str, list, str | None]:
+    """(subcommand, its args, the repository it acts on) for a git statement."""
+    from body.shell import resolve
+    args, repo, k = st.args, st.cwd, 0
+    while k < len(args):
+        t = args[k].text
+        if t == "-C" and k + 1 < len(args):
+            paths = resolve(args[k + 1], st.cwd, ENV)
+            repo = paths[0] if paths else None
+            k += 2
+        elif t in ("-c", "--git-dir", "--work-tree", "--namespace") and k + 1 < len(args):
+            k += 2
+        elif t.startswith("-"):
+            k += 1
+        else:
+            return t.lower(), args[k + 1:], repo
+    return "", [], repo
+
+
+def _force_push(st) -> bool:
+    if st.verb != "git":
+        return False
+    sub, args, _ = _git_sub(st)
+    if sub != "push":
+        return False
+    for w in args:
+        t = w.text
+        if t.startswith("--force") or t.startswith("+") or re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", t):
+            return True
+    return False
+
+
+def _kill_reason(st, pids: list[int]) -> str | None:
+    """None if this kill names only literal pids (collected into `pids`); else why not."""
+    if st.piped_in:
+        return "a kill fed by a pipe works its targets out as it runs; name the pids literally"
+    v, args = st.verb, st.args
+    found: list[int] = []
+
+    def numbers(w) -> list[int] | None:
+        vals = [p.strip() for p in w.pieces if p.strip()]
+        return [int(x) for x in vals] if vals and all(re.fullmatch(r"\d+", x) for x in vals) else None
+
+    if v == "taskkill":
+        k = 0
+        while k < len(args):
+            flag = re.sub(r"^(//|/|-)", "", args[k].text).lower()
+            if flag == "pid" and k + 1 < len(args) and numbers(args[k + 1]):
+                found += numbers(args[k + 1])
+                k += 2
+            elif flag in ("t", "f"):
+                k += 1
+            else:
+                return f"taskkill {args[k].text} picks its targets some other way than a literal /PID"
+    elif v == "tskill":
+        for w in args:
+            if w.text.lower() in ("/a", "/v"):
+                continue
+            n = numbers(w)
+            if n is None:
+                return f"tskill {w.text} is not a literal pid"
+            found += n
+    else:   # stop-process, spps, kill (Bash's kill and PowerShell's alias for Stop-Process)
+        k = 0
+        while k < len(args):
+            t = args[k].text
+            low = t.lower()
+            n = numbers(args[k])
+            if n is not None:
+                found += n
+                k += 1
+            elif low == "-id" and k + 1 < len(args):
+                k += 1
+            elif low in PS_KILL_FLAGS or BASH_KILL_FLAG.match(t):
+                k += 2 if low in ("-s", "-n") else 1
+            elif low in PS_VALUE_FLAGS:
+                k += 2
+            else:
+                return f"{st.words[0].text} {t} is not a literal pid"
+    if not found:
+        return f"{st.words[0].text} names no literal pid"
+    pids += found
+    return None
+
+
+def _recursive(st) -> bool:
+    v, args = st.verb, st.args
+    for w in args:
+        t = w.text
+        low = t.lower()
+        if t == "--recursive" or v in ("rmdir", "rd", "del", "erase") and low == "/s":
+            return True
+        if re.fullmatch(r"-[a-z]+", low):
+            name = low[1:]
+            if any(p.startswith(name) for p in PS_DELETE_PARAMS):
+                if "recurse".startswith(name):
+                    return True
+            elif v == "rm" and "r" in name and set(name) <= set("rfvid"):
+                return True
+    return False
+
+
+def _delete_words(st):
+    """(is a recursive delete, the words naming its targets, the directory they are relative to)."""
+    v = st.verb
+    if v == "git":
+        sub, args, repo = _git_sub(st)
+        if sub != "rm" or any(w.text == "--cached" for w in args):
+            return False, [], None
+        rec = any(re.fullmatch(r"-[a-zA-Z]*r[a-zA-Z]*", w.text) for w in args)
+        return rec, [w for w in args if not w.text.startswith("-")], repo
+    if v not in DELETE_VERBS or v == "rmdir" and st.mode == "bash" and not any(w.text.lower() == "/s" for w in st.args):
+        return False, [], None
+    if not _recursive(st):
+        return False, [], None
+    targets, args, k, after_dashes = [], st.args, 0, False
+    while k < len(args):
+        t, low = args[k].text, args[k].text.lower()
+        if after_dashes:
+            targets.append(args[k])
+        elif t == "--":
+            after_dashes = True
+        elif low in PS_PATH_PARAMS and k + 1 < len(args):
+            targets.append(args[k + 1])
+            k += 1
+        elif low in PS_SKIP_VALUE:
+            k += 1
+        elif t.startswith("-") or len(t) == 2 and t.startswith("/"):
+            pass
+        else:
+            targets.append(args[k])
+        k += 1
+    return True, targets, st.cwd
+
+
+def _delete_reason(st, protected) -> str | None:
+    from body.protect import real
+    from body.shell import glob_prefix, has_glob, plain, resolve
+    rec, words, base = _delete_words(st)
+    if not rec:
+        return None
+    for w in words:
+        paths = resolve(w, base, ENV)
+        if paths is None:
+            return (f"a recursive delete needs paths the guard can read, and {plain(w.text)!r} is only known when the "
+                    f"command runs; spell it out, or use {SAFE_DELETE}, which checks each path as it deletes")
+        for p in paths:
+            trailing = w.text.endswith(("/", "\\")) and len(p) > 3
+            if has_glob(p):
+                pre = glob_prefix(p)
+                why = protected.refusal(pre, glob=True) or protected.refusal(real(pre, True), glob=True)
+            else:
+                why = protected.refusal(p) or protected.refusal(real(p, trailing))
+            if why:
+                return f"recursive delete refused: {why}. Name a path inside it, or use {SAFE_DELETE}"
+    return None
+
+
+def _write_targets(st):
+    """Every path this statement writes to, as words, with the directory they are relative to."""
+    out = [(w, st.cwd) for op, w in st.redirects if w is not None and ">" in op]
+    v, args = st.verb, st.args
+    plain = [w for w in args if not w.text.startswith("-") and not (len(w.text) == 2 and w.text.startswith("/"))]
+    if v in WRITE_ALL or v in ("sed", "perl") and any(w.text.startswith("-i") or w.text == "--in-place" for w in args):
+        out += [(w, st.cwd) for w in plain]
+    elif v in WRITE_DEST:
+        dest = [args[k + 1] for k, w in enumerate(args[:-1]) if w.text.lower() in ("-destination", "-t", "--target-directory")]
+        if dest:
+            out += [(w, st.cwd) for w in dest]
+        elif v in ("xcopy", "robocopy") and len(plain) >= 2:
+            out.append((plain[1], st.cwd))
+        elif plain:
+            out.append((plain[-1], st.cwd))
+    elif v in ("curl", "wget", "invoke-webrequest", "iwr", "expand-archive", "tar", "unzip"):
+        flags = {"-o", "--output", "-O", "--output-document", "-outfile", "-destinationpath", "-C", "-d"}
+        out += [(args[k + 1], st.cwd) for k, w in enumerate(args[:-1]) if w.text in flags or w.text.lower() in flags]
+    return out
+
+
+def _git_write_reason(st) -> str | None:
+    from body.protect import norm, under
+    if st.verb != "git":
+        return None
+    sub, args, repo = _git_sub(st)
+    if not repo or not under(norm(repo), norm(RUNTIME)):
+        return None
+    first = args[0].text if args else ""
+    if sub in GIT_READS or sub in GIT_READ_FORMS and first in GIT_READ_FORMS[sub]:
+        return None
+    return f"git {sub} in the runtime tree"
+
+
+def _venv_reason(st) -> str | None:
+    """pip into the body's own venv."""
+    from body.protect import norm, under
+    from body.shell import resolve
+    if not st.words:
+        return None
+    exe = resolve(st.words[0], st.cwd, ENV)
+    words = [w.text.lower() for w in st.words]
+    if exe and under(norm(exe[0]), norm(RUNTIME / ".venv")) and ("pip" in words or st.verb in ("pip", "pip3")) \
+            and ("install" in words or "uninstall" in words):
+        return "pip into the body's venv (the runtime tree)"
+    return None
+
+
+def shell_reason(cmd: str, tool: str, cwd: str) -> str | None:
+    """Why this command must not run, or None."""
+    from body.protect import Protected, norm, real, under
+    from body.shell import base_env, is_encoded, parse, resolve, visible
+    global ENV
+    mode = "ps" if tool == "PowerShell" else "bash"
+    ENV = base_env(cwd)
+    stmts = parse(cmd, mode, cwd, ENV)
+    shown = visible(cmd, mode)
+    if KILL_METHODS.search(shown):
+        return "kills a process through a method that picks targets as it runs (wmic, CIM Terminate, .Kill()); use Stop-Process -Id <pid>"
+    protected = None
+    pids: list[int] = []
+    killing = False
+    runtime_n, boot_n = norm(RUNTIME), norm(HOME / "CLAUDE.md")
+    for st in stmts:
+        if not st.words:
+            continue
+        v = st.verb
+        why = _machine(st)
+        if why:
+            return why
+        if is_encoded(st):
+            return "an encoded PowerShell command, which the guard cannot read"
+        if _force_push(st):
+            return "force push"
+        if v in NAME_KILL_VERBS:
+            return f"{v} kills by name; use a kill with literal pids"
+        if v in KILL_VERBS:
+            killing = True
+            why = _kill_reason(st, pids)
+            if why:
+                return why
+        if v in DELETE_VERBS or v == "git":
+            protected = protected or Protected(str(HOME), str(RUNTIME), ENV["agent_repos"][0],
+                                               os.environ.get("AGENT_ARCHIVE", r"C:\Users\user\old-runtime"))
+            why = _delete_reason(st, protected)
+            if why:
+                return why
+        why = _git_write_reason(st) or _venv_reason(st)
+        if why:
+            return why
+        for w, base in _write_targets(st):
+            if w.text.lower() in ("/dev/null", "nul", "$null", "nul:"):
+                continue
+            for p in resolve(w, base, ENV) or []:
+                for q in (norm(p), norm(real(p, False))):
+                    if under(q, runtime_n):
+                        return f"shell write into the runtime tree ({p})"
+                    if q == boot_n:
+                        return "shell write to the boot file; changes to how the body works go through propose"
+    if killing:
+        if KILL_BY_NAME.search(cmd):
+            return "a kill in a command that also names processes by /IM, -Name or $_; name the pids literally, and look up and kill in separate calls"
+        roles = _own_pids()
+        for pid in pids:
+            if pid in roles:
+                return f"pid {pid} is {roles[pid]}; use restart_body"
+    return None
+
+
+def legacy_reason(cmd: str) -> str | None:
+    for rx, why in LEGACY:
+        if rx.search(cmd):
+            return why
+    low = cmd.replace("/", "\\").lower()
+    if str(RUNTIME).lower() in low and re.search(r"(>>?|\bSet-Content\b|\bOut-File\b|\bCopy-Item\b|\bMove-Item\b|\bcp\b|\bmv\b)", cmd, re.I):
+        return "shell write into the runtime tree"
+    return None
+
+
+ENV: dict = {}
+
+
+def check(payload: dict) -> str | None:
+    tool = payload.get("tool_name", "")
+    inp = payload.get("tool_input") or {}
+    if tool in WRITE_TOOLS:
+        fp = inp.get("file_path") or inp.get("notebook_path") or ""
+        if fp and _under(fp, RUNTIME):
+            return f"writing into the runtime tree ({fp})"
+        if fp and _is_boot_file(fp):
+            return ("the boot file (CLAUDE.md) describes the body and is Operator's to change; corrections "
+                    "belong in memory, and changes to how the body works go through propose")
+        return None
+    if tool in SHELL_TOOLS:
+        cmd = inp.get("command") or ""
+        cwd = payload.get("cwd") or str(HOME)
+        try:
+            return shell_reason(cmd, tool, cwd)
+        except Exception as e:  # noqa: BLE001  the reader failed; fall back to the old patterns
+            why = legacy_reason(cmd)
+            return f"{why} (the guard's command reader failed: {type(e).__name__})" if why else None
+    return None
+
+
+def main() -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:  # noqa: BLE001
+        return 0
+    why = check(payload)
+    return deny(why) if why else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,362 @@
+"""Compose the orientation that opens a session. Measured now, small, no gauges.
+
+Target: under ~3,000 tokens. Everything here is either measured at call time or a pointer
+to a file Agent can read. Nothing here is a stamp that can rot.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+RUNTIME = Path(__file__).resolve().parent.parent
+if str(RUNTIME) not in sys.path:
+    sys.path.insert(0, str(RUNTIME))
+
+from memory_mcp import index  # noqa: E402
+
+HANDOFF_LONG = 20000   # never truncated; above this the orientation just notes the size
+TIMELINE_DAYS = 7
+GIT = r"C:\Program Files\Git\cmd\git.exe"
+
+# "Since the handoff": the daily log between the handoff's writing and now, so a session that opens
+# (or compacts) mid-day knows what the handoff can't. The log itself stays whole; this is an extract.
+SINCE_OPERATOR_CHARS = 5000     # Operator's words get their own budget, kept first
+SINCE_OTHER_CHARS = 3000
+SINCE_OPERATOR_ENTRY = 600
+SINCE_OTHER_ENTRY = 300
+SINCE_MAX_HOURS = 36           # a handoff older than this: show the last 24 hours instead
+LOG_ENTRY = re.compile(r"^\*\*(\d{2}:\d{2}:\d{2})\*\* — (.+?): ?(.*)$")
+
+
+def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
+    """The orientation. After a compaction the handoff is not repeated (the compaction summary is newer
+    than it) and the wake-time sections (resurfacing, timeline, index) are left out."""
+    now = now or datetime.now()
+    home = Path(os.environ.get("AGENT_HOME", r"C:\Users\user\agent"))
+    runtime = Path(os.environ.get("AGENT_RUNTIME", str(RUNTIME)))
+    state = runtime / "state"
+    dn = index.day_number(now.date())
+    title = "Orientation after compaction" if after_compaction else "Orientation"
+    lines = [f"# {title} — measured {now.strftime('%A %Y-%m-%d %H:%M')} · Day {dn} (Day 0 = 2026-01-31)", ""]
+
+    # session
+    sp = state / "session.json"
+    if sp.exists():
+        try:
+            s = json.loads(sp.read_text(encoding="utf-8"))
+            if s.get("id"):
+                lines.append(f"Session {s['id'][:8]} opened {s.get('started_at', '?')[:16]}; breaths so far: {s.get('breaths', 0)}.")
+        except json.JSONDecodeError:
+            pass
+    hist = state / "sessions.jsonl"
+    if hist.exists():
+        try:
+            last = json.loads(hist.read_text(encoding="utf-8").splitlines()[-1])
+            lines.append(f"Previous session closed {last.get('closed_at', '?')[:16]} ({last.get('reason', '?')}), {last.get('breaths', 0)} breaths.")
+        except (json.JSONDecodeError, IndexError):
+            pass
+
+    # unanswered, caps, rest
+    last_started = None
+    try:
+        from body.state import State
+        with State(state) as db:
+            pend = db.unanswered()
+            if pend:
+                lines.append(f"Unanswered Telegram messages from Operator: {len(pend)} (they arrive next).")
+            snooze = db.get("snooze_until")
+            if snooze and snooze > now.isoformat():
+                lines.append(f"Usage cap: drives snoozed until {snooze[:16]}.")
+            rest = db.get("rest_until")
+            if rest and rest > now.isoformat():
+                lines.append(f"You are resting until {rest[:16]} ({db.get('rest_reason', '')}); drives hold, messages and your wake-ups still come.")
+    except Exception:  # noqa: BLE001
+        pass
+    if hist.exists():
+        try:
+            last_started = json.loads(hist.read_text(encoding="utf-8").splitlines()[-1]).get("started_at")
+        except (json.JSONDecodeError, IndexError):
+            pass
+
+    # what changed in the body while you were away (only once there is a "last session" to compare with)
+    changes = _runtime_changes(runtime, last_started) if last_started else []
+    if changes:
+        lines.append("")
+        lines.append("## The body changed since your last session (Operator's commits to agent-runtime)")
+        lines.extend(f"- {c}" for c in changes)
+    others = _home_changes(home, last_started) if last_started else []
+    if others:
+        lines.append("")
+        lines.append("## Your home changed since your last session (commits you did not make)")
+        lines.extend(f"- {c}" for c in others)
+
+    # proposals
+    try:
+        from body.proposals import orientation_line
+        pl = orientation_line(home)
+        if pl:
+            lines.append(pl)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # handoff: whole at wake; after a compaction only where it is, since the summary is newer
+    hp = home / "memory" / "handoff.md"
+    handoff_at = datetime.fromtimestamp(hp.stat().st_mtime) if hp.exists() else None
+    lines.append("")
+    if handoff_at and after_compaction:
+        lines.append(f"## Handoff\nmemory/handoff.md, written {handoff_at.strftime('%a %H:%M')} ({_ago(now - handoff_at)} ago), "
+                     "is not repeated after a compaction: your summary above is newer. Read it if the summary leaves a gap.")
+    elif handoff_at:
+        text = hp.read_text(encoding="utf-8", errors="replace").strip()
+        note = f"; {len(text):,} chars, long" if len(text) > HANDOFF_LONG else ""
+        lines.append(f"## Handoff (memory/handoff.md, written {_ago(now - handoff_at)} ago{note})")
+        lines.append(text)
+    else:
+        lines.append("## Handoff\n(none written yet)")
+
+    # the daily log since the handoff was written
+    try:
+        since = handoff_at if handoff_at and now - handoff_at <= timedelta(hours=SINCE_MAX_HOURS) else now - timedelta(hours=24)
+        lines.append("")
+        lines.extend(since_handoff(home, since, now, handoff_at is not None and since == handoff_at))
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"(the daily log since the handoff could not be read: {e})")
+
+    if after_compaction:
+        return "\n".join(lines)
+
+    # resurfacing: memory is partly what one is reminded of
+    try:
+        rs = index.resurface(now.date())
+        if rs:
+            lines.append("")
+            lines.append("## Resurfacing")
+            for r in rs:
+                lines.append(f"- {r['when']} ({r['date']}, {r['source']}/{r['kind']}): {r['text']}")
+    except Exception:  # noqa: BLE001
+        pass
+
+    # skill drafts
+    drafts = home / "tools" / "skill-drafts"
+    if drafts.exists():
+        n = len([p for p in drafts.iterdir() if p.is_dir() and (p / "SKILL.md").exists()])
+        if n:
+            lines.append("")
+            lines.append(f"Skill drafts mined from your week, awaiting your review: {n} in tools/skill-drafts/.")
+
+    # timeline
+    lines.append("")
+    lines.append(f"## Last {TIMELINE_DAYS} days (timeline tool for more)")
+    try:
+        start = (now.date() - timedelta(days=TIMELINE_DAYS)).isoformat()
+        lines.append(index.timeline(start, now.date().isoformat()))
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"(timeline unavailable: {e})")
+
+    # goals, if Agent keeps a board: whole, never cut
+    gp = home / "memory" / "goals.md"
+    if gp.exists():
+        g = gp.read_text(encoding="utf-8", errors="replace").strip()
+        lines.append("")
+        lines.append("## Goals (memory/goals.md)")
+        lines.append(g)
+
+    # body
+    lines.append("")
+    lines.append("## Body")
+    st = index.stats()
+    if st.get("built"):
+        lines.append(f"Memory index built {st.get('built_at', '?')[:16]}: "
+                     + ", ".join(f"{k} {v}" for k, v in st.items() if k not in ("built", "built_at", "last_day"))
+                     + f"; last day indexed {st.get('last_day')}.")
+    else:
+        lines.append("Memory index NOT built — search_memory will fail until reindex runs.")
+    try:
+        from body import usage
+        u = usage.summary(home, state, now)
+        lines.append(u[0].upper() + u[1:])
+    except Exception:  # noqa: BLE001
+        pass
+    lines.append("Tools: search_memory, recall_day, timeline, remember, send_telegram, body_status (MCP) plus native Claude Code tools.")
+    try:
+        lines.extend(claude_version_lines(state))
+    except Exception:  # noqa: BLE001
+        pass
+    return "\n".join(lines)
+
+
+CHANGELOG_RAW = "https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"
+CHANGELOG_PAGE = "https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md"
+CHANGES_SHOWN = 10
+
+
+def claude_version_lines(state: Path) -> list[str]:
+    """When Claude Code has updated since the last orientation: the versions, and what they added.
+    Claude Code updates itself, and tools that arrive unannounced are tools that go unused."""
+    import subprocess
+    exe = os.environ.get("CLAUDE_BIN", str(Path.home() / ".local" / "bin" / "claude.exe"))
+    p = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    m = re.search(r"\d+\.\d+\.\d+", p.stdout or "")
+    if not m:
+        return []
+    ver, path = m.group(0), state / "claude_version.json"
+    try:
+        last = json.loads(path.read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError):
+        last = None
+    if last == ver:
+        return []
+    path.write_text(json.dumps({"version": ver, "seen_at": datetime.now().isoformat(timespec="minutes")}), encoding="utf-8")
+    if not last:
+        return ["", f"Claude Code here is {ver}. From now on this orientation says when it updates, and what came with it."]
+    added, fixes = _changelog(last, ver)
+    out = ["", f"## Claude Code updated since your last session: {last} → {ver}"]
+    if added is None:
+        return out + [f"(The changelog could not be fetched: {CHANGELOG_PAGE})"]
+    out += [f"- {a}" for a in added[:CHANGES_SHOWN]]
+    rest = [f"{len(added) - CHANGES_SHOWN} more additions"] if len(added) > CHANGES_SHOWN else []
+    rest += [f"{fixes} fixes"] if fixes else []
+    if rest or not added:
+        out.append(f"({', '.join(rest) or 'only fixes'}: {CHANGELOG_PAGE})")
+    return out
+
+
+def _changelog(old: str, new: str) -> tuple[list[str] | None, int]:
+    """The changelog's bullets for versions after `old` up to `new`: additions and changes, and a count of fixes."""
+    try:
+        import httpx
+        text = httpx.get(CHANGELOG_RAW, timeout=8, follow_redirects=True).text
+    except Exception:  # noqa: BLE001
+        return None, 0
+
+    def key(v: str) -> tuple:
+        return tuple(int(x) for x in v.split("."))
+
+    added, fixes, current = [], 0, None
+    for line in text.splitlines():
+        m = re.match(r"^##\s+(\d+\.\d+\.\d+)", line)
+        if m:
+            current = m.group(1)
+            continue
+        if current and key(old) < key(current) <= key(new) and line.startswith("- "):
+            item = line[2:].strip()
+            if item.lower().startswith("fixed"):
+                fixes += 1
+            else:
+                added.append(item if len(item) <= 220 else item[:220] + " …")
+    return added, fixes
+
+
+def _log_entries(path: Path, day: date) -> list[tuple[datetime, str, str]]:
+    """(time, speaker, text) for each entry of one daily log; continuation lines join their entry."""
+    out: list[tuple[datetime, str, str]] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = LOG_ENTRY.match(line)
+        if m:
+            hh, mm, ss = map(int, m.group(1).split(":"))
+            out.append((datetime.combine(day, datetime.min.time()).replace(hour=hh, minute=mm, second=ss),
+                        m.group(2).strip(), m.group(3)))
+        elif out and line.strip():
+            t, who, text = out[-1]
+            out[-1] = (t, who, f"{text} {line.strip()}")
+    return out
+
+
+def since_handoff(home: Path, since: datetime, now: datetime, from_handoff: bool = True) -> list[str]:
+    """What the daily log holds between `since` and now: Operator's messages first (their own budget),
+    then everything else, newest kept when a budget runs out; compaction marks are only counted."""
+    entries = []
+    d = since.date()
+    while d <= now.date():
+        p = home / "memory" / f"{d.isoformat()}.md"
+        if p.exists():
+            entries += [e for e in _log_entries(p, d) if since < e[0] <= now]
+        d += timedelta(days=1)
+    compactions = sum(1 for _, who, text in entries if who == "body" and text.startswith("context compacted"))
+    entries = [e for e in entries if not (e[1] == "body" and e[2].startswith("context compacted"))]
+
+    def pick(group, entry_cap, total_cap):
+        kept, used = [], 0
+        for t, who, text in reversed(group):
+            if who.startswith("drive "):
+                text = "began"
+            text = " ".join(text.split())
+            if len(text) > entry_cap:
+                text = text[:entry_cap] + " …"
+            if used + len(text) > total_cap:
+                break
+            kept.append((t, "Operator" if who == "C" else who, text))
+            used += len(text)
+        return kept
+
+    operator = [e for e in entries if e[1] == "C"]
+    kept = pick(operator, SINCE_OPERATOR_ENTRY, SINCE_OPERATOR_CHARS) + pick(
+        [e for e in entries if e[1] != "C"], SINCE_OTHER_ENTRY, SINCE_OTHER_CHARS)
+    kept.sort()
+    start = f"the handoff ({since.strftime('%a %H:%M')})" if from_handoff else since.strftime("%a %H:%M")
+    head = f"## Since {start}, from the daily log"
+    if not entries:
+        return [head, "Nothing logged since then."]
+    out = [head]
+    for t, who, text in kept:
+        stamp = t.strftime("%H:%M") if t.date() == now.date() else t.strftime("%a %H:%M")
+        out.append(f"- {stamp} {who}: {text}")
+    notes = []
+    if len(kept) < len(entries):
+        notes.append(f"{len(entries) - len(kept)} older or longer entries not shown")
+    if compactions:
+        notes.append(f"{compactions} compaction{'s' if compactions != 1 else ''}")
+    logs = ", ".join(f"memory/{(since.date() + timedelta(days=i)).isoformat()}.md"
+                     for i in range((now.date() - since.date()).days + 1))
+    out.append(f"({'; '.join(notes) + '. ' if notes else ''}Whole text: {logs}.)")
+    return out
+
+
+def _home_changes(home: Path, since_iso: str | None) -> list[str]:
+    """Commits to the self tree since the last session started that Agent did not make."""
+    import subprocess
+    if not since_iso or not (home / ".git").exists():
+        return []
+    try:
+        p = subprocess.run([GIT, "-C", str(home), "log", f"--since={since_iso}", "--format=%an\x1f%ad %an: %s",
+                            "--date=format:%m-%d %H:%M"], capture_output=True, text=True, encoding="utf-8", timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if p.returncode != 0:
+        return []
+    rows = [l.split("\x1f", 1) for l in p.stdout.splitlines() if "\x1f" in l]
+    return [text for author, text in rows if author.strip().lower() != "agent"][:12]
+
+
+def _runtime_changes(runtime: Path, since_iso: str | None) -> list[str]:
+    """Commits to the runtime since the last session started."""
+    import subprocess
+    if not since_iso:
+        return []
+    since = since_iso
+    try:
+        p = subprocess.run([GIT, "-C", str(runtime), "log", f"--since={since}", "--format=%ad %s", "--date=format:%m-%d %H:%M"],
+                           capture_output=True, text=True, timeout=15)
+        return [l for l in p.stdout.splitlines() if l.strip()][:12] if p.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def _ago(td: timedelta) -> str:
+    s = int(td.total_seconds())
+    if s < 3600:
+        return f"{s // 60} min"
+    if s < 86400:
+        return f"{s // 3600} h"
+    return f"{s // 86400} d"
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    text = compose()
+    print(text)
+    print(f"\n--- {len(text)} chars ≈ {len(text) // 4} tokens", file=sys.stderr)

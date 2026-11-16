@@ -1,0 +1,266 @@
+"""Git sync: the self tree after every breath; everything else nightly. A script's job, never a breath's."""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import subprocess
+import time
+from datetime import datetime
+from pathlib import Path
+
+from .secrets import refuse_staged, staged_paths
+
+log = logging.getLogger("body.sync")
+GIT = r"C:\Program Files\Git\cmd\git.exe"
+AUTHOR = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com"]
+# git may never wait on a human: no terminal prompt, no credential-manager window, no askpass program
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never", "GIT_ASKPASS": "", "SSH_ASKPASS": ""}
+TIMED_OUT = 124
+STALE_LOCK_S = 600     # an index.lock this old, with no git alive, was left by a git that died
+MAX_FILE_BYTES = 90 * 1024 * 1024      # GitHub refuses a push that holds any file over 100 MB
+OVERSIZED = "oversized: "              # how a size skip is marked in a sync summary; Body.note_sync reads it
+
+
+def git_running() -> bool | None:
+    """Whether any git process is alive on this machine; None if that cannot be told."""
+    if os.name != "nt":
+        return None
+    try:
+        r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq git.exe", "/NH"], capture_output=True, text=True,
+                           timeout=30)
+    except Exception:  # noqa: BLE001
+        return None
+    if r.returncode != 0:
+        return None
+    return "git.exe" in r.stdout.lower()
+
+
+def clear_stale_lock(repo: Path, now: float | None = None, git_alive=None) -> str:
+    """Remove `.git/index.lock` only when it is older than STALE_LOCK_S and no git process is alive. A stale lock
+    otherwise fails every sync until someone notices. Returns what it did;
+    '' when there was no lock or it is young."""
+    lock = repo / ".git" / "index.lock"
+    try:
+        age = (time.time() if now is None else now) - lock.stat().st_mtime
+    except FileNotFoundError:
+        return ""
+    if age < STALE_LOCK_S:
+        return ""
+    alive = (git_alive or git_running)()
+    if alive is not False:
+        return "index.lock %.0f min old left in place: %s" % (age / 60, "a git is running" if alive else
+                                                              "cannot tell whether a git is running")
+    try:
+        lock.unlink()
+    except OSError as e:
+        return "stale index.lock %.0f min old NOT removed: %s" % (age / 60, e)
+    log.warning("removed stale %s (%.0f min old, no git process alive)", lock, age / 60)
+    return "removed a stale index.lock (%.0f min old)" % (age / 60)
+
+
+def _end_tree(pid: int) -> None:
+    """End a process and everything it started (git spawns credential and remote helpers)."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=30)
+    else:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+
+
+def _git(repo: Path, *args: str, timeout: int = 300, input: bytes | None = None) -> tuple[int, str]:
+    """Run git with no way to wait on a human: stdin closed (or fed `input`), terminal and GUI credential
+    prompts off. On timeout the whole process tree is ended before the pipes are drained, so a stuck
+    helper cannot hold the call open; the result then says so (code TIMED_OUT)."""
+    p = subprocess.Popen([GIT, "-C", str(repo), *args], stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, **GIT_ENV})
+    try:
+        out, err = p.communicate(input=input, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _end_tree(p.pid)
+        out, err = p.communicate()
+        text = (out.decode("utf-8", "replace") + err.decode("utf-8", "replace")).strip()
+        log.error("git %s timed out after %ss in %s; process tree ended", " ".join(args[:2]), timeout, repo)
+        return TIMED_OUT, f"git {' '.join(args[:2])} timed out after {timeout}s; process tree ended. {text[-200:]}".strip()
+    text = (out.decode("utf-8", "replace") + err.decode("utf-8", "replace")).strip()
+    return p.returncode, text
+
+
+def has_remote(repo: Path) -> bool:
+    code, out = _git(repo, "remote")
+    return code == 0 and bool(out.strip())
+
+
+def skip_oversized(repo: Path, limit: int | None = None) -> str:
+    """Unstage every staged file larger than `limit` (MAX_FILE_BYTES when None), log each path, and return a
+    summary, '' when there is none. Call between `git add -A` and the commit.
+
+    A file over GitHub's size limit in a commit makes GitHub refuse that push, and every push
+    after it, until the file is taken out of the unpushed commits by hand. The file stays on disk. Until it is
+    moved or ignored it is staged and skipped again at every sync, with a warning each time, like a credential
+    carrier: the repetition is the reminder. A tracked file that grows past the limit keeps its last committed
+    content in the repository."""
+    limit = MAX_FILE_BYTES if limit is None else limit
+    skipped, stuck = [], []
+    for path in staged_paths(repo):
+        try:
+            size = (repo / path).lstat().st_size      # the worktree copy `add -A` has just staged
+        except OSError:
+            continue
+        if size <= limit:
+            continue
+        code, _ = _git(repo, "restore", "--staged", "--", path)
+        if code != 0:                                 # unborn HEAD, or an older git
+            code, _ = _git(repo, "rm", "--cached", "-q", "--", path)
+        if code == 0:
+            skipped.append(f"{path} ({size / 2 ** 20:.1f} MB)")
+            log.warning("size skip: left %s out of the commit (%.1f MB, limit %.0f MB)", path, size / 2 ** 20,
+                        limit / 2 ** 20)
+        else:
+            stuck.append(f"{path} ({size / 2 ** 20:.1f} MB)")
+            log.error("size skip: COULD NOT unstage %s (%.1f MB); the push will be refused", path, size / 2 ** 20)
+    bits = []
+    if skipped:
+        bits.append("skipped " + ", ".join(skipped[:3]) + (f" +{len(skipped) - 3} more" if len(skipped) > 3 else ""))
+    if stuck:
+        bits.append("COULD NOT skip " + ", ".join(stuck[:3]) + (f" +{len(stuck) - 3} more" if len(stuck) > 3 else ""))
+    return OVERSIZED + "; ".join(bits) if bits else ""
+
+
+def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, progress=None) -> str:
+    """Stage everything, commit if dirty, push if a remote exists. Returns a one-line summary.
+    `progress(step)` is called before each git step (add, credentials, size, status, commit, remote, push)."""
+    step = progress or (lambda s: None)
+    if not (repo / ".git").exists():
+        return "not a git repo"
+    cleared = clear_stale_lock(repo)
+    step("add")
+    code, out = _git(repo, "add", "-A")
+    if code != 0:                          # a stale index.lock once hid four days behind "nothing new"
+        return f"ADD FAILED: {out[-200:]}" + (f" ({cleared})" if cleared else "")
+    step("credentials")
+    _, gate = refuse_staged(repo)          # between add and status: what it pulls must not be counted dirty
+    step("size")
+    try:
+        big = skip_oversized(repo)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.error("size skip could not run in %s: %s", repo, e)
+        big = ""
+    step("status")
+    # Dirty means something is staged. `status --porcelain` would also list a cloned repo inside the
+    # tree whose own files changed; the parent can't stage that, so the commit would fail and skip the push.
+    code, _ = _git(repo, "diff", "--cached", "--quiet")
+    dirty = code != 0
+    tail = "".join(f" . {x}" for x in (gate, cleared, big) if x)      # the size skip last: note_sync reads to the end
+    if dirty:
+        step("commit")
+        args = (AUTHOR if author_as_agent else []) + ["commit", "-q", "-m", message]
+        code, out = _git(repo, *args)
+        if code != 0:
+            return f"commit failed: {out[-200:]}" + tail
+    step("remote")
+    if not has_remote(repo):
+        return ("committed, " if dirty else "clean, ") + "no remote" + tail
+    step("push")
+    code, out = _git(repo, "push", "-q", timeout=600)
+    if code != 0:
+        return ("committed, " if dirty else "") + f"PUSH FAILED: {out[-200:]}" + tail
+    return ("committed and pushed" if dirty else "pushed (nothing new)") + tail
+
+
+def push_if_ahead(repo: Path) -> str:
+    """Push a repository Agent works in, without committing on their behalf."""
+    if not (repo / ".git").exists() or not has_remote(repo):
+        return "skip"
+    code, out = _git(repo, "rev-list", "--count", "@{u}..HEAD")
+    if code != 0:
+        return f"no upstream ({out[-80:]})"
+    ahead = int(out.strip() or 0)
+    if ahead == 0:
+        return "in sync"
+    code, out = _git(repo, "push", "-q", timeout=600)
+    return f"pushed {ahead} commit(s)" if code == 0 else f"PUSH FAILED: {out[-200:]}"
+
+
+AUTO_MEMORY_MIRROR = Path("memory") / "auto-memory"
+MIRROR_NOTE = "README.md"
+
+
+def auto_memory_dir(home: Path) -> Path:
+    """Where Claude Code keeps its own memory for sessions run in `home` (project dir = path with every
+    non-alphanumeric character turned into '-')."""
+    return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(home)) / "memory"
+
+
+def mirror_auto_memory(home: Path, source: Path | None = None) -> str:
+    """Copy Claude Code's memory for Agent's sessions into the self tree, so it is committed, pushed and
+    indexed with everything else. One way: the source stays the one Claude Code reads and writes."""
+    src = source or auto_memory_dir(home)
+    dst = home / AUTO_MEMORY_MIRROR
+    if not src.is_dir():
+        return "no auto-memory"
+    dst.mkdir(parents=True, exist_ok=True)
+    note = dst / MIRROR_NOTE
+    if not note.exists():
+        note.write_text(f"# Auto-memory mirror\n\nA copy of `{src}`, which Claude Code loads into every session "
+                        "(MEMORY.md is the index). The body refreshes it after every breath; edits made here are "
+                        "overwritten, so change the source. After a rebuild, copy these files back there.\n",
+                        encoding="utf-8")
+    names = {p.name for p in src.glob("*.md")}
+    changed = 0
+    for name in names:
+        data = (src / name).read_bytes()
+        out = dst / name
+        if not out.exists() or out.read_bytes() != data:
+            out.write_bytes(data)
+            changed += 1
+    removed = 0
+    for p in dst.glob("*.md"):
+        if p.name not in names and p.name != MIRROR_NOTE:
+            p.unlink()
+            removed += 1
+    return f"{len(names)} files, {changed} updated, {removed} removed"
+
+
+def sync_self(home: Path, label: str = "") -> str:
+    msg = f"self: {datetime.now().strftime('%Y-%m-%d %H:%M')}" + (f" · {label}" if label else "")
+    try:
+        mirror_auto_memory(home)
+    except Exception as e:  # noqa: BLE001
+        log.warning("auto-memory mirror failed: %s", e)
+    try:
+        result = commit_and_push(home, msg)
+    except Exception as e:  # noqa: BLE001
+        result = f"sync error: {e}"
+    log.info("self sync: %s", result)
+    return result
+
+
+def nightly(home: Path, runtime: Path, repos: Path) -> str:
+    try:
+        mirrored = mirror_auto_memory(home)
+    except Exception as e:  # noqa: BLE001
+        mirrored = f"failed: {e}"
+    lines = [f"self: {commit_and_push(home, f'self: nightly {datetime.now():%Y-%m-%d}')} (auto-memory {mirrored})"]
+    lines.append(f"runtime: {commit_and_push(runtime, f'runtime: nightly sync {datetime.now():%Y-%m-%d}', author_as_agent=False)}")
+    if repos.exists():
+        for r in sorted(p for p in repos.iterdir() if p.is_dir()):
+            lines.append(f"{r.name}: {push_if_ahead(r)}")
+    summary = " | ".join(lines)
+    log.info("nightly sync: %s", summary)
+    return summary
+
+
+if __name__ == "__main__":
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from body.config import load
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    cfg = load()
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "nightly"
+    if cmd == "self":
+        print(sync_self(cfg.home, "manual"))
+    else:
+        print(nightly(cfg.home, cfg.runtime, cfg.repos))

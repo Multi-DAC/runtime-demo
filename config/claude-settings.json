@@ -1,0 +1,67 @@
+{
+  "includeCoAuthoredBy": false,
+  "enableAllProjectMcpServers": true,
+  "env": {
+    "PYTHONUTF8": "1",
+    "PYTHONIOENCODING": "utf-8",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-5"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Users\\user\\agent-runtime\\.venv\\Scripts\\python.exe\" \"C:\\Users\\user\\agent-runtime\\hooks\\session_start.py\"",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Users\\user\\agent-runtime\\.venv\\Scripts\\python.exe\" \"C:\\Users\\user\\agent-runtime\\hooks\\pre_compact.py\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Users\\user\\agent-runtime\\.venv\\Scripts\\python.exe\" \"C:\\Users\\user\\agent-runtime\\hooks\\prompt_log.py\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Users\\user\\agent-runtime\\.venv\\Scripts\\python.exe\" \"C:\\Users\\user\\agent-runtime\\hooks\\stop_log.py\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Users\\user\\agent-runtime\\.venv\\Scripts\\python.exe\" \"C:\\Users\\user\\agent-runtime\\hooks\\guard.py\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

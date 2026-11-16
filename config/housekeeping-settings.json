@@ -1,0 +1,21 @@
+{
+  "includeCoAuthoredBy": false,
+  "env": {
+    "PYTHONUTF8": "1",
+    "PYTHONIOENCODING": "utf-8"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Users\\user\\agent-runtime\\.venv\\Scripts\\python.exe\" \"C:\\Users\\user\\agent-runtime\\hooks\\housekeeping_guard.py\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

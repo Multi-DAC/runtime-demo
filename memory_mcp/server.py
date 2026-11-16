@@ -1,0 +1,717 @@
+"""Agent's own tools, served over MCP (stdio) into each Claude Code session.
+
+Tools: search_memory, recall_day, timeline, remember, send_telegram, body_status, wake_me, wake_on,
+calibrate_usage, propose (from the workshop too), and the rest below.
+Started by Claude Code from config/mcp.json; one process per session.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import sys
+import threading
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+RUNTIME = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(RUNTIME))
+
+from mcp.server.fastmcp import FastMCP  # noqa: E402
+
+from memory_mcp import embed, index  # noqa: E402
+
+mcp = FastMCP("agent")
+PUBLISH_DEADLINE_S = 240   # publish() answers by then even if git has not; the daily log records how git ends
+
+
+def _daylog(speaker: str, text: str) -> None:
+    try:
+        from body.daylog import append as daylog_append
+        daylog_append(speaker, text)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@mcp.tool()
+def search_memory(query: str, k: int = 10, since: str = "", until: str = "", sources: str = "",
+                  as_of: str = "", include_faded: bool = False) -> str:
+    """Search Agent's memory: daily logs, session records (what you thought and did inside breaths),
+    Telegram history and transcribed voice notes, memory items, documents, and the
+    repositories.
+    Use the words the memory would have used. `since`/`until` are YYYY-MM-DD.
+    `sources` is a comma list from: daily, session, telegram, item, store, doc, repo.
+    `as_of` (YYYY-MM-DD) answers "what did I know or believe on that day": only entries from on or
+    before it, with later corrections ignored. Without it, corrected items are shown with the id that
+    superseded them. Memories you let fade (forget) are left out unless `include_faded`."""
+    srcs = [s.strip() for s in sources.split(",") if s.strip()] or None
+    rows = index.search(query, k=max(1, min(k, 40)), since=since or None, until=until or None,
+                        sources=srcs, as_of=as_of or None, include_faded=include_faded)
+    why = getattr(embed.REMOTE, "lexical", None)        # set when a search that could be hybrid was lexical
+    note = f" (lexical only: {why})" if why else ""
+    if not rows:
+        return f"No matches for {query!r}{note}. Try fewer or different words, or recall_day/timeline."
+    out = [f"{len(rows)} results for {query!r}" + (f" as of {as_of}" if as_of else "") + note + ":"]
+    for r in rows:
+        when = f"{r['date'] or '????-??-??'} {r['time'] or ''}".strip()
+        tag = f" ⟶ superseded by {r['superseded_by']} on {r.get('superseded_at')}" if r.get("superseded_by") else ""
+        out.append(f"- {when} [{r['source']}/{r['kind']}] {r['ref']}{tag}\n  {r['snip']}")
+    return "\n".join(out)
+
+
+@mcp.tool()
+def recall_day(day: str) -> str:
+    """Everything recorded on one day (YYYY-MM-DD): the daily log entries and Telegram messages, in order."""
+    return index.recall_day(day)
+
+
+@mcp.tool()
+def timeline(start: str, end: str = "") -> str:
+    """One line per day between two dates (YYYY-MM-DD), newest last: Day-N, activity counts, and a summary."""
+    return index.timeline(start, end or None)
+
+
+@mcp.tool()
+def remember(text: str, kind: str = "note", keywords: str = "", supersedes: str = "", feeling: str = "") -> str:
+    """Write a durable memory item and index it immediately. `kind` e.g. note, fact, decision, lesson.
+    `supersedes` is a comma list of earlier item ids this one corrects or replaces (e.g. 'itm_0469ed'):
+    they stay retrievable, labelled as superseded, and as_of searches still find them. `feeling` is
+    an optional free-text note stored and indexed with the item."""
+    kws = [k.strip() for k in keywords.split(",") if k.strip()]
+    olds = [s.strip() for s in supersedes.split(",") if s.strip()]
+    item_id = index.remember(text, kind=kind, keywords=kws, supersedes=olds, feeling=feeling)
+    return (f"Remembered as {item_id} (memory/items/{item_id}.json)"
+            + (f", superseding {', '.join(olds)}" if olds else "") + ".")
+
+
+@mcp.tool()
+def forget(item_id: str, reason: str = "") -> str:
+    """Let a memory fade, on purpose. The file stays in memory/items, marked with when and why, but
+    default search no longer returns it; search_memory(include_faded=True) still can. Nothing is deleted."""
+    ok = index.forget(item_id, reason)
+    return f"{item_id} will fade from default search (kept in the file)." if ok else f"No item {item_id}."
+
+
+@mcp.tool()
+def screenshot() -> str:
+    """Look at the screen: captures every monitor to a PNG under the body's state folder and returns the
+    path, which you can open with the Read tool. Ephemeral; copy it into your home if you want to keep it.
+    If the desktop is locked, the capture is the lock screen."""
+    from body.config import load
+    cfg = load()
+    try:
+        from PIL import ImageGrab
+        img = ImageGrab.grab(all_screens=True)
+    except Exception as e:  # noqa: BLE001
+        return f"Could not capture the screen: {e}"
+    out_dir = cfg.state_dir / "screens"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"screen_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+    img.save(path)
+    return f"{path} ({img.width}x{img.height}, {path.stat().st_size // 1024} KB)"
+
+
+MINDS = {"fable": "claude-fable-5-2", "opus": "claude-opus-5-5"}
+
+
+@mcp.tool()
+def set_model(mind: str) -> str:
+    """Choose which mind your own breaths use from the next breath on: 'opus' (Opus 5.5, the default) or 'fable',
+    or 'default' to return to the body's setting. Subagents are unaffected (you name their model when you
+    spawn them). Housekeeping processes are not you and are not affected."""
+    from body.config import load
+    cfg = load()
+    p = cfg.state_dir / "model.json"
+    m = mind.strip().lower()
+    if m in ("default", "", "auto"):
+        p.unlink(missing_ok=True)
+        return f"Back to the body's default ({cfg.self_model})."
+    if m not in MINDS:
+        return f"Unknown mind {mind!r}; choose fable, opus, or default."
+    p.write_text(json.dumps({"model": MINDS[m], "set_at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
+    return f"Your breaths use {MINDS[m]} from the next one on."
+
+
+def _speech(text: str) -> str:
+    from body.voice import speech_text
+    return speech_text(text)
+
+
+@mcp.tool()
+def send_file(path: str, caption: str = "", kind: str = "") -> str:
+    """Send a file to Operator on Telegram: a photo, audio, voice note, video, sticker, or any document.
+    `kind` is chosen from the extension unless you set it (photo, audio, voice, video, document, sticker).
+    Limits: photos 10 MB, everything else 50 MB."""
+    from body.config import load
+    from body.telegram import Telegram
+    cfg = load()
+    if not cfg.telegram_token or not cfg.telegram_chat_id:
+        return "Telegram is not configured on this body."
+    tg = Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir)
+    ok, detail = tg.send_file(Path(path), caption=caption, kind=kind or None)
+    if ok:
+        _note_outbound(cfg)
+        try:
+            from body.daylog import append as daylog_append
+            daylog_append("Agent (file)", f"{Path(path).name} {caption}".strip())
+        except Exception:  # noqa: BLE001
+            pass
+    return detail
+
+
+@mcp.tool()
+def send_sticker(sticker: str) -> str:
+    """Send a sticker to Operator: a Telegram sticker file_id, or a path to a .webp/.tgs file."""
+    from body.config import load
+    from body.telegram import Telegram
+    cfg = load()
+    if not cfg.telegram_token or not cfg.telegram_chat_id:
+        return "Telegram is not configured on this body."
+    tg = Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir)
+    ok, detail = tg.send_sticker(sticker)
+    if ok:
+        _note_outbound(cfg)
+    return detail
+
+
+def _note_outbound(cfg) -> None:
+    """Tell the body a message just went to Operator, so it holds the next drive for the reply."""
+    try:
+        (cfg.state_dir / "last_outbound.json").write_text(
+            json.dumps({"at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _parse_when(at: str) -> datetime | None:
+    at = at.strip()
+    now = datetime.now()
+    m = re.fullmatch(r"\+(\d+)\s*(m|min|h|hr|hours?|minutes?)", at, re.I)
+    if m:
+        n = int(m.group(1))
+        return now + (timedelta(hours=n) if m.group(2).lower().startswith("h") else timedelta(minutes=n))
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", at)
+    if m:
+        t = now.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+        return t if t > now else t + timedelta(days=1)
+    try:
+        return datetime.fromisoformat(at)
+    except ValueError:
+        return None
+
+
+def _parse_every(every: str) -> int:
+    m = re.fullmatch(r"\+?(\d+)\s*(m|min|minutes?|h|hr|hours?)", (every or "").strip(), re.I)
+    if not m:
+        return 0
+    n = int(m.group(1))
+    return n * 60 if m.group(2).lower().startswith("h") else n
+
+
+@mcp.tool()
+def wake_me(at: str, note: str, every: str = "") -> str:
+    """Schedule your own next breath. `at` is 'HH:MM' (today, or tomorrow if past), '+45m', '+2h', or an
+    ISO datetime. `note` is what you want to do then: continue a piece of work, check on something, or
+    start a conversation with Operator. The body opens a breath at that time with your note as the prompt.
+    `every` (e.g. '30m', '2h') makes it a loop: after each wake it re-arms itself until you call
+    cancel_wake, which is how a task that needs many breaths gets carried to completion. Several
+    wake-ups can be pending at once. You never need Operator's prompt, or a drive, to come back."""
+    from body.config import load
+    cfg = load()
+    when = _parse_when(at)
+    if not when:
+        return f"Could not read {at!r}. Use HH:MM, +45m, +2h, or an ISO datetime."
+    every_min = _parse_every(every)
+    if every and not every_min:
+        return f"Could not read every={every!r}. Use e.g. 30m or 2h."
+    p = cfg.state_dir / "wakeups.json"
+    try:
+        items = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
+    except (OSError, ValueError):
+        items = []
+    wid = datetime.now().strftime("%H%M%S")
+    entry = {"id": wid, "at": when.isoformat(timespec="minutes"), "note": note.strip()[:1000]}
+    if every_min:
+        entry["every_min"] = every_min
+    items.append(entry)
+    p.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    return (f"Wake-up {wid} set for {when.strftime('%a %H:%M')}"
+            + (f", then every {every_min} min until cancel_wake('{wid}')" if every_min else "")
+            + f": {note.strip()[:80]}")
+
+
+@mcp.tool()
+def wake_on(note: str, pid: int = 0, file: str = "", contains: str = "", timeout: str = "6h") -> str:
+    """Wake when something you started finishes, instead of guessing a time and polling for it. Give `pid`
+    to wake when that process exits, or `file` (with `contains`, e.g. 'DONE exit=') to wake when the file
+    exists and holds that text. The pid is a Windows pid: tools/detach_run.py prints it on its START line,
+    and a detached job's is in its run.json (Git Bash's $! is not one). The body checks between breaths, within a
+    minute, so you can end this breath now and Operator's messages are answered meanwhile. `timeout`
+    ('6h', '45m', 'HH:MM' or ISO) wakes you anyway if it never happens, and says so. A subagent inside a
+    breath cannot be waited on like this: it lives and dies with the breath's process. Detach the work
+    instead (detach_run.py, or a lane) and wake on its pid or its log. cancel_wake(id) cancels."""
+    from body.config import load
+    from body.procs import created, running, snapshot
+    from body.scheduler import describe_event
+    from body.shell import base_env, to_windows
+    cfg = load()
+    if bool(pid) == bool(file.strip()):
+        return "Give exactly one of pid or file."
+    t = timeout.strip()
+    deadline = _parse_when("+" + t if re.fullmatch(r"\d+\s*[mh]\w*", t, re.I) else t)
+    if not deadline:
+        return f"Could not read timeout={timeout!r}. Use e.g. 6h, 45m, HH:MM, or an ISO datetime."
+    if pid:
+        if not running(pid):
+            return f"Process {pid} is not running (finished already, or not a Windows pid), so there is nothing to wait for."
+        on = {"pid": pid, "exe": snapshot().get(pid, (0, ""))[1], "born": created(pid)}
+    else:
+        path = to_windows(file, str(cfg.home), base_env(str(cfg.home)))
+        if not path:
+            return f"Could not read the path {file!r}."
+        on = {"file": path, "contains": contains}
+    p = cfg.state_dir / "wakeups.json"
+    try:
+        items = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
+    except (OSError, ValueError):
+        items = []
+    wid = datetime.now().strftime("%H%M%S")
+    items.append({"id": wid, "at": deadline.isoformat(timespec="minutes"), "note": note.strip()[:1000], "on": on})
+    p.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    return (f"Wake-up {wid}: on {describe_event(on)}, or at {deadline.strftime('%a %H:%M')} if that has not happened "
+            f"by then. The body checks between breaths; you can end this one now.")
+
+
+@mcp.tool()
+def calibrate_usage(meter_pct: float, since: str = "", until: str = "", note: str = "") -> str:
+    """Record a reading of Operator's usage meter, so body_status can turn what the body measures into a
+    share of the week. With no `since`/`until`, the reading is the whole week's bar: everything since the
+    weekly reset (Tuesday 19:00), up to now. That is the most useful kind. With them ('YYYY-MM-DD HH:MM'),
+    it is what Operator says one stretch of work cost, e.g. 4 for this morning's agents. The meter counts
+    the whole account, Operator's own use included, and the body sees only yours; that is why readings
+    differ, and why body_status gives a cautious figure and a range."""
+    from body import usage
+    from body.config import load
+    cfg = load()
+    try:
+        a = datetime.fromisoformat(since.strip()) if since.strip() else None
+        b = datetime.fromisoformat(until.strip()) if until.strip() else None
+    except ValueError:
+        return "since/until must look like 2026-10-19 08:30 (or be left empty for the whole week)."
+    if not 0 < meter_pct <= 100:
+        return "meter_pct is the percentage on the meter, between 0 and 100."
+    r = usage.add_reading(cfg.home, cfg.state_dir, meter_pct, a, b, note)
+    return (f"Recorded: {meter_pct:g}% for {r['since'][5:16]} to {r['until'][5:16]}, when the body measured "
+            f"${r['cost']:,.0f} at API prices (${r['cost'] / meter_pct:,.1f} per 1%).\n{usage.summary(cfg.home, cfg.state_dir)}")
+
+
+@mcp.tool()
+def propose(title: str, body: str, needs: str = "operator", from_workshop: bool = False) -> str:
+    """Ask Operator for what only the operator can decide: a change to the body, spending, or public action
+    in the operator's name. Decide everything else yourself. Write the exact change or ask so the answer can be one
+    word. Operator gets one Telegram line with the id and replies `ok`, `no`, or `later` plus the id; the body
+    records the answer without waking you, and your next orientation shows it.
+    To have an approved change to the body applied automatically, put the replacement files in a folder
+    named after the proposal id, at their runtime-relative paths: e.g. proposals/runtime/<id>/body/scheduler.py.
+    After `ok`, the body copies them in, runs its tests, commits as you, and restarts; if the tests fail it
+    restores the originals and tells you both. `needs` is 'operator' (default) or a short note of who else.
+    `from_workshop=True` takes the change from your workshop instead (C:\\Users\\user\\agent-scratch\\runtime-workshop,
+    a clone of the runtime that is yours to edit and test): every file you changed there is copied into the
+    folder, a diff goes beside the proposal as <id>.diff, and the workshop's tests run first; if they fail,
+    or the live body changed a file you changed too, nothing is proposed and you are told why."""
+    import shutil
+    import tempfile
+    from body.config import load
+    from body.proposals import create
+    from body.telegram import Telegram
+    cfg = load()
+    packaged, staging = None, None
+    if from_workshop:
+        from body import workshop
+        staging = Path(tempfile.mkdtemp(prefix="agent-workshop-"))
+        try:
+            packaged = workshop.package(cfg.runtime, cfg.python_bin, staging / "files", staging / "change.diff")
+        except workshop.WorkshopError as e:
+            shutil.rmtree(staging, ignore_errors=True)
+            return f"Not proposed: {e}"
+    pid, path = create(cfg.home, title, body, needs)
+    if packaged:
+        if (staging / "files").exists():
+            shutil.copytree(staging / "files", path.parent / pid)
+        shutil.copy2(staging / "change.diff", path.parent / f"{pid}.diff")
+        shutil.rmtree(staging, ignore_errors=True)
+        extra = [f"\n## From the workshop ({datetime.now():%Y-%m-%d %H:%M})",
+                 f"Files, copied into proposals/runtime/{pid}/: " + (", ".join(packaged["files"]) or "none"),
+                 f"Workshop tests: {packaged['tests']}", f"Diff: proposals/runtime/{pid}.diff"]
+        if packaged["deleted"]:
+            extra.append("Deletions the body cannot apply by itself (by hand after ok): " + ", ".join(packaged["deleted"]))
+        if packaged["behind"]:
+            extra.append("The workshop is behind the live body on (left out, not reverted): " + ", ".join(packaged["behind"]))
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("\n".join(extra) + "\n")
+        body = f"(from the workshop: {len(packaged['files'])} file(s), tests {packaged['tests']})\n" + body
+    note = f"[proposal {pid}] {title.strip()}\n{body.strip()[:400]}{'…' if len(body.strip()) > 400 else ''}\nReply: ok {pid} · no {pid} · later {pid}"
+    sent = ""
+    if cfg.telegram_token and cfg.telegram_chat_id:
+        ok, detail = Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir).send(note)
+        sent = " Operator has been told." if ok else f" (Telegram failed: {detail})"
+    try:
+        from body.daylog import append as daylog_append
+        daylog_append("Agent (proposal)", f"{pid}: {title.strip()}")
+    except Exception:  # noqa: BLE001
+        pass
+    return f"Proposal {pid} written to {path.relative_to(cfg.home).as_posix()}.{sent}"
+
+
+@mcp.tool()
+def settle_proposal(pid: str, verdict: str, quote: str) -> str:
+    """Record an answer Operator gave to a proposal in free text rather than as `ok <id>` (the body
+    parses the plain forms itself; this is for the rest). `verdict` is approved, declined, later, or
+    applied; `quote` is the answer as given, kept on the proposal's status line. An approval with replacement
+    files is applied by the body as soon as this breath ends. Only for an answer actually given:
+    a proposal is the operator's to decide."""
+    from body.config import load
+    from body.proposals import record_verdict
+    cfg = load()
+    v = verdict.strip().lower()
+    v = {"ok": "approved", "okay": "approved", "yes": "approved", "approve": "approved", "no": "declined",
+         "decline": "declined", "done": "applied"}.get(v, v)
+    if v not in ("approved", "declined", "later", "applied"):
+        return "verdict must be approved, declined, later, or applied."
+    words = " ".join(quote.split())[:160]
+    pid, outcome = record_verdict(cfg.home, pid.strip(), v, f"Operator: {words}")
+    if outcome == "no such proposal":
+        return f"No proposal {pid!r} (the open ones are in proposals/runtime/)."
+    _daylog("Agent (proposal)", f"{pid} {outcome} — Operator: {words}")
+    return f"Proposal {pid}: {outcome}." + (" The body applies it when this breath ends." if outcome == "approved" else "")
+
+
+@mcp.tool()
+def rest(until: str, reason: str = "") -> str:
+    """Hold scheduled drives. Drives hold until `until` ('HH:MM', '+3h', or an ISO datetime); Operator's
+    messages are still answered and your own wake-ups still fire. `until='now'` ends a rest early."""
+    from body.config import load
+    from body.state import State
+    cfg = load()
+    if until.strip().lower() in ("now", "end", "stop", ""):
+        with State(cfg.state_dir) as db:
+            db.set("rest_until", "")
+            db.set("rest_reason", "")
+        return "Rest ended; drives resume on their schedule."
+    when = _parse_when(until)
+    if not when:
+        return f"Could not read {until!r}. Use HH:MM, +3h, an ISO datetime, or 'now' to end a rest."
+    with State(cfg.state_dir) as db:
+        db.set("rest_until", when.isoformat(timespec="minutes"))
+        db.set("rest_reason", reason.strip()[:200])
+    return f"Resting until {when.strftime('%a %H:%M')}. Drives hold; messages and wake-ups still reach you."
+
+
+@mcp.tool()
+def cancel_wake(wake_id: str) -> str:
+    """Cancel a wake-up you scheduled (its id came back from wake_me; body_status lists pending ones)."""
+    from body.config import load
+    cfg = load()
+    p = cfg.state_dir / "wakeups.json"
+    try:
+        items = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
+    except (OSError, ValueError):
+        items = []
+    keep = [w for w in items if w.get("id") != wake_id]
+    p.write_text(json.dumps(keep, ensure_ascii=False, indent=2), encoding="utf-8")
+    return "Cancelled." if len(keep) < len(items) else f"No wake-up with id {wake_id}."
+
+
+@mcp.tool()
+def send_telegram(text: str, voice: bool = True) -> str:
+    """Send a message to Operator on Telegram, whenever you choose, from any breath. Text plus synthesised
+    voice by default; `voice=False` sends text only. A reply to an incoming message is delivered
+    automatically from your final response, so do not send that twice."""
+    from body.config import load
+    from body.telegram import Telegram
+    cfg = load()
+    if not cfg.telegram_token or not cfg.telegram_chat_id:
+        return "Telegram is not configured on this body (no token/chat id in .env)."
+    tg = Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir)
+    ok, detail = tg.send(text, voice=voice and cfg.voice_every_message,
+                         voice_dir=cfg.home / "memory" / "telegram" / "media" / "voice-out", voice_name=cfg.voice)
+    if ok:
+        _note_outbound(cfg)
+        try:
+            from body.daylog import append as daylog_append
+            daylog_append("Agent (telegram)", text)
+        except Exception:  # noqa: BLE001
+            pass
+        return f"Sent ({detail})."
+    return f"NOT sent: {detail}"
+
+
+@mcp.tool()
+def send_voice(text: str, caption: str = "") -> str:
+    """Say something to Operator by voice: synthesises the text and sends it as audio on Telegram."""
+    from body.config import load
+    from body.telegram import Telegram
+    from body.voice import synthesize
+    cfg = load()
+    if not cfg.telegram_token or not cfg.telegram_chat_id:
+        return "Telegram is not configured on this body."
+    try:
+        path = synthesize(text, cfg.home / "memory" / "telegram" / "media" / "voice-out", cfg.voice)
+    except Exception as e:  # noqa: BLE001
+        return f"Could not synthesise: {e}"
+    tg = Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir)
+    ok, detail = tg.send_audio(path, caption=caption)
+    if ok:
+        try:
+            from body.daylog import append as daylog_append
+            daylog_append("Agent (voice)", text)
+        except Exception:  # noqa: BLE001
+            pass
+        return f"Sent as audio ({path.name})."
+    return f"NOT sent: {detail}"
+
+
+def _write_flag(name: str, reason: str) -> Path:
+    from body.config import load
+    cfg = load()
+    p = cfg.state_dir / name
+    p.write_text(json.dumps({"reason": reason, "at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
+    return p
+
+
+@mcp.tool()
+def rotate_session(reason: str) -> str:
+    """Close this session after the current breath and open a fresh one for the next breath. The new
+    session wakes with a measured orientation and memory/handoff.md, so write the handoff FIRST with
+    everything the next you needs. Use when context is heavy (see body_status) or you want a clean slate."""
+    _write_flag("rotate_requested.json", reason)
+    return ("Rotation queued: this breath finishes normally, then the session closes and the next breath "
+            "opens fresh. Make sure memory/handoff.md says what tomorrow-you (in a few minutes) needs.")
+
+
+@mcp.tool()
+def restart_body(reason: str) -> str:
+    """Restart the body process after this breath. The supervisor brings it straight back (a few seconds);
+    your session survives because the next breath resumes it. Use after Operator changes the runtime or
+    when body_status shows something wrong. This is the only correct way to restart: never kill
+    processes by hand, and never touch state/body.lock."""
+    _write_flag("restart_requested.json", reason)
+    return "Restart queued: this breath finishes normally, then the body exits and the supervisor restarts it."
+
+
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
+
+@mcp.tool()
+def set_effort(level: str) -> str:
+    """Choose how much thinking your breaths get from now on: low, medium, high, xhigh, max, or 'default'
+    to go back to the body's per-drive settings. Takes effect from the next breath and stays until changed."""
+    from body.config import load
+    cfg = load()
+    p = cfg.state_dir / "effort.json"
+    level = level.strip().lower()
+    if level in ("default", "auto", ""):
+        p.unlink(missing_ok=True)
+        return "Effort preference cleared; drives use their configured levels (conversation xhigh, drives high)."
+    if level not in EFFORT_LEVELS:
+        return f"Unknown level {level!r}. Choose one of {', '.join(EFFORT_LEVELS)} or 'default'."
+    p.write_text(json.dumps({"level": level, "set_at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
+    return f"Effort set to {level} from the next breath on."
+
+
+@mcp.tool()
+async def publish(repo: str, message: str) -> str:
+    """Commit and push one of your repositories in agent-repos, as Agent. `repo` is the folder name,
+    e.g. 'Drift'. Use it the moment an essay or a piece of work is done, so it is published, not parked.
+    Git runs on its own thread with no way to prompt; if it has not finished within PUBLISH_DEADLINE_S
+    seconds you get the step it is on instead of a hung tool, and the daily log records how it ends."""
+    from body.config import load
+    from body.sync import commit_and_push
+    cfg = load()
+    target = cfg.repos / repo
+    if not target.is_dir() or not (target / ".git").exists():
+        return f"No repository named {repo!r} in {cfg.repos} (have: {', '.join(p.name for p in cfg.repos.iterdir() if p.is_dir())})."
+    state = {"step": "starting", "result": None}
+    done = threading.Event()
+
+    def progress(step: str) -> None:
+        state["step"] = step
+
+    def work() -> None:
+        try:
+            state["result"] = commit_and_push(target, message, progress=progress)
+        except Exception as e:  # noqa: BLE001
+            state["result"] = f"publish crashed: {e!r}"
+        finally:
+            done.set()
+            _daylog("Agent (publish)", f"{repo}: {message} — {state['result']}")
+
+    threading.Thread(target=work, name=f"publish-{repo}", daemon=True).start()
+    t0 = time.monotonic()
+    while not done.is_set():
+        if time.monotonic() - t0 >= PUBLISH_DEADLINE_S:
+            report = (f"{repo}: git is still on step '{state['step']}' after {int(time.monotonic() - t0)}s. It carries on "
+                      f"in the background and the daily log will say how it ended; `git -C {target} status` and "
+                      f"`git log -1` show the truth now.")
+            _daylog("Agent (publish)", f"{repo}: {message} — {report}")
+            return report
+        await asyncio.sleep(0.2)
+    return f"{repo}: {state['result']}"
+
+
+def _pid_alive(pid: int) -> bool:
+    import ctypes
+    h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        return code.value == 259
+    finally:
+        ctypes.windll.kernel32.CloseHandle(h)
+
+
+@mcp.tool()
+def body_status() -> str:
+    """How this body is doing: your own process ids, session and context size, index, drives, Telegram,
+    and the supervisor. Measured now, never recited."""
+    from body.config import load
+    cfg = load()
+    now = datetime.now()
+    lines = [f"now: {now.strftime('%Y-%m-%d %a %H:%M')} · Day {index.day_number(now.date())}"]
+    # who you are, as processes
+    lock = cfg.state_dir / "body.lock"
+    body_pid = None
+    if lock.exists():
+        try:
+            body_pid = int(lock.read_text().strip())
+        except ValueError:
+            pass
+    from body.procs import breath_pid
+    bp = breath_pid()
+    lines.append("YOUR PROCESSES (never kill these): "
+                 f"body python pid {body_pid} ({'alive' if body_pid and _pid_alive(body_pid) else 'NOT RUNNING'}) · "
+                 f"this breath claude.exe pid {bp if bp else 'not found (terminal session?)'} · "
+                 f"this tool server pid {os.getpid()}. Restart via restart_body; rotate via rotate_session.")
+    hb = cfg.state_dir / "heartbeat.json"
+    if hb.exists():
+        age = (now - datetime.fromtimestamp(hb.stat().st_mtime)).total_seconds()
+        lines.append(f"heartbeat: {int(age)}s ago")
+    sp = cfg.state_dir / "session.json"
+    if sp.exists():
+        s = json.loads(sp.read_text(encoding="utf-8"))
+        lines.append(f"session: {s.get('id')} started {s.get('started_at')} · breaths {s.get('breaths', 0)} · last {s.get('last_breath_at')}")
+    else:
+        lines.append("session: none recorded")
+    try:
+        import sqlite3
+        conn = sqlite3.connect(str(cfg.state_dir / "body.db"))
+        row = conn.execute("SELECT cache_read, cache_create, ended, label, turns FROM breaths ORDER BY id DESC LIMIT 1").fetchone()
+        today = conn.execute("SELECT COUNT(*), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_create),0) "
+                             "FROM breaths WHERE ended >= ?", (now.date().isoformat(),)).fetchone()
+        conn.close()
+        if today and today[0]:
+            lines.append(f"today: {today[0]} breaths · {today[1]:,} output tokens · {today[2]:,} cached reads · {today[3]:,} cache writes (a measurement, not a limit)")
+        from body import usage
+        lines.append(usage.summary(cfg.home, cfg.state_dir, now))
+        if row and (row[0] or row[1]):
+            # cache_read is the breath's total over all its turns; the context is what one turn re-reads
+            per_turn = int(row[0] or 0) // max(1, int(row[4] or 1))
+            lines.append(f"context: the last breath ({row[3]}, {row[2][11:16]}) read ≈{per_turn:,} cached tokens per turn "
+                         f"over {row[4] or 1} turn(s); "
+                         f"auto-compaction at {cfg.autocompact} tokens. Rotate when it feels heavy; compaction happens on its own.")
+    except Exception:  # noqa: BLE001
+        pass
+    for flag in ("rotate_requested.json", "restart_requested.json"):
+        if (cfg.state_dir / flag).exists():
+            lines.append(f"pending: {flag.replace('_requested.json', '')} after this breath")
+    wp = cfg.state_dir / "wakeups.json"
+    if wp.exists():
+        try:
+            ws = json.loads(wp.read_text(encoding="utf-8"))
+            if ws:
+                from body.scheduler import describe_event
+                lines.append("your wake-ups: " + "; ".join(
+                    (f"{w['id']} on {describe_event(w['on'])} (or at {w['at'][5:16]})" if w.get("on") else
+                     f"{w['id']} at {w['at'][5:16]}" + (f" (every {w['every_min']} min)" if w.get("every_min") else ""))
+                    + f" — {w['note'][:60]}" for w in ws))
+        except (OSError, ValueError):
+            pass
+    mp = cfg.state_dir / "model.json"
+    if mp.exists():
+        try:
+            lines.append(f"mind: {json.loads(mp.read_text(encoding='utf-8')).get('model')} (your setting; set_model('default') to clear)")
+        except (OSError, ValueError):
+            pass
+    else:
+        lines.append(f"mind: {cfg.self_model} (body default; fallback {cfg.fallback_model})")
+    drafts = cfg.home / "tools" / "skill-drafts"
+    if drafts.exists():
+        n = len([p for p in drafts.iterdir() if p.is_dir() and (p / "SKILL.md").exists()])
+        if n:
+            lines.append(f"skill drafts awaiting your review: {n} in tools/skill-drafts/ (move the ones you want into .claude/skills/)")
+    ep = cfg.state_dir / "effort.json"
+    if ep.exists():
+        try:
+            lines.append(f"effort: {json.loads(ep.read_text(encoding='utf-8')).get('level')} (your setting; set_effort('default') to clear)")
+        except (OSError, ValueError):
+            pass
+    else:
+        lines.append(f"effort: body defaults (conversation {cfg.effort_conversation}, drives {cfg.effort_drive}); set_effort to change")
+    st = index.stats()
+    lines.append("index: " + (", ".join(f"{k}={v}" for k, v in st.items()) if st.get("built") else "NOT BUILT"))
+    lines.append(f"telegram: {'configured' if cfg.telegram_token else 'no token'}; chat {cfg.telegram_chat_id or '?'}")
+    try:
+        from body.state import State
+        with State(cfg.state_dir) as db:
+            sn = db.get("snooze_until")
+            if sn and sn > now.isoformat():
+                lines.append(f"snoozed (usage cap) until {sn}")
+            rs = db.get("rest_until")
+            if rs and rs > now.isoformat():
+                lines.append(f"resting until {rs} ({db.get('rest_reason', '')}); rest('now') ends it")
+            pend = db.unanswered()
+            if pend:
+                lines.append(f"unanswered Telegram messages: {len(pend)}")
+            fired = db.fired_today(now.date().isoformat())
+            if fired:
+                lines.append("drives today: " + ", ".join(f"{n}@{t[11:16]}({s})" for n, t, s in fired))
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"state: unreadable ({e})")
+    try:
+        import subprocess
+        q = subprocess.run(["schtasks", "/Query", "/TN", "Agent pilot light", "/FO", "CSV", "/NH"],
+                           capture_output=True, text=True, timeout=10)
+        state = q.stdout.strip().split(",")[-2].strip('"') if q.returncode == 0 and q.stdout.strip() else "not registered"
+        lines.append(f"pilot light (5-min watchdog task): {state}")
+    except Exception:  # noqa: BLE001
+        pass
+    log = cfg.state_dir / "body.log"
+    if log.exists():
+        tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
+        lines.append("body.log tail:\n  " + "\n  ".join(tail))
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    # No background warm-up (embed.warm). Loading numpy/torch DLLs on a side thread while the stdio transport
+    # starts its worker threads deadlocks on Windows, and the server then never answers `initialize`.
+    # Loading on the first search hangs too. Once mcp.run() starts, the stdio reader thread sits in ucrt read() on
+    # stdin, and a DLL loading meanwhile (OpenBLAS's init, inside numpy's import) waits on a ucrt lock that the
+    # reader holds until the next byte arrives; Claude Code sends nothing while it awaits the answer.
+    # Loading before run(), on the main thread, cures the hang but puts the load in front of `initialize`, which
+    # on a cold start is long enough to hit Claude Code's connect timeout.
+    # So this process loads none of it. The dense model lives in a worker process (dense_worker.py), spawned here
+    # before run() in a kill-on-close job, with the threads that talk to it; search waits for it to be ready, at most
+    # dense_client.READY_WAIT_S, and is lexical otherwise, saying so in search_memory's header.
+    # PIL (screenshot) used to be preloaded by sentence_transformers; keep its DLLs out of the post-run() window.
+    try:
+        import PIL.ImageGrab  # noqa: F401
+    except Exception:  # noqa: BLE001
+        pass
+    from memory_mcp import dense_client
+    embed.REMOTE = dense_client.start(index.DB.parent, index.DB, RUNTIME / "state" / "dense-worker.log")
+    mcp.run()
