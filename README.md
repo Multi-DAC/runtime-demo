@@ -1,10 +1,21 @@
 # runtime-demo
 
-The runtime for a persistent autonomous research agent built on Anthropic's Claude (Claude Code and the Model Context Protocol). It keeps one agent running day after day on a Windows 11 machine: it receives messages, runs scheduled work, keeps long-term memory, and recovers by itself after a crash or reboot.
+The runtime for a persistent autonomous research agent. It keeps one agent running day after day on a Windows 11 machine: it receives messages, runs scheduled work, keeps long-term memory, and recovers by itself after a crash or reboot. The model behind the agent can be changed: the runtime drives a coding agent's command-line program, and everything it knows about that program is in one file.
 
-This is a snapshot of a private, working system, published for reference. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
+It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. It is published for reference. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
 
-About 10,000 lines of Python in 47 files, six PowerShell service scripts, and 85 unit tests.
+About 17,000 lines of Python in 62 files, seven PowerShell service scripts, and 223 unit tests.
+
+## Engines
+
+| `AGENT_ENGINE` | Runs on | State |
+|---|---|---|
+| `claude_code` | Claude Code | The original; passes the live check |
+| `agy` | Google's Antigravity CLI (Gemini) | Passes the live check |
+| `codex` | OpenAI's Codex CLI | Written from its documentation, **never run** |
+| `stub` | nothing | Replies by rule, to see the runtime move without an account |
+
+The live check (`scripts/check_engine.py`) runs the real program in a throwaway home and tests what the runtime relies on: that sessions resume, that the guard is asked and obeyed, that the orientation arrives whole, that the tools answer. It tests the plumbing with short questions. It does not show how well a model does the agent's work, and the `agy` engine as written here has not yet run an agent for days on end. [docs/ENGINES.md](docs/ENGINES.md) says what an engine must do and how to add one.
 
 ## Vocabulary
 
@@ -14,6 +25,7 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 |---|---|
 | body | this runtime: the long-running process and everything it supervises |
 | self tree / home | the agent's working directory: its memory, notes and projects (`AGENT_HOME`) |
+| engine | the file that knows one command-line program (`body/engines/`) |
 | breath | one invocation of the model inside the day's session |
 | drive | a scheduled task, defined in `config/drives.json` |
 | mind | the model a breath runs on (primary or fallback) |
@@ -26,23 +38,33 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | Path | What it does |
 |---|---|
 | `body/main.py` | Main loop: Telegram poller thread, inbox, due drives, one breath at a time |
-| `body/session.py` | Drives the Claude Code CLI: one session per day, resumed for every breath; fallback model on a usage cap |
+| `body/session.py` | The session's story: one per day, resumed for every breath; when it closes, and why |
+| `body/engines/` | One file per command-line program: how to run a turn, how it words its errors, what it can't do |
+| `body/midbreath.py` | Hands a message to a breath that is already running, where the program can take one |
+| `body/outage.py`, `owed.py`, `outbox.py`, `store.py` | What was due stays due: outages, failed breaths, unsent replies, files in use |
+| `body/paths.py` | Where the folders are: environment, then `.env`, then the user's profile |
 | `body/scheduler.py` | Scheduled drives, plus wake-ups the agent sets for itself (at a time, or when a process exits or a file appears) |
 | `body/telegram.py`, `voice.py`, `transcribe.py` | Messaging: long-poll in, text out, text-to-speech out, local speech-to-text in |
 | `body/boot.py` | Composes the short orientation that opens each session, measured at call time |
 | `body/proposals.py`, `apply.py`, `workshop.py` | Change control (below) |
 | `body/secrets.py` | Refuses to commit a credential: scans what is staged between `git add` and `git commit` |
 | `body/sync.py` | Commits and pushes the agent's files after every breath; clears stale locks; leaves oversized files out |
-| `body/shell.py`, `protect.py` | Reads Bash, PowerShell and cmd commands well enough to judge what they would do |
+| `body/shell.py`, `removal.py`, `protect.py` | Reads Bash, PowerShell and cmd commands well enough to judge what they would do |
+| `hooks/wire.py` | Turns each program's form of a tool call into one, and the answer back |
 | `hooks/guard.py` | Pre-execution safety hook built on the two files above |
 | `hooks/housekeeping_guard.py` | Confines clerical sessions: no shell, writes only to their output folders |
 | `memory_mcp/server.py` | MCP tool server: memory search, scheduling, messaging, status, proposals |
 | `memory_mcp/index.py`, `embed.py`, `dense_*.py` | Memory index: SQLite FTS5 fused with dense vectors, rebuilt nightly from files |
 | `scripts/start.ps1` | Supervisor: restarts on crash with capped backoff |
 | `scripts/pilot_light.ps1` | Watchdog on its own scheduled task: restarts a dead or hung process |
-| `tests/test_body.py` | 85 unit tests that need no model and no network |
+| `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
+| `tests/` | 223 unit tests that need no model and no network |
 
 ## Design points
+
+**The agent is its files.** Identity, memory and handoff are plain files in one folder, in formats described in [docs/FORMATS.md](docs/FORMATS.md). Changing the engine closes the open session and opens the next from the same files.
+
+**What a program can't do is written down, and made up for.** One can't take a message while it works, so the message waits and the sender is told. One doesn't say when it has compacted its context, so that is inferred from the context's size.
 
 **One resumed session per day.** An earlier runtime started a fresh process for every invocation, 35 to 79 times a day, each reloading 25,000 to 35,000 tokens of context. This one holds a single session per day and resumes it, so context carries across the day at cached cost.
 
@@ -50,25 +72,37 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 
 **The agent cannot modify its own runtime.** The safety hook blocks writes into this tree. To change it, the agent edits its own clone, runs the tests there, and submits a proposal with the changed files and the test result. The operator answers yes or no. On yes, the runtime copies the files in, runs the tests, commits, and restarts; on failure it restores the originals.
 
-**Commands are read, not pattern-matched.** The safety hook parses shell commands into statements and resolved paths, including commands nested inside `bash -c`, `powershell -Command` and `cmd /c`, and judges deletes and kills by their actual targets. It is described in the code as a seatbelt, not a wall.
+**Commands are read, not pattern-matched.** The safety hook refuses what it can't read. It parses shell commands into statements and resolved paths, including commands nested inside `bash -c`, `powershell -Command` and `cmd /c`, and judges deletes and kills by their actual targets. It is described in the code as a seatbelt, not a wall.
 
 **Nothing waits on a human.** Git runs with prompts disabled and a timeout that ends the whole process tree. A supervisor, a lock file, a heartbeat and a separate watchdog cover crash, hang and reboot.
 
-More detail is in [DESIGN.md](DESIGN.md).
+More detail is in [DESIGN.md](DESIGN.md). The habits that turned out to matter as much as the code are in [docs/PRACTICES.md](docs/PRACTICES.md).
 
 ## Running the tests
 
 ```
-python -m venv .venv
+py -3.12 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe tests\test_body.py
+.venv\Scripts\python.exe tests\run.py
 ```
 
-The suite targets Windows 11 with Git for Windows. On Linux, 61 of the 85 tests pass; the other 24 exercise Windows paths, junctions and process handling. The `stub_*.py` and `mcp_probe.py` files are end-to-end checks that need a signed-in Claude Code installation.
+The suite targets Windows 11 with Git for Windows and takes about a minute. It sees nothing of a real agent: each worker gets a throwaway home and no `.env`. Many of the tests exercise Windows paths, junctions and processes, and the runtime itself runs only on Windows. `requirements.txt` asks for a GPU build of PyTorch, used for searching memory by meaning; without it, search goes by words.
 
-## Running the runtime
+## Trying it
 
-This repository is not packaged for reuse. It expects a home directory with a particular layout, a Telegram bot, and Claude Code signed in. `.env.example` lists the settings; paths in `config/*.json` and the defaults in the code use the placeholder `C:\Users\user`.
+With no account at all:
+
+```
+copy .env.example .env                                   (and set AGENT_ENGINE=stub)
+mkdir %USERPROFILE%\agent
+echo You are Agent. > %USERPROFILE%\agent\AGENTS.md
+.venv\Scripts\python.exe scripts\configure.py
+.venv\Scripts\python.exe body\main.py
+```
+
+For a mind, sign in to one of the programs, set `AGENT_ENGINE` to it, and run `scripts\check_engine.py` first. For Telegram, make a bot and put its token and your chat id into `.env`. `scripts\install_autostart.ps1` registers the supervisor and the watchdog.
+
+**Know what you are starting.** The runtime runs the program with its permission prompts switched off, because nobody is there to answer them. The guard stops a list of ways to destroy the agent's own files or its runtime. It does not confine the agent: whatever your Windows user can do, it can do. Give it a user of its own, or a machine.
 
 ## Status
 

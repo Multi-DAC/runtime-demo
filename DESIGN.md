@@ -1,6 +1,6 @@
 # Design
 
-A condensed version of the planning document the runtime was built from in September 2026. Terms are defined in the README.
+A condensed version of the planning document the runtime was built from in September 2026, brought up to date in December. Terms are defined in the README.
 
 ## Why this runtime exists
 
@@ -10,20 +10,25 @@ The previous runtime worked, but every invocation was a fresh process that paid 
 
 1. **Agent files and runtime are separate trees.** The home directory holds identity, memory and work. This repository holds code and configuration only. Nothing that runs lives in the home; nothing about the agent lives here.
 2. **The runtime does not edit itself.** The agent changes its own files freely. Changes to the runtime are proposed and applied only after the operator approves. This one structural cut ended the repair loop.
-3. **One session, resumed.** A day is one Claude Code session. Every message and every scheduled task resumes it. A nightly handoff closes it and the morning opens the next.
+3. **One session, resumed.** A day is one session of the program that runs the mind. Every message and every scheduled task resumes it. A nightly handoff closes it and the morning opens the next.
 4. **The boot is thin and measured.** A short orientation generated at call time: date, last handoff, a one-line-per-day timeline. No instrumentation in the prompt. Health goes to a log the agent can query.
 5. **Nothing self-authored is pushed at start.** Lessons live in memory and are retrieved when relevant. The boot file is never edited to record an error.
 6. **If it can be a script, it is a script.** Reindexing, backup, log rotation and timeline generation are code. Work that needs judgment but not the agent runs in a throwaway session with a tight brief and its own, stricter guard.
-7. **Explicit configuration.** Settings, MCP servers and the system prompt are passed as flags, so a change in CLI defaults cannot silently alter behaviour.
-8. **Irreplaceable data is on two disks.** The home directory is a git repository, committed and pushed after every invocation and again nightly, by scripts.
+7. **Explicit configuration.** Settings, hooks and MCP servers are written by the runtime from one place and compared before every invocation, so neither a change in a program's defaults nor an edit in the home can silently alter behaviour.
+8. **The model is a part, not the foundation.** What depends on one program lives in one file. The rest of the code asks for it by name.
+9. **Irreplaceable data is on two disks.** The home directory is a git repository, committed and pushed after every invocation and again nightly, by scripts.
 
 ## Session model
 
 - The process holds one session id for the current day. Inbound messages and scheduled prompts are serialised through it, one invocation at a time.
 - The session's working directory is the home directory.
-- Compaction is Claude Code's own. A PreCompact hook notes it in the daily log.
-- The operator outranks the schedule but never interrupts an invocation. A message arriving mid-task gets one automatic "busy" line and is answered before the next task starts.
+- The runtime puts the orientation into a session's first prompt itself. Hooks are not reliable for that: Claude Code passes on 10,000 characters of a hook's text and shows only a preview of anything longer.
+- Compaction is the program's own. Where a hook tells of it, the daily log notes it; where none does, it is inferred from the context growing much smaller, and the next prompt carries the short orientation.
+- A session may be closed early, after a handoff, once it holds a set number of tokens or has been compacted a set number of times. The default depends on the engine.
+- When breaths keep failing in the same words, the session itself is suspected: the next one gets a new session. A usage limit, an outage or a time limit never counts towards this.
+- The operator outranks the schedule but never interrupts an invocation. A message arriving mid-task is handed to the running invocation between two of its steps, where the program allows it. It counts as answered only if something was sent back after it was read. Where the program does not allow it, the operator gets one automatic "busy" line and is answered before the next task starts.
 - A usage cap retries on the fallback model. If that is capped too, scheduled tasks wait and retry inside their window; messages are always read and queued.
+- An outage (network, sign-in, the provider, the program itself) is told from a failure and costs nothing that was due. A failure is tried three times and then reported.
 - Rotation and restart are flags written by the agent's tools and honoured only between invocations.
 
 ## Memory
@@ -32,6 +37,7 @@ The previous runtime worked, but every invocation was a fresh process that paid 
 - The index is SQLite FTS5 over daily logs (chunked by timestamp), message history, memory items, session digests and written work.
 - Retrieval fuses a lexical ranking with a dense one by reciprocal rank. The dense half runs in its own worker process, so the tool server never loads the numerical libraries; if the worker is down, search stays lexical.
 - Memory items can supersede earlier ones. Superseded items are labelled, never hidden, and an `as_of` search ignores links made after the date asked about.
+- When an item is superseded, the nearest others are shown to whoever corrects it, since they may rest on the same mistake.
 - Each night the day's transcripts are distilled into a digest, the index is rebuilt in one pass, and a prose summary is written. Weekly and monthly summaries roll those up.
 - A recall battery (`scripts/recall_battery.py`) scores the index against known questions, so changes to retrieval are judged by measurement.
 
@@ -48,6 +54,8 @@ The environment file, the state directory, the virtual environment and the git d
 ## Safety
 
 - One PreToolUse hook blocks: writes into the runtime tree; killing the runtime, its supervisor, an invocation or the tool server; recursive deletes that would reach protected directories; disabling the scheduled tasks; force-push; and a short list of machine-level commands.
+- Where a program gives every session the user's own tool servers, it refuses those that are not the body's: they may belong to another agent.
+- It also refuses writes to the boot file and to the settings that tell a program the hook exists, and refuses any call it cannot read.
 - The hook reads commands instead of matching patterns: it splits Bash, PowerShell and cmd into statements, follows `cd`, expands known variables, opens nested command strings, and resolves junctions before judging a path.
 - Clerical sessions have a separate guard: no shell at all, and writes only into their output folders.
 - A credential gate runs between `git add` and `git commit` on both automatic commit paths. It unstages anything that carries a credential, by file name or by content.
@@ -55,7 +63,8 @@ The environment file, the state directory, the virtual environment and the git d
 
 ## Resilience
 
-- A lock file holds the process id; a second instance exits immediately.
+- A lock file holds the process id; a second instance exits immediately. If the last one died in the middle of an invocation, the program it left running is ended first, so that two never share a session.
 - The supervisor restarts on crash with a capped, backed-off loop and stops on a clean exit.
-- The watchdog runs every five minutes from its own scheduled task and imports nothing from the runtime. It starts the process if it is dead, and kills and restarts it if the heartbeat is more than 15 minutes old.
+- The watchdog runs every five minutes from its own scheduled task and imports nothing from the runtime. It starts the process if it is dead, and kills and restarts it if the heartbeat is more than 15 minutes old. The heartbeat goes on during an invocation of any length, and stops when the main loop hangs between invocations.
+- After pushes that failed, the next ones wait longer and longer, so that one that can't get through does not hold up every invocation.
 - A logon task brings everything back after a reboot.
