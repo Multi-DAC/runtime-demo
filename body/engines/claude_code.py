@@ -41,6 +41,7 @@ class ClaudeCode(Engine):
     program = "claude"
     processes = ("claude",)
     can = Can(checked="daily use since September 2026")
+    others_servers = True            # left out below, unless some are let in by name; then the guard keeps out the rest
     minds = {"opus": OPUS, "fable": FABLE}
     default_mind, spare_mind = OPUS, SPARE
 
@@ -128,7 +129,8 @@ class ClaudeCode(Engine):
             "--settings", str(self._local / "claude-settings.json"),
             "--setting-sources", "user,project",   # project: Agent's skills in <home>/.claude/skills
             "--mcp-config", str(self._local / "mcp.json"),
-            # not --strict-mcp-config: connectors on the account (mail, calendar) stay available to the session
+            # the connectors of the account (mail, calendar) and the user's own servers, only where Operator wants them
+            *([] if paths.ruled("AGENT_OTHER_SERVERS").strip() else ["--strict-mcp-config"]),
             "--permission-mode", "bypassPermissions",
             "--autocompact", c.autocompact,
             "--add-dir", str(c.archive), str(c.runtime), str(c.repos),

@@ -75,9 +75,18 @@ The agent makes these with its own tools. `on` may name an event instead (a proc
 
 ## A proposal: `proposals/runtime/<id>.md`
 
-A title, the reason and the change, in prose. Beside it a folder of the same name may hold whole replacement files at their paths in the runtime, and `<id>.diff` shows the difference. Operator answers `ok <id>`, `no <id>` or `later <id>`. On `ok` the body copies the files in, runs the tests, and commits, or puts everything back.
+A title, the reason and the change, in prose. Beside it a folder of the same name may hold whole replacement files at their paths in the runtime, and `<id>.diff` shows the difference. Operator answers `ok <id>`, `no <id>` or `later <id>`; an ordinary sentence can take a yes back, but not give one. On `ok` the body copies the files in, runs the tests, and commits, or puts everything back.
 
-`state/approvals.json` is where a yes counts, not the status line in the proposal, which the agent could write itself. It holds a checksum of the files Operator was told of and of those they said yes to. If the files are no longer those, they are asked again. A yes is used up by the first attempt, whatever comes of it.
+`state/approvals.json` is where a yes counts, not the status line in the proposal, which the agent could write itself. For each proposal it holds:
+
+| Key | What it is |
+|---|---|
+| `told` | a checksum of the files as they were when Operator was sent their names |
+| `told_in` | the number of that message in the chat; a yes from before it doesn't count |
+| `approved`, `at` | the checksum of what they said yes to, and when; empty again once it is used or taken back |
+| `asked` | the checksum they were asked about because the proposal called itself approved |
+
+If the files are no longer those, Operator is told again and asked again. A yes is used up by the first attempt, whatever comes of it.
 
 ## What is not kept
 
