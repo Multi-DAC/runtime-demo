@@ -150,8 +150,7 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
         if p.returncode != 0:
             raise RuntimeError("tests failed:\n" + out[-800:])
         os.replace(kept / UNDO, kept / TESTED)
-        note = commit(list(had)) if commit else ""
-        (kept / TESTED).unlink(missing_ok=True)
+        note = commit(list(had)) if commit else ""         # what it is called now stays until that is written down too
         return True, f"{len(files)} file(s) applied, tests pass" + (f" . {note}" if note else ""), list(had)
     except Exception as e:  # noqa: BLE001
         left = _put_back(runtime, kept, had) if noted else []
@@ -227,6 +226,14 @@ def _left_by_a_crash(cfg, notify) -> list[tuple[str, bool, str, bool]]:
         note = next((room / n for n in (TESTED, UNDONE, UNDO) if (room / n).is_file()), None)
         row = store.read_json(note, {}) if note else {}
         pid, had = row.get("pid", ""), row.get("had", {})
+        if note and not pid:
+            aside = cfg.state_dir / f"not-understood-{room.name}"
+            os.replace(room, aside)
+            said = f"a change was being tested when the body ended, and its note can't be read. Its files may still be in. The originals are in {aside / 'backup'}"
+            log.error(said)
+            if notify:
+                notify(f"[body] {said}")
+            continue
         if pid and note.name == TESTED:
             try:
                 if not _same(cfg.runtime, room, had):
@@ -275,8 +282,9 @@ def _apply_approved(cfg, notify, test_cmd, tell) -> list[tuple[str, bool, str, b
             (folder / approvals.ATTEMPTED).write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
             ok, detail, changed = apply_one(cfg.runtime, held, test_cmd, cfg.python_bin, room, pid,
                                             lambda names, pid=pid, md=mdpath: _commit(cfg.runtime, pid, _title(md), names))
+            results.append(_finish(cfg, pid, ok, detail, changed, notify))
+            (room / TESTED).unlink(missing_ok=True)
         finally:
             if not (room / UNDO).exists() and not (room / TESTED).exists():         # either is for the next pass, or the next body
                 shutil.rmtree(room, ignore_errors=True)
-        results.append(_finish(cfg, pid, ok, detail, changed, notify))
     return results

@@ -515,8 +515,15 @@ def _unpacks_into(st) -> list:
     from body.shell import Word, is_flag
     if named := _ps_values(st.args, "destinationpath"):
         return named
-    of = _ps_values(st.args, "path", "literalpath")
-    loose = [w for w in st.args if not is_flag(w.text) and not any(w is x for x in of)]
+    of, loose, value = _ps_values(st.args, "path", "literalpath"), [], False
+    for w in st.args:
+        if is_flag(w.text):                            # -Force x: x stands for itself. -ErrorAction Stop: Stop belongs to it
+            name = w.text[1:].lower()
+            value = ":" not in name and not any(s.startswith(name) for s in ("force", "passthru", "confirm", "whatif", "verbose", "debug"))
+        elif value:
+            value = False
+        else:
+            loose.append(w)
     return loose[0 if of else 1:][:1] or [Word(".")]
 
 

@@ -197,7 +197,8 @@ class Protected:
         """Why a recursive delete of all in `folder` whose name fits the pattern `name` must not run, or of what lies in those. /tmp/mine* reaches
         nothing of what is protected in /tmp when none of that is called so."""
         at, fold = norm(folder), str.casefold if WINDOWS or MAC else str
-        if at == os.sep or len(at) <= 3 and at.endswith((":", ":\\")) or any(under(at, s) for s in self.sealed):
+        odd = re.search(r"\[[\^:]|[{(]|\[\[", name)                 # what fnmatch reads in another way than the shell
+        if odd or at == os.sep or len(at) <= 3 and at.endswith((":", ":\\")) or any(under(at, s) for s in self.sealed):
             return self.refusal(folder, glob=True)
         for p in (*self.sealed, *self.roots):
             if under(p, at) and p != at and fnmatch.fnmatchcase(p[len(at):].lstrip(os.sep).split(os.sep)[0], fold(name)):

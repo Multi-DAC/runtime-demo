@@ -263,15 +263,19 @@ def scan_staged(repo: Path) -> list[tuple[str, str, str]]:
     return found
 
 
-def in_outgoing(repo: Path, remote: str, known: str = "") -> list[tuple[str, str]]:
-    """[(path, kind)] for each credential in the commits of this branch that the remote doesn't have yet, whoever made them: the agent commits
-    too, and nothing looks through those. What is only reported on the way into a commit is not held against a push. `known`: a commit
-    looked through before."""
-    code, out = _git(repo, "rev-list", "--objects", "HEAD", "--not", f"--remotes={remote}", *([known] if known else []), timeout=LOOK_S)
-    if code:
+def in_outgoing(repo: Path, tip: str, remotes: list[str], known: list[str] | None = None) -> list[tuple[str, str]]:
+    """[(path, kind)] for each credential in the commits up to `tip` that none of these remotes has yet, whoever made them: the agent commits
+    too, and nothing looks through those. Messages and file names count as well. What is only reported on the way into a commit is not held
+    against a push. `known`: commits looked through before."""
+    new = [tip, "--not", *(f"--remotes={r}" for r in remotes), *(known or [])]
+    code, out = _git(repo, "rev-list", "--objects", *new, timeout=LOOK_S)
+    also, said = _git(repo, "log", "--format=%B", *new, timeout=LOOK_S)
+    if code or also:
         raise GateFailed("git can't say which commits would be pushed")
     rows = [ln.split(" ", 1) for ln in out.decode("utf-8", "replace").splitlines()]
-    found = []
+    found = [("the message of a commit", kind)] if (kind := without_secrets(said)[1]) else []
+    if kind := without_secrets("\n".join(r[1] for r in rows if len(r) == 2).encode())[1]:
+        return [*found, ("the name of a file", kind)]                # and that is not said here
     try:
         for path, blob in _contents(repo, [(r[1], r[0]) for r in rows if len(r) == 2 and r[1]]):
             v = classify(path, blob)
