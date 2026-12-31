@@ -393,7 +393,7 @@ def propose(title: str, body: str, needs: str = "operator", from_workshop: bool 
     named after the proposal id, at their runtime-relative paths: e.g. proposals/runtime/<id>/body/scheduler.py.
     After `ok`, the body copies them in, runs its tests, commits as you, and restarts; if the tests fail it
     restores the originals and tells you both. `needs` is 'operator' (default) or a short note of who else.
-    If you add files to the folder after this call, Operator is told of them when they say `ok`, and has to say it again.
+    Operator is told of those files when they say `ok`, and has to say it again: a yes counts only for files they were shown.
     `from_workshop=True` takes the change from your workshop instead (AGENT_WORKSHOP,
     a clone of the runtime that is yours to edit and test): every file you changed there is copied into the
     folder, a diff goes beside the proposal as <id>.diff, and the workshop's tests run first; if they fail,
@@ -431,14 +431,11 @@ def propose(title: str, body: str, needs: str = "operator", from_workshop: bool 
         with path.open("a", encoding="utf-8") as fh:
             fh.write("\n".join(extra) + "\n")
         body = f"(from the workshop: {len(packaged['files'])} file(s), tests {packaged['tests']})\n" + body
-    approvals.told(cfg.state_dir, pid, path.parent / pid)
-    if packaged:
-        body += f"\n({approvals.said_of(path.parent / pid)})"
-    note = f"[proposal {pid}] {title.strip()}\n{body.strip()[:400]}{'…' if len(body.strip()) > 400 else ''}\nReply: ok {pid} · no {pid} · later {pid}"
+    note = f"[proposal {pid}] {title.strip()[:200]}\n{body.strip()[:400]}{'…' if len(body.strip()) > 400 else ''}"
     sent = ""
     if cfg.telegram_token and cfg.telegram_chat_id:
-        ok, detail = Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir).send(note)
-        sent = " Operator has been told." if ok else f" (Telegram failed: {detail})"
+        there = approvals.tell(cfg.state_dir, pid, path.parent / pid, Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir).tell, note)
+        sent = " Operator has been told." if there else " (Telegram did not confirm that it arrived; Operator will be told when they answer.)"
     try:
         from body.daylog import append as daylog_append
         daylog_append("Agent (proposal)", f"{pid}: {title.strip()}")

@@ -45,10 +45,10 @@ def reason(call: wire.Call) -> str | None:
             return f"write to {', '.join(bad) or 'a place it did not name'}"
     elif call.tool not in READERS:
         return f"no {call.tool} in a clerical session"
-    elif call.kind == "read":
+    elif call.kind in ("read", "list"):
         if bad := [p for p in call.paths if not _within(p, cwd, (HOME, paths.state() / "housekeeping"))]:
-            return f"read of {', '.join(bad)}, which is not in the home"
-        return guard.reads_keys(call.paths, cwd)
+            return f"{call.kind} of {', '.join(bad)}, which is not in the home"
+        return guard.reads_keys(call.paths, cwd) if call.kind == "read" else None
     return None
 
 

@@ -351,7 +351,7 @@ def test_secrets_detects_what_it_claims_to():
     assert looks_like_secret(b"the password is in the env file") is None
     assert looks_like_secret(b"ratio 12345678:90") is None
     assert looks_like_secret(b"secret = None\npassword = get()\n") is None
-    assert looks_like_secret(b"x" * (2_000_001)) is None           # over MAX_BYTES: not scanned
+    assert looks_like_secret(b"x" * (2_000_001)) is None           # over MAX_BYTES: only for keys of the body's own
 
 
 def test_secrets_carrier_shape():
@@ -767,7 +767,7 @@ def test_apply_approved_proposal_with_files():
     folder = home / "proposals" / "runtime" / pid / "config"
     folder.mkdir(parents=True)
     (folder / "thing.json").write_text('{"v": 2}', encoding="utf-8")
-    approvals.told(cfg.state_dir, pid, folder.parent)
+    approvals.tell(cfg.state_dir, pid, folder.parent, lambda _: 1, "x")
     assert apply.apply_approved(cfg) == []                                        # not approved yet
     pr.settle(home, f"ok {pid}", cfg.state_dir)
     test_cmd = [PY, str(rt / "tests" / "test_body.py"), str(rt / "config" / "thing.json")]
@@ -782,7 +782,7 @@ def test_apply_approved_proposal_with_files():
     pid2, _ = pr.create(home, "Break the thing", "Set v to 3.")
     f2 = home / "proposals" / "runtime" / pid2 / "config"; f2.mkdir(parents=True)
     (f2 / "thing.json").write_text('{"v": 3}', encoding="utf-8")
-    approvals.told(cfg.state_dir, pid2, f2.parent)
+    approvals.tell(cfg.state_dir, pid2, f2.parent, lambda _: 1, "x")
     pr.settle(home, f"ok {pid2}", cfg.state_dir)
     res2 = apply.apply_approved(cfg, notify=sent.append, test_cmd=test_cmd)
     assert res2[0][1] is False and (rt / "config" / "thing.json").read_text(encoding="utf-8") == '{"v": 2}'
@@ -790,7 +790,7 @@ def test_apply_approved_proposal_with_files():
     # a proposal aiming outside the allowed tree is refused
     pid3, _ = pr.create(home, "Steal env", "…")
     (home / "proposals" / "runtime" / pid3).mkdir(); (home / "proposals" / "runtime" / pid3 / ".env").write_text("x", encoding="utf-8")
-    approvals.told(cfg.state_dir, pid3, home / "proposals" / "runtime" / pid3)
+    approvals.tell(cfg.state_dir, pid3, home / "proposals" / "runtime" / pid3, lambda _: 1, "x")
     pr.settle(home, f"ok {pid3}", cfg.state_dir)
     assert apply.apply_approved(cfg, test_cmd=test_cmd)[0][2].startswith("refused")
 
@@ -1015,9 +1015,9 @@ def test_prose_verdicts_and_conversation_are_told_apart():
                  "I'd approve the proposals if the tests pass", "yes both"):
         assert pr.settle_all(home, text) == ([], False), text
     assert pr.status_of(pa) == "open" and pr.status_of(pb) == "open"
-    res, bookkeeping = pr.settle_all(home, "I approve the proposals. Now, about my weekend…")
-    assert sorted(res) == sorted([(a, "approved"), (b, "approved")]) and not bookkeeping   # settled, and still conversation
-    assert pr.status_of(pa) == "approved" and "Operator: I approve the proposals" in pa.read_text(encoding="utf-8")
+    assert pr.settle_all(home, "I approve the proposals. Now, about my weekend…") == ([], False)       # Agent hears it, and the body then asks
+    res, bookkeeping = pr.settle_all(home, "Yes to both proposals!")
+    assert sorted(res) == sorted([(a, "approved"), (b, "approved")]) and bookkeeping and pr.status_of(pa) == "approved"
     res, bookkeeping = pr.settle_all(home, f"Later on {b}, not yet please. And thanks for the proposals.")
     assert res == [(b, "later")] and not bookkeeping                   # an id in the message is the target
     assert pr.settle_all(home, "no, both proposals 🦞") == ([(b, "declined"), (a, "declined")], True)
@@ -1027,7 +1027,8 @@ def test_prose_verdicts_and_conversation_are_told_apart():
     assert pr.settle_all(home, "ok 0906-no-such") == ([("0906-no-such", "no such proposal")], True)
     assert pr.settle_all(home, "approved") == ([], False)              # nothing open: not a verdict
     d, pd = pr.create(home, "Fourth", "…")
-    assert pr.settle_all(home, "Approved.") == ([(d, "approved")], False)   # bare word: settled, Agent still sees it
+    assert pr.settle_all(home, "Approved.") == ([], False)              # it does not say what
+    assert pr.settle_all(home, "Declined.") == ([(d, "declined"), (c, "declined")], False)
     assert pr.settle_all(home, f"I don't approve {d}, sorry") == ([(d, "declined")], False)
     assert pr.settle(home, "hello") is None and pr.settle(home, f"ok {c}") == (c, "approved")
 
@@ -1187,10 +1188,16 @@ def test_poller_settles_verdicts_and_wakes_the_loop():
     b = _fake_body()
     p1, f1 = pr.create(b.cfg.home, "First", "…")
     p2, f2 = pr.create(b.cfg.home, "Second", "…")
-    approvals.told(b.cfg.state_dir, p2, f2.parent / p2)
+    p3, f3 = pr.create(b.cfg.home, "Third", "…")
+    (f3.parent / p3 / "docs").mkdir(parents=True)
+    (f3.parent / p3 / "docs" / "a.md").write_text("x", encoding="utf-8")
 
     class Tg(_FakeTg):
         calls = 0
+
+        def tell(self, text):
+            self.sent.append(text)
+            return 50
 
         def get_updates(self, offset, timeout=0):
             Tg.calls += 1
@@ -1198,21 +1205,25 @@ def test_poller_settles_verdicts_and_wakes_the_loop():
                 b.stop.set()
                 return []
             return [{"update_id": 11, "text": f"ok {p1}"},
-                    {"update_id": 12, "text": "I approve the proposals. Also, my weekend was good."},
-                    {"update_id": 13, "text": "no worries, take your time"}]
+                    {"update_id": 12, "text": f"Later for {p2}, please. Also, my weekend was good."},
+                    {"update_id": 13, "text": "no worries, take your time"}, *({"update_id": u, "message_id": n, "text": f"ok {p3}"} for u, n in ((14, 48), (15, 49)))]
 
         def normalize(self, u):
-            return {"update_id": u["update_id"], "chat_id": "", "sender": "Operator", "text": u["text"], "media": []}
+            return {"message_id": None, **u, "chat_id": "", "sender": "Operator", "media": []}
 
     b.tg = Tg()
     b.poll_loop()
     assert b.wake.is_set()                                            # the main loop is nudged to apply
-    assert pr.status_of(f1) == "approved" and pr.status_of(f2) == "approved"
+    assert pr.status_of(f1) == "approved" and pr.status_of(f2) == "later"
     with State(b.cfg.state_dir) as db:
         pending = [r["update_id"] for r in db.unanswered()]
     assert pending == [12, 13]                                        # `ok <id>` is bookkeeping; the rest is conversation
     assert [s for s in b.tg.sent if s.startswith("[body] proposal")] == [f"[body] proposal {p1}: approved.",
-                                                                        f"[body] proposal {p2}: approved."]
+                                                                        f"[body] proposal {p2}: later."]
+    # two that were on their way together: the second came before its files were named, too
+    told = [s for s in b.tg.sent if "NOT approved yet" in s]
+    assert len(told) == 2 and all("docs/a.md" in s for s in told) and "came before" in told[1] and pr.status_of(f3) == "open"
+    assert pr.settle_all(b.cfg.home, f"ok {p3}", b.cfg.state_dir, 51)[0] == [(p3, "approved")]
 
 
 def test_git_never_prompts_or_hangs():
@@ -1244,7 +1255,7 @@ def test_publish_returns_before_deadline():
     os.environ["AGENT_HOME"], os.environ["AGENT_REPOS"] = str(home), str(repos)
     real, real_deadline = sync.commit_and_push, server.PUBLISH_DEADLINE_S
     try:
-        def slow(repo, message, author_as_agent=True, progress=None):
+        def slow(repo, message, progress=None):
             progress("push")
             time.sleep(2.5)
             return "committed and pushed"
@@ -1254,7 +1265,7 @@ def test_publish_returns_before_deadline():
         t0 = time.time()
         out = asyncio.run(server.publish("Drift", "essay: test"))
         assert time.time() - t0 < 2.2 and "still on step 'push'" in out, out
-        sync.commit_and_push = lambda repo, message, author_as_agent=True, progress=None: "committed and pushed"
+        sync.commit_and_push = lambda repo, message, progress=None: "committed and pushed"
         assert asyncio.run(server.publish("Drift", "essay: test")) == "Drift: committed and pushed"
         assert "No repository named 'Nope'" in asyncio.run(server.publish("Nope", "x"))
         time.sleep(2)                                                 # the slow one finishes in the background
@@ -4254,7 +4265,7 @@ def test_a_verdict_that_cannot_be_settled_costs_no_message():
     """Its words must be neither dropped nor left standing in the way of all that comes after."""
     from body import approvals, daylog, proposals as pr
     from body.state import State
-    words = "I approve the proposals. Also: please move the backup to Saturday."
+    words = "Later for the proposals. Also: please move the backup to Saturday."
 
     def poll(f, *texts, passes=12):
         def normalize(u):
@@ -4263,7 +4274,7 @@ def test_a_verdict_that_cannot_be_settled_costs_no_message():
     for wrong in (UnicodeDecodeError("utf-8", b"x", 0, 1, "invalid start byte"), PermissionError(13, "read-only"), KeyError("x")):
         with _Failing() as f:
             pid, path = pr.create(f.b.cfg.home, "First", "…")
-            approvals.told(f.b.cfg.state_dir, pid, path.parent / pid)
+            approvals.tell(f.b.cfg.state_dir, pid, path.parent / pid, lambda _: 1, "x")
             real, pr._set_status = pr._set_status, lambda *a, w=wrong: (_ for _ in ()).throw(w)
             try:
                 tg = poll(f, words, f"no {pid}", "hello?")
@@ -4273,7 +4284,7 @@ def test_a_verdict_that_cannot_be_settled_costs_no_message():
             assert f.waiting() == [1, 2, 3] and f.log().count("the backup") == 1, (wrong, f.waiting())
     with _Failing() as f:                              # the inbox is in use for a while: given once, said once
         pid, path = pr.create(f.b.cfg.home, "First", "…")
-        approvals.told(f.b.cfg.state_dir, pid, path.parent / pid)
+        approvals.tell(f.b.cfg.state_dir, pid, path.parent / pid, lambda _: 1, "x")
         real, n, gave = State.enqueue, [], []
         keep, pr.record_verdict = pr.record_verdict, lambda *a: gave.append(a[1]) or keep(*a)
 
@@ -4285,8 +4296,8 @@ def test_a_verdict_that_cannot_be_settled_costs_no_message():
             tg = poll(f, words, "hello?", passes=20)
         finally:
             State.enqueue, pr.record_verdict = real, keep
-        assert gave == [pid] and f.waiting() == [1, 2] and [t for t in tg.sent if "proposal" in t] == [f"[body] proposal {pid}: approved."]
-        assert f.log().count("the backup") == 1 == f.log().count(f"proposal {pid} approved")
+        assert gave == [pid] and f.waiting() == [1, 2] and [t for t in tg.sent if "proposal" in t] == [f"[body] proposal {pid}: later."]
+        assert f.log().count("the backup") == 1 == f.log().count(f"proposal {pid} later")
     with _Failing() as f:                              # it can't be noted how far this got: nothing is done twice for that
         pid, path = pr.create(f.b.cfg.home, "First", "…")
         real, State.set = State.set, _raises
@@ -4793,7 +4804,7 @@ def test_an_older_proposal_cannot_undo_a_newer_one():
                 folder = home / "proposals" / "runtime" / pid
                 got = workshop.package(live, sys.executable, folder, folder.with_suffix(".diff"), ws=ws)
                 (folder / apply.REPLACES).write_text(json.dumps(got["replaces"]), encoding="utf-8")
-                approvals.told(cfg.state_dir, pid, folder)
+                approvals.tell(cfg.state_dir, pid, folder, lambda _: 1, "x")
                 pids[name] = pid
                 for f in (live / "body" / "a.py", folder / "body" / "a.py"):
                     os.utime(f, (1.7e9, 1.7e9))        # one size and one second: git takes such a file for unchanged

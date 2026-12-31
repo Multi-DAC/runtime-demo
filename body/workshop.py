@@ -39,7 +39,7 @@ class WorkshopError(Exception):
 def _git(repo: Path, *args: str, timeout: int = 120) -> tuple[int, bytes]:
     # stdin closed: inside the MCP tool server an inherited stdin blocks git (see body/secrets.py)
     p = subprocess.run(git(repo, *args), capture_output=True, timeout=timeout,
-                       stdin=subprocess.DEVNULL, env={**os.environ, **GIT_ENV})
+                       stdin=subprocess.DEVNULL, env={**keyless(), **GIT_ENV})          # its settings are the agent's to write, and name programs
     return p.returncode, p.stdout
 
 

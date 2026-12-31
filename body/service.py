@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import paths
 from .machine import MAC, QUIET, WINDOWS, exe, which
+from .secrets import keyless
 
 EVERY_MIN = 5
 BODY, PILOT = "body", "pilot light"
@@ -31,7 +32,7 @@ def name(which_one: str) -> str:
 def _run(*args: str, env: dict | None = None, timeout: int = 60) -> tuple[int, str]:
     try:
         p = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
-                           env={**os.environ, **(env or {})}, **QUIET)
+                           env={**keyless(), **(env or {})}, **QUIET)
     except (OSError, subprocess.TimeoutExpired) as e:
         return -1, str(e)
     return p.returncode, (p.stdout + p.stderr).strip()

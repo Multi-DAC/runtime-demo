@@ -109,7 +109,7 @@ def head(text: str) -> None:
 
 # ------------------------------------------------------------------ before there is a virtual environment
 def _pip(*args: str) -> None:
-    if subprocess.call([str(PY), "-m", "pip", "--disable-pip-version-check", *args], cwd=str(RUNTIME)):
+    if subprocess.call([str(PY), "-m", "pip", "--disable-pip-version-check", *args], cwd=str(RUNTIME), env=_without_keys()):
         raise Stop("pip could not install that; what it says above is why. Run the setup again when it is put right")
 
 
@@ -243,10 +243,15 @@ def ways_to_install(e) -> list[tuple[str, list[str]]]:
     return out
 
 
+def _without_keys() -> dict[str, str]:
+    from body.secrets import keyless
+    return keyless()
+
+
 def run_installer(command: list[str]) -> int:
     from body.machine import which
     if command[0] != "script":
-        return subprocess.call([which(command[0]) or command[0], *command[1:]])
+        return subprocess.call([which(command[0]) or command[0], *command[1:]], env=_without_keys())
     import httpx
     r = httpx.get(command[1], follow_redirects=True, timeout=60)
     r.raise_for_status()
@@ -255,7 +260,7 @@ def run_installer(command: list[str]) -> int:
     with tempfile.TemporaryDirectory(prefix="agent-setup-") as d:       # whole before it is started, unlike curl | sh
         f = Path(d) / "install.sh"
         f.write_bytes(r.content)
-        return subprocess.call(["bash" if "bash" in r.text.splitlines()[0] and which("bash") else "sh", str(f)])
+        return subprocess.call(["bash" if "bash" in r.text.splitlines()[0] and which("bash") else "sh", str(f)], env=_without_keys())
 
 
 def a_program(ask: Asker, name: str) -> None:
@@ -281,7 +286,7 @@ def a_program(ask: Asker, name: str) -> None:
     if len(words) > 1 and all(re.fullmatch(r"[\w-]+", w) for w in words):
         print(f"{'Nobody is signed in.' if now is False else 'Whether somebody is signed in can not be asked.'} It needs {e.account}.")
         if ask.yes("signin", f"Start its own sign-in now ({e.SIGN_IN})?", now is False, acts=True):
-            subprocess.call([*start, *words[1:]])
+            subprocess.call([*start, *words[1:]], env=_without_keys())
             if e.signed_in(start) is False:
                 raise Stop(f"nobody is signed in yet. Try {e.SIGN_IN} in a terminal, then run this again")
     else:
@@ -413,7 +418,7 @@ def the_home(ask: Asker) -> dict[str, str]:
         if not ignore.exists():
             shutil.copyfile(RUNTIME / "config" / "home" / "gitignore", ignore)
         for a in (["init", "-q", "-b", "main"], ["add", "-A"], [*AUTHOR, "commit", "-q", "-m", "The first day"]):
-            subprocess.run([GIT, "-C", str(home), *a], stdin=subprocess.DEVNULL, capture_output=True)
+            subprocess.run([GIT, "-C", str(home), *a], stdin=subprocess.DEVNULL, capture_output=True, env=_without_keys())
         print("It is a git repository, so nothing the agent changes is lost. For a copy elsewhere, make a PRIVATE one and add it as origin;\n"
               "the body pushes after every breath, and not to one that anyone can read.")
     return new
