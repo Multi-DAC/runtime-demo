@@ -17,7 +17,7 @@ import os
 import re
 
 from body.machine import WINDOWS
-from body.protect import norm, real, under
+from body.protect import is_folder, norm, real, there, under
 from body.shell import expand, glob_prefix, has_glob, is_flag, parse, plain, resolve, to_path, verb_of
 
 SAFE_DELETE = os.path.join("scripts", "safe_delete.py")
@@ -204,7 +204,7 @@ def _git(st, protected, env, home, git_sub) -> str | None:
         for w in specs:
             for p in resolve(w, repo, env) or []:
                 base = glob_prefix(p) if has_glob(p) else p
-                if os.path.isdir(base) and (holds(protected, base) or tree(protected, base)):
+                if is_folder(base) and (holds(protected, base) or tree(protected, base)):
                     return f"git {sub} would roll back a whole protected folder ({base}); name the files"
     return None
 
@@ -213,7 +213,7 @@ def _own_repo(repo: str, home: str) -> bool:
     """True when `repo` lies in a repository nested in the home (a lane's clone, a worktree), not the home's own."""
     p, top = norm(repo), norm(home)
     while under(p, top) and p != top:
-        if os.path.exists(os.path.join(p, ".git")):
+        if there(os.path.join(p, ".git")):
             return True
         p = os.path.dirname(p)
     return False
@@ -261,7 +261,7 @@ def _tools(st, protected, env) -> str | None:
 def _failed_cd(stmts, k, protected, home, recursive) -> str | None:
     """`cd misspelt; rm -rf *`: the cd fails and the delete runs where the command started."""
     st = stmts[k]
-    if not recursive or st.after_and or st.verb not in DELETE_VERBS or not st.cwd or os.path.isdir(st.cwd) or st.guest:
+    if not recursive or st.after_and or st.verb not in DELETE_VERBS or not st.cwd or is_folder(st.cwd) or st.guest:
         return None
     if any(x.verb in ("mkdir", "md", "new-item", "ni", "git", "tar", "unzip", "cp", "python") for x in stmts[:k]):
         return None

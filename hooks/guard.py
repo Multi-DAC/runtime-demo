@@ -43,7 +43,7 @@ import refuse_when_broken  # noqa: E402, F401
 import wire  # noqa: E402
 from body import engines, paths  # noqa: E402
 from body.machine import WINDOWS, bare  # noqa: E402
-from body.protect import BOOT_FILES  # noqa: E402
+from body.protect import BOOT_FILES, is_folder, matches, there  # noqa: E402
 
 HOME, STATE = paths.home().resolve(), paths.state().resolve()
 SAFE_DELETE = os.path.join("scripts", "safe_delete.py")
@@ -160,7 +160,7 @@ def reads_keys(named: list[str], cwd: str) -> str | None:
     for p in (p for n in named for p in where(n, cwd)):
         if _holds_keys(p):
             return KEYS
-        if os.path.isdir(p) and _keys_below(p):
+        if is_folder(p) and _keys_below(p):
             return "that folder has the file with the body's keys in it; name the folder inside it that you mean"
     return None
 
@@ -407,7 +407,9 @@ def _write_targets(st):
         out += [(w, st.cwd) for w in named or _values(args, "d", "ipFVBYzDgr", {"--directory"}) or [here]]
     elif v in WRITE_ALL or v in ("sed", "perl", "ruby") and any(
             re.match(r"--in-place|-[nErszu]*i" if v == "sed" else r"-[pnlwasF0-7]*i", w.text) for w in args):
-        out += [(w, st.cwd) for w in plain]
+        script = _values(args, "efE", "", {"--expression", "--file"})
+        plain = [w for w in plain if not any(w is s for s in script)]
+        out += [(w, st.cwd) for w in (plain if script or v not in ("sed", "perl", "ruby") else plain[1:])]          # else the first is the script
     elif v in WRITE_DEST:
         dest = _destination(st)
         if dest:
@@ -527,14 +529,14 @@ def _landing_reason(st) -> str | None:
                 name = os.path.basename(src.rstrip("\\/"))
                 contents = v in ("xcopy", "robocopy") or w.text.rstrip("/\\") in (".", "") or w.text.replace("\\", "/").rstrip("/").endswith("/.") \
                     or v == "rsync" and w.text.endswith("/")
-                if contents or not os.path.exists(d) and os.path.isdir(src):          # it fills the folder d, or becomes it
-                    why = refuse(d, src if os.path.isdir(src) else None)
+                if contents or not there(d) and is_folder(src):          # it fills the folder d, or becomes it
+                    why = refuse(d, src if is_folder(src) else None)
                 elif has_glob(name):
-                    found = glob.glob(src, include_hidden=True)
+                    found = matches(src)
                     why = next(filter(None, (refuse(os.path.join(d, os.path.basename(f)), f) for f in found)), None) if found \
                         else refuse(os.path.join(d, name), None)
                 else:
-                    why = refuse(os.path.join(d, name), src if os.path.exists(src) else None)
+                    why = refuse(os.path.join(d, name), src if there(src) else None)
                 if why:
                     return why
     return None
@@ -577,11 +579,16 @@ def _keys_below(path: str) -> bool:
 LISTS = {"find", "fd", "ls", "dir", "gci", "get-childitem"}
 
 
+def _asks_for_others(names) -> bool:
+    """Whether a command asks only for files with names like these, and none of them is a file with keys."""
+    return bool(names) and not any(fnmatch.fnmatch(f.name.lower(), w.text.lower()) for w in names for f in paths.with_keys())
+
+
 def _lists_keys(st) -> bool:
     """Whether what this lists has a file with keys among it, by where it looks and the names it asks for."""
     from body.shell import is_flag, resolve
     names = _values(st.args, "", "", {"-name", "-iname"}) + _ps_values(st.args, "filter", "include")
-    if names and not any(fnmatch.fnmatch(f.name.lower(), w.text.lower()) for w in names for f in paths.with_keys()):
+    if _asks_for_others(names):
         return False
     named = [p for w in st.args if not is_flag(w.text) and w not in names for p in resolve(w, st.cwd, ENV) or []]
     return any(_keys_below(p) for p in named or [st.cwd or ""] if p)
@@ -592,7 +599,7 @@ def _keys_reason(st, fed_by=None) -> str | None:
     from body.protect import norm
     from body.shell import has_glob, is_flag, resolve
     v, said = st.verb, " ".join(w.text for w in st.args)
-    if st.piped_in and fed_by is not None and fed_by.verb in LISTS and (v in SEARCHES | COPIES | {"cat", "gc", "get-content", "type", "head", "tail", "base64"}) \
+    if (st.xargs or st.piped_in and st.mode == "ps") and fed_by is not None and fed_by.verb in LISTS and (v in SEARCHES | COPIES | {"cat", "gc", "get-content", "type", "head", "tail", "base64"}) \
             and _lists_keys(fed_by):
         return THROUGH
     runs = v == "find" and re.search(r"(^|\s)-(exec|execdir|ok|okdir)\b", said) and _lists_keys(st)
@@ -602,13 +609,13 @@ def _keys_reason(st, fed_by=None) -> str | None:
         return KEYS
     deep = runs or v in COPIES or v in SEARCHES and (v == "rg" and re.search(r"(^|\s)(-uu+|--hidden|-\.|--no-ignore)", said) or v == "findstr" and "/s" in said.lower()
                                                     or any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*|--(dereference-)?recursive", w.text) for w in st.args))
-    if deep:
+    if deep and not (v in SEARCHES and _asks_for_others(_values(st.args, "g" if v == "rg" else "", "", {"--include", "--glob"}))):
         named = [p for w in st.args if not is_flag(w.text) for p in resolve(w, st.cwd, ENV) or []]
-        if any(_keys_below(p) for p in (named if v != "rg" or any(map(os.path.isdir, named)) else [st.cwd or ""]) if p):
+        if any(_keys_below(p) for p in (named if v != "rg" or any(map(is_folder, named)) else [st.cwd or ""]) if p):
             return THROUGH
     for w in [*st.args, *(w for op, w in st.redirects if w is not None)]:
         for p in resolve(w, st.cwd, ENV) or []:
-            hit = any(_holds_keys(f) for f in glob.glob(p, include_hidden=True)) if has_glob(p) and under_runtime(norm(p)) else _holds_keys(p)
+            hit = any(_holds_keys(f) for f in matches(p)) if has_glob(p) and under_runtime(norm(p)) else _holds_keys(p)
             if hit:
                 return KEYS
     return None
@@ -622,9 +629,20 @@ ENVIRONMENT = "changes the environment that every program of this user starts wi
 def _about_runtime(text: str, cwd: str | None) -> bool:
     """Whether a command is about the runtime: it names it, or runs in it."""
     from body.protect import norm, under
-    t = text.replace("\\", "/").lower()
+    t = re.sub(r"[^\s'\"]*\.venv/(scripts|bin)/python[\w.]*", "", text.replace("\\", "/").lower())            # its python is used for other things too
     return any(name in t for name in ("agent_runtime", "agent_state_dir", RUNTIME.name.lower() + "/", f"/{RUNTIME.name.lower()}")) or \
         RUNTIME.name.lower() in re.split(r"[\s'\"=;]+", t) or bool(cwd) and (under(norm(cwd), norm(RUNTIME)) or under(norm(cwd), norm(STATE)))
+
+
+def _may_reach_the_runtime(w, base: str | None) -> bool:
+    """For a target that only the running shell knows: whether the part that can be read leaves room for the runtime."""
+    from body.protect import norm, under
+    from body.shell import Word, resolve
+    known = re.split(r"\$|`|\(…|%", w.text.replace("\\", "/"))[0].rpartition("/")
+    if not known[1]:
+        return True
+    at = resolve(Word(known[0] + "/", w.quoted, False, [known[0] + "/"]), base, ENV)
+    return not at or any(under(norm(r), norm(p)) or under(norm(p), norm(r)) for p in at for r in (RUNTIME, STATE))
 
 
 def _dotnet_write(shown: str, cwd: str) -> str | None:
@@ -633,7 +651,11 @@ def _dotnet_write(shown: str, cwd: str) -> str | None:
     for m in DOTNET_FILE.finditer(shown):
         if m[1] and DOTNET_READS.match(m[1]):
             continue
-        for name in re.findall(r"""'([^']+)'|"([^"]+)"|(\$[\w:]+(?:[\\/][^\s,)'"]*)?)""", m[2] or m[4] or ""):
+        said = m[2] or m[4] or ""
+        if re.search(r"(?i)['\":]Read\b", said) and not re.search(r"(?i)write|append|create|truncate", said):
+            continue                    # opened, to be read
+        most = 2 if re.match(r"(?i)copy|move|replace", m[1] or "") else 1
+        for name in re.findall(r"""'([^']+)'|"([^"]+)"|(\$[\w:]+(?:[\\/][^\s,)'"]*)?)""", said)[:most]:
             text = next(filter(None, name))
             for p in resolve(Word(text, bool(name[0]), False), cwd, ENV) or []:
                 if why := _not_to_write(p):
@@ -677,7 +699,7 @@ def _git_write_reason(st) -> str | None:
     if st.verb != "git":
         return None
     sub, args, repo = _git_sub(st)
-    if any(re.match(r"(?i)(?:-c)?alias\.[^=]*=\s*!|(?:-c)?core\.(?:hookspath|fsmonitor|editor|pager|sshcommand)=", w.text) for w in st.args):
+    if any(re.match(r"(?i)(?:-c)?alias\.[^=]*=\s*!|(?:-c)?core\.(?:hookspath|fsmonitor|editor|pager|sshcommand)=(?!/dev/null$|NUL$|false$|cat$|true$|$)", w.text) for w in st.args):
         return "git -c with a command in it, which the guard can't follow; run the command itself"
     if not repo or not under(norm(repo), norm(RUNTIME)):
         return None
@@ -811,7 +833,7 @@ def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
             if st.mode == "ps" and re.match(r"(?i)\$\{?profile\b", w.text):
                 return "shell write to what PowerShell runs by itself ($PROFILE)"
             found = resolve(w, base, ENV)
-            if found is None and not st.guest and (its_own or w.text.replace("\\", "/").rpartition("/")[2] in BOOT_FILES):
+            if found is None and not st.guest and (its_own and _may_reach_the_runtime(w, base) or w.text.replace("\\", "/").rpartition("/")[2] in BOOT_FILES):
                 return f"it writes to {w.text!r}, which is only known when it runs, and it is about the body's own files; spell the path out"
             for p in found or []:
                 if why := _not_to_write(p):

@@ -6,7 +6,7 @@ The model behind the agent can be changed. The runtime drives the command-line p
 
 It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. It is published for reference. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
 
-About 16,000 lines of Python in 77 files, and 315 unit tests.
+About 16,000 lines of Python in 77 files, and 316 unit tests.
 
 ## Setting it up
 
@@ -24,7 +24,7 @@ It asks one question at a time: which program or model is to run the mind, where
 To see the runtime move with no account and no model at all:
 
 ```
-setup.cmd --auto --set engine=stub          (or: sh setup.sh --auto --set engine=stub)
+setup.cmd --auto --set understood=yes --set engine=stub          (or: sh setup.sh …)
 ```
 
 Afterwards, `python` standing for `.venv\Scripts\python.exe` or `.venv/bin/python`:

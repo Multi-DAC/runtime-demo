@@ -1,5 +1,6 @@
 """What a review found the guard to let through, and what it must not refuse for all that."""
 import contextlib
+import glob
 import os
 import subprocess
 import sys
@@ -113,6 +114,10 @@ def test_ordinary_commands_pass():
             "cat <<'E' > work/x.sh\nrm -rf /\nE", "python - <<'E'\nprint(1)\nE", "timeout 60 python x.py", "nohup python x.py > work/o.log 2>&1 &",
             "git init work/new", "git clone https://x.example/a work/a",
         ]
+        # these were refused for a while, and are what an agent does all day
+        yes += [f"ls {P} | grep -i x", f"cd {P}; grep -rn x --include='*.py' .", f"rg -uu x -g '*.md' {P}", f"cd {R}; sed -i 's/a$N/b/' ../robin/work/x.py",
+                f"cd {P}/robin/work; {R}/.venv/bin/python x.py > ../out-$1.txt", "git -c core.hooksPath=/dev/null clone https://x.example/a work/a",
+                f"cd {P}/robin/work && for i in 1 2; do python x.py > run-$i.log; done; cat {R}/README.md"]
         assert {c: why for c, why in _said(yes, "bash", home).items() if why} == {}
         yes = [
             "Get-ChildItem", "Set-Content -Path work\\x.md -Value 'a: b'", "Copy-Item a -Destination work",
@@ -146,6 +151,24 @@ def test_a_guard_that_takes_too_long_says_no_by_itself():
     t = time.monotonic()
     p = subprocess.run([sys.executable, "-B", "-c", slow, str(RUNTIME / "hooks")], input=b'{"tool_name": "Bash", "tool_input": {"command": "ls"}}', capture_output=True)
     assert p.returncode == 2 and b"was not done with it" in p.stderr and time.monotonic() - t < 15, p
+
+
+@only(WINDOWS)
+def test_the_guard_never_asks_another_computer():
+    """Windows signs in to any name it is asked about, and in a command such a name may be a piece of some text."""
+    asked = []
+
+    def watch(real):
+        return lambda p, *a, **k: (asked.append(str(p)) if str(p).replace("/", "\\").startswith("\\\\") else None, real(p, *a, **k) if not asked else "")[1]
+    with _place() as (prof, home, rt, K):
+        with mock.patch.object(os.path, "realpath", watch(os.path.realpath)), mock.patch.object(os.path, "exists", watch(os.path.exists)), \
+                mock.patch.object(os.path, "isdir", watch(os.path.isdir)), mock.patch.object(os, "listdir", watch(os.listdir)), \
+                mock.patch.object(glob, "glob", watch(glob.glob)):
+            for mode, c in (("bash", r'grep -n "\\title\|\\author" work/x.tex'), ("bash", "cp -r //far.example/a/b work/"), ("bash", "rm -rf //far.example/a/*"),
+                            ("ps", r"Copy-Item \\far.example\a\*.txt work"), ("ps", r"Remove-Item -Recurse \\far.example\a\b"), ("ps", r"cd \\far.example\a; rm -r b"),
+                            ("bash", r"grep -r x '\\far.example\a'"), ("ps", r"Get-Content \\?\UNC\far.example\a\b")):
+                guard.shell_reason(c, mode, str(home))
+                assert asked == [], (c, asked)
 
 
 def test_a_long_command_is_read_in_time():

@@ -63,6 +63,7 @@ class Statement:
     groups: tuple = ()                              # the ( … ) it stands in: a cd in one ends with it
     guest: bool = False                             # runs inside WSL: its pids are not Windows pids
     inside: bool = False                            # of an if, a loop or a case
+    xargs: bool = False                             # what comes through the pipe are its arguments, not its text
     wrapped: str = ""                               # a command given as one string: env -S '…'
 
     @property
@@ -504,7 +505,7 @@ def _strip_prefixes(st: Statement, env: dict, cwd: str | None) -> None:
             if rest and name in THEN_A_WORD and re.fullmatch(THEN_A_WORD[name], rest[0].text):
                 rest = rest[1:]
             if name == "xargs":
-                st.piped_in = True
+                st.piped_in = st.xargs = True
             words = rest
         else:
             break

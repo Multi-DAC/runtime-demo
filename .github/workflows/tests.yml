@@ -23,4 +23,4 @@ jobs:
       - run: python -m pip install --require-hashes -r requirements/base.txt
       - run: python tests/run.py -j 4
       - name: The setup, with the engine that has no mind
-        run: python scripts/setup.py --auto --set engine=stub --set home=${{ runner.temp }}/agent
+        run: python scripts/setup.py --auto --set understood=yes --set engine=stub --set home=${{ runner.temp }}/agent
