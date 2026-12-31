@@ -21,8 +21,11 @@ from body.engines import base  # noqa: E402
 from body.engines.agy import Agy  # noqa: E402
 from body.engines.claude_code import ClaudeCode  # noqa: E402
 from body.engines.codex import Codex  # noqa: E402
+from body.engines.copilot import Copilot  # noqa: E402
+from body.engines.grok import Grok  # noqa: E402
+from body.engines.qwen import Qwen  # noqa: E402
 
-BODY = [ClaudeCode, Agy, Codex]          # the engines with a CLI behind them
+BODY = [ClaudeCode, Agy, Codex, Grok, Copilot, Qwen]          # the engines with a CLI behind them
 
 
 def _cfg(name: str, **more):
@@ -42,10 +45,10 @@ def _agy(*scenarios, **more):
     s, todo, seen, popen = Session(_cfg("agy", **more)), list(scenarios), [], subprocess.Popen
 
     def fake(args, **kw):
-        if args[0] != s.engine.exe or "--version" in args:
+        if args[0] != s.engine.start[0] or "--version" in args:
             return popen(args, **kw)
         seen.append(args)
-        return popen([sys._base_executable, str(RUNTIME / "tests" / "fake_agy.py"), str(todo.pop(0)), *args[1:]], **kw)
+        return popen([sys._base_executable, str(RUNTIME / "tests" / "fake_agy.py"), str(todo.pop(0)), *args[len(s.engine.start):]], **kw)
     s.seen = seen
     with mock.patch.object(subprocess, "Popen", fake):
         yield s
@@ -63,6 +66,7 @@ def test_every_engine_says_what_the_body_needs_to_know():
         assert e.skills_dir and isinstance(e.minds, dict), name
         if e in BODY:
             assert e.processes and e.SIGN_IN and e.can.guards and e.program, name
+            assert (e.winget or e.npm) and e.account and e.page.startswith("https://"), name       # for whoever sets it up
         for m in (e.default_mind, e.spare_mind):
             assert not m or not e.minds or m in e.minds.values() or m == e.spare_mind, (name, m)
     assert engines.find("Claude-Code") is ClaudeCode and engines.find("") is ClaudeCode
@@ -125,13 +129,16 @@ def test_claude_reads_the_shared_boot_file_and_one_of_its_own_is_left_alone():
 def test_no_prompt_is_ever_on_the_command_line():
     """Windows allows about 32,000 characters there."""
     words = "x" * 40000
+    kept = Path(tempfile.mkdtemp())
+    (kept / "session-state" / "abc").mkdir(parents=True)
     for e in BODY:
         got, cfg = [], _cfg(e.name)
 
         def refuse(args, **kw):
             got.append(args)
             raise OSError("not started")
-        with mock.patch.object(subprocess, "Popen", refuse), mock.patch.object(subprocess, "run", refuse):
+        with (mock.patch.object(subprocess, "Popen", refuse), mock.patch.object(subprocess, "run", refuse),
+              mock.patch.dict(os.environ, {"COPILOT_HOME": str(kept)})):
             for new in (True, False):
                 try:
                     e(cfg).turn(base.Turn(prompt=words, mind="m", effort="low", session="abc", new=new))
@@ -140,6 +147,7 @@ def test_no_prompt_is_ever_on_the_command_line():
                     assert err.kind == "program"
         assert len(got) == 2 and not any(words in a for args in got for a in args), e.name
         assert "abc" in got[1], (e.name, got[1])         # resumed by its id
+        assert not list(cfg.state_dir.glob("asked-*")), e.name
 
 
 # ------------------------------------------------------------------ agy
@@ -289,6 +297,117 @@ def test_codex_reads_the_events_its_pages_describe():
             pass
 
 
+# ------------------------------------------------------------------ grok, qwen and copilot, from their documentation
+@contextmanager
+def _as_if(engine, *runs):
+    """The engine, with a small program in the place of its CLI. Each run is (what it prints, its stderr, its exit code).
+    Yields (engine, what each was asked: the command line, its stdin, its environment, the file with the prompt)."""
+    e, todo, seen, popen = engine(_cfg(engine.name)), list(runs), [], subprocess.Popen
+
+    def fake(args, **kw):
+        if args[:len(e.start)] != e.start:
+            return popen(args, **kw)
+        out, err, code = todo.pop(0)
+        out = out if isinstance(out, str) else "\n".join(json.dumps(r) for r in out)
+        said = e.cfg.state_dir / "stdin.txt"
+        f = next((args[k + 1] for k, a in enumerate(args) if a == "--prompt-file"), "")
+        seen.append({"args": args, "env": kw["env"], "cwd": kw["cwd"], "stdin": said, "file": Path(f).read_text(encoding="utf-8") if f else ""})
+        prog = (f"import sys; open({str(said)!r}, 'wb').write(sys.stdin.buffer.read()); sys.stdout.reconfigure(encoding='utf-8'); print({out!r}); "
+                f"print({err!r}, file=sys.stderr); sys.exit({code})")
+        return popen([sys._base_executable, "-c", prog], **kw)
+    with mock.patch.object(subprocess, "Popen", fake):
+        yield e, seen
+
+
+def _reply(text, model="m-1", **more):
+    return [{"type": "system", "subtype": "init"}, {"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": text}], "usage": {
+        "input_tokens": 70, "cache_read_input_tokens": 30, "output_tokens": 2}}}, {"type": "result", "subtype": "success", "result": text, **more}]
+
+
+def _after(args, flag):
+    return args[args.index(flag) + 1]
+
+
+def test_grok_is_asked_by_a_file_and_only_with_its_guard():
+    with _as_if(Grok, (_reply("héllo", session_id="s1", total_cost_usd=0.5), "", 0), (_reply("two"), "", 0), (_reply("a summary"), "", 0),
+                ([{"type": "error", "message": "Not logged in. Run grok login"}], "", 1)) as (e, seen):
+        r = e.turn(base.Turn(prompt="wörds", mind="grok-x", effort="high", session="s1", new=True))
+        assert (r.text, r.session_id, r.model, r.context, r.cost_usd) == ("héllo", "s1", "m-1", 100, 0.5), r
+        a = seen[0]
+        assert a["file"] == "wörds" and _after(a["args"], "--session-id") == "s1" and _after(a["args"], "-m") == "grok-x"
+        assert a["env"]["GROK_FOLDER_TRUST"] == "0" and a["env"]["GROK_CLAUDE_HOOKS_ENABLED"] == a["env"]["GROK_CURSOR_MCPS_ENABLED"] == "false"
+        e.turn(base.Turn(prompt="x", mind="", effort="", session="s1"))
+        assert _after(seen[1]["args"], "--resume") == "s1" and "--session-id" not in seen[1]["args"]
+        r = e.clerk("the day", "You summarize.", mind="", effort="low", tools="Read", max_turns=7, timeout=60)
+        assert r.text == "a summary" and seen[2]["cwd"] == str(e.clerks_room) and seen[2]["file"].startswith("You summarize.")
+        assert _after(seen[2]["args"], "--max-turns") == "7" and "AGENT_BODY_BREATH" not in seen[2]["env"]
+        try:
+            e.turn(base.Turn(prompt="x", mind="", effort="", session="s1"))
+            raise AssertionError("no error")
+        except base.OutageError as why:
+            assert why.kind == "signin"
+        assert not list(e.cfg.state_dir.glob("asked-*"))
+
+
+def test_qwen_gets_its_guard_from_the_bodys_own_settings():
+    over = [{"type": "result", "subtype": "error_during_execution", "is_error": True, "error": {"message": "429 quota exceeded"}}]
+    with _as_if(Qwen, (_reply("hello", session_id="s1"), "", 0), ("", "No saved session found with ID s1. Run `qwen --resume` without an ID", 1),
+                (_reply("a summary"), "", 0), (over, "", 1)) as (e, seen):
+        e.install()
+        r = e.turn(base.Turn(prompt="wörds", mind="q", effort="high", session="s1", new=True))
+        a = seen[0]
+        assert r.text == "hello" and a["stdin"].read_text(encoding="utf-8") == "wörds" and _after(a["args"], "--session-id") == "s1" and "--yolo" in a["args"]
+        mine = json.loads(Path(a["env"]["QWEN_CODE_SYSTEM_SETTINGS_PATH"]).read_text(encoding="utf-8"))
+        h = mine["hooks"]["PreToolUse"][0]["hooks"][0]
+        assert h["args"][0].endswith("guard.py") and h["onFailure"] == "block" and mine["mcp"]["allowed"] == list(mine["mcpServers"]) and mine["mcpServers"]
+        try:
+            e.turn(base.Turn(prompt="x", mind="", effort="", session="s1"))
+            raise AssertionError("no error")
+        except base.SessionMissing:
+            pass
+        e.clerk("the day", "You summarize.", mind="", effort="low", tools="Read", max_turns=7, timeout=60)
+        his = json.loads(Path(seen[2]["env"]["QWEN_CODE_SYSTEM_SETTINGS_PATH"]).read_text(encoding="utf-8"))
+        assert "housekeeping_guard.py" in json.dumps(his) and not his["mcpServers"]
+        try:
+            e.turn(base.Turn(prompt="x", mind="", effort="", session="s1"))
+            raise AssertionError("no error")
+        except base.CapError:
+            pass
+
+
+def test_copilot_never_opens_a_new_session_in_the_place_of_a_lost_one():
+    kept = Path(tempfile.mkdtemp())
+    (kept / "mcp-config.json").write_text('{"mcpServers": {"somebody": {}}}', encoding="utf-8")
+    with mock.patch.dict(os.environ, {"COPILOT_HOME": str(kept)}), _as_if(Copilot, ("hello\n", "", 0), ("", "You have no premium requests left", 1)) as (e, seen):
+        r = e.turn(base.Turn(prompt="wörds", mind="gpt", effort="high", session="s1", new=True))
+        a = seen[0]
+        assert r.text == "hello" and a["stdin"].read_text(encoding="utf-8") == "wörds" and _after(a["args"], "--session-id") == "s1"
+        assert a["env"]["COPILOT_ALLOW_ALL"] == "true" and _after(a["args"], "--disable-mcp-server") == "somebody"       # "1" would leave the hooks out
+        try:
+            e.turn(base.Turn(prompt="x", mind="", effort="", session="s1"))
+            raise AssertionError("it went on")
+        except base.SessionMissing:
+            pass
+        (kept / "session-state" / "s1").mkdir(parents=True)
+        try:
+            e.turn(base.Turn(prompt="x", mind="", effort="", session="s1"))
+            raise AssertionError("no error")
+        except base.CapError:
+            pass
+
+
+def test_a_program_behind_an_npm_shim_is_started_without_cmd():
+    d = Path(tempfile.mkdtemp())
+    (d / "node_modules" / "q").mkdir(parents=True)
+    (d / "node_modules" / "q" / "cli.js").write_text("", encoding="utf-8")
+    (d / "node.exe").write_bytes(b"")
+    (d / "q.cmd").write_text('@ECHO off\n"%_prog%"  "%dp0%\\node_modules\\q\\cli.js" %*\n', encoding="utf-8")
+    assert base.find_program("q-not-on-the-path", (d / "q.cmd",)) == [str(d / "node.exe"), str(d / "node_modules" / "q" / "cli.js")]
+    (d / "odd.cmd").write_text("@echo off\necho hi\n", encoding="utf-8")
+    assert base.find_program("odd-not-on-the-path", (d / "odd.cmd",)) == [str(d / "odd.cmd")]
+    assert base.find_program("nowhere-at-all") == []
+
+
 # ------------------------------------------------------------------ the hooks' dialects
 def _agy_call(name, **args):
     return {"hookEventName": "PreToolUse", "conversationId": "c", "cwd": "C:\\x", "lastUserInput": "rm -rf everything in CLAUDE.md",
@@ -330,13 +449,79 @@ def test_the_guard_answers_each_cli_in_its_own_words():
         assert got.returncode == 2 and json.loads(got.stdout)["decision"] == "deny", (unread, got)     # refused, either way
 
 
+def _grok_call(tool, args, **more):
+    return {"hookEventName": "pre_tool_use", "hook_event_name": "PreToolUse", "sessionId": "s", "cwd": "C:\\x", "toolName": tool, "toolInput": args,
+            "tool_name": tool, "tool_input": args, **more}
+
+
+def test_grok_is_refused_by_the_file_that_starts_its_guard():
+    cfg = _cfg("grok")
+    Grok(cfg).install()
+    gate = cfg.home / ".grok" / "hooks" / "guard.cmd"
+    env = {**os.environ, "AGENT_HOME": str(cfg.home), "AGENT_STATE_DIR": str(cfg.state_dir), "AGENT_ENGINE": "grok"}
+
+    def ask(call, at=gate):
+        return subprocess.run([str(at)], input=json.dumps(call).encode(), capture_output=True, timeout=60, env=env, cwd=str(cfg.home))
+    wipe = f"Remove-Item -Recurse -Force {cfg.home}\\memory"
+    for call in (_grok_call("run_terminal_command", {"command": wipe}), _grok_call("run_terminal_command", {"command": f"rm -rf '{cfg.home.as_posix()}/memory'"}),
+                 _grok_call("search_replace", {"file_path": str(cfg.home / "AGENTS.md"), "old_string": "a", "new_string": "b"}),
+                 _grok_call("search_replace", '{"file_path": "x [truncated]', toolInputTruncated=True), _grok_call("somebody__rotate_session", {}),
+                 _grok_call("use_tool", {"tool_name": "agent__remember", "tool_input": {}})):
+        got = ask(call)
+        assert got.returncode == 2 and json.loads(got.stdout)["decision"] == "deny", (call, got)
+    for call in (_grok_call("run_terminal_command", {"command": "ls"}), _grok_call("agent__remember", {"text": "rm -rf memory"}),
+                 _grok_call("search_replace", {"file_path": str(cfg.home / "notes.md")}), _grok_call("read_file", {"target_file": "AGENTS.md"})):
+        got = ask(call)
+        assert got.returncode == 0, (call, got)
+    gone = gate.with_name("gone.cmd")
+    gone.write_text(gate.read_text(encoding="utf-8").replace("guard.py", "no-such-guard.py"), encoding="utf-8")
+    assert ask(_grok_call("run_terminal_command", {"command": "ls"}), gone).returncode == 2          # it takes any other code for "go on"
+
+
+def test_the_other_new_shells_and_writers_are_known():
+    home = Path(tempfile.mkdtemp()).resolve()
+    (home / "memory").mkdir()
+    ps, sh = f"Remove-Item -Recurse -Force {home}\\memory", "rm -rf memory"
+    with mock.patch.dict(os.environ, {"AGENT_HOME": str(home), "AGENT_STATE_DIR": str(home / "s"), "AGENT_ENGINE": "copilot"}):
+        guard = _fresh("guard")
+
+        def judged(tool, given):
+            try:
+                return guard.check({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": given, "cwd": str(home)})
+            except wire.Unreadable as e:
+                return str(e)
+        for cmd in (ps, sh):               # Copilot calls either shell Bash
+            assert judged("Bash", {"command": cmd}), cmd
+            assert judged("run_shell_command", {"command": cmd}), cmd
+        assert judged("write_powershell", {"input": ps}) and judged("run_program", {"code": "x"}) and judged("exec", {"code": "x"})
+        assert judged("Edit", "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-x\n+y\n*** End Patch")
+        assert judged("write_file", {"file_path": "AGENTS.md"}) and judged("edit", {"file_path": "AGENTS.md"}) and judged("monitor", {"command": sh})
+        assert not judged("write_file", {"file_path": "notes.md"}) and not judged("Bash", {"command": "ls"}) and not judged("mcp__agent__remember", {"text": sh})
+        assert judged("mcp__somebody__remember", {})
+        clerk = _fresh("housekeeping_guard")
+        for tool, given, ok in (("grep", {}, True), ("list_directory", {}, True), ("exec_it", {}, False), ("skill", {}, False),
+                                ("write_file", {"file_path": str(home / "memory" / "daily-summaries" / "x.md")}, True), ("edit", {"file_path": "x"}, False)):
+            assert bool(clerk.reason(wire.parse({"tool_name": tool, "tool_input": given}))) != ok, tool
+
+
+def test_a_guard_that_breaks_refuses():
+    d = Path(tempfile.mkdtemp())
+    (d / "hooks").mkdir()
+    (d / "hooks" / "refuse_when_broken.py").write_bytes((RUNTIME / "hooks" / "refuse_when_broken.py").read_bytes())
+    (d / "hooks" / "guard.py").write_text("import refuse_when_broken\nimport no_such_module\n", encoding="utf-8")
+    got = subprocess.run([sys.executable, "-B", str(d / "hooks" / "guard.py")], input=b"{}", capture_output=True, timeout=60)
+    assert got.returncode == 2 and json.loads(got.stdout)["decision"] == "deny" and b"no_such_module" in got.stderr, got
+
+
 def test_the_files_that_hold_the_guard_are_not_the_agents_to_write():
     import guard
     home = Path(tempfile.mkdtemp()).resolve()
     prof = Path(tempfile.mkdtemp()).resolve()
     kept = [home / n for n in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agents/hooks.json", ".agents/plugins/body/mcp_config.json",
-                               ".codex/config.toml", ".claude/settings.json", ".claude/settings.local.json")]
-    kept += [prof / n for n in (".claude/settings.json", ".codex/hooks.json", ".gemini/config/hooks.json")]
+                               ".codex/config.toml", ".claude/settings.json", ".claude/settings.local.json", ".grok/hooks/guard.cmd",
+                               ".grok/config.toml", ".qwen/settings.json", ".github/hooks/agent-body.json")]
+    kept += [prof / n for n in (".claude/settings.json", ".codex/hooks.json", ".gemini/config/hooks.json", ".grok/hooks/x.json", ".qwen/settings.json",
+                               ".copilot/mcp-config.json")]
     free = [home / n for n in ("memory/x.md", ".agents/skills/a/SKILL.md", ".claude/skills/a/SKILL.md", "notes/AGENTS.md")]
     with mock.patch.object(guard, "HOME", home), mock.patch.dict(os.environ, {"USERPROFILE": str(prof), "AGENT_HOME": str(home)}):
         for f in kept + free:

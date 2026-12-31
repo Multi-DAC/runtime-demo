@@ -11,6 +11,7 @@ from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(RUNTIME), str(RUNTIME / "hooks")]
+import refuse_when_broken  # noqa: E402, F401
 
 import wire  # noqa: E402
 from body import paths  # noqa: E402
@@ -23,7 +24,8 @@ ALLOWED = [
     HOME / "tools" / "skill-drafts",
 ]
 READERS = {"read_file", "view_file", "list_dir", "find_by_name", "grep_search", "finish", "wait", "wait_5_seconds",       # agy
-           "Read", "Glob", "Grep", "LS", "TodoWrite", "StructuredOutput"}                                                # Claude Code
+           "Read", "Glob", "Grep", "LS", "TodoWrite", "StructuredOutput",                          # Claude Code, the Copilot CLI, direct
+           "grep", "todo_write", "glob", "list_directory"}                                         # Grok Build, Qwen Code
 
 
 def _allowed(path: str) -> bool:

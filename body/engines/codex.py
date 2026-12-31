@@ -13,6 +13,7 @@ import logging
 import re
 from pathlib import Path
 
+from . import base
 from .base import Can, Engine, Result, Talk, Turn
 
 log = logging.getLogger("body.session")
@@ -35,6 +36,25 @@ class Codex(Engine):
     HOST = ("api.openai.com", 443)
     CREDENTIALS = Path.home() / ".codex" / "auth.json"
     SIGN_IN = "codex login"
+    winget = "OpenAI.Codex"
+    account = "a ChatGPT plan, or an OpenAI API key"
+    page = "https://learn.chatgpt.com/docs/codex/cli"
+
+    @classmethod
+    def signed_in(cls, start: list[str]) -> bool | None:
+        p = base.ask(start, "login", "status")
+        return p.returncode == 0 if p else None
+
+    @classmethod
+    def offers(cls, start: list[str]) -> list[tuple[str, str]]:
+        """`codex debug models` is called experimental, so whatever it prints is read with care."""
+        p = base.ask(start, "debug", "models")
+        try:
+            rows = json.loads(p.stdout) if p else []
+            rows = rows.get("models") or rows.get("data") or [] if isinstance(rows, dict) else rows
+            return [(str(r.get("slug") or r["id"]), str(r.get("display_name") or "")) for r in rows]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return []
 
     def files(self) -> dict[Path, object]:
         def on(script: str, timeout: int = 20, **more) -> list:
@@ -57,7 +77,7 @@ class Codex(Engine):
 
     def _args(self, cwd: Path, mind: str, effort: str, session: str = "") -> list[str]:
         """Folder and sandbox flags go before `resume`. That --json and -m also work with `resume` is not documented."""
-        return [self.exe, "exec", "--json", "--skip-git-repo-check", "--trust",
+        return [*self.start, "exec", "--json", "--skip-git-repo-check", "--trust",
                 "--dangerously-bypass-approvals-and-sandbox",      # as on the other engines: the guard is the limit, not prompts
                 "--dangerously-bypass-hook-trust",                 # else a hook nobody approved by hand is left out in silence
                 "-C", str(cwd), *(["-m", mind] if mind else []),

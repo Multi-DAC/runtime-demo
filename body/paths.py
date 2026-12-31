@@ -30,8 +30,17 @@ def _dotenv() -> dict[str, str]:
 
 def load_env() -> None:
     """Put the .env into this process's environment. What is there already wins, even when it is empty."""
-    for k, v in _dotenv().items():
-        os.environ.setdefault(k, v)
+    mine = [k for k in _dotenv() if k not in os.environ]
+    for k in mine:
+        os.environ[k] = _dotenv()[k]
+    if mine:
+        os.environ["AGENT_FROM_ENV_FILE"] = ",".join(mine)
+
+
+def renew(name: str) -> None:
+    """Take this one from the .env again, if that is where the body had it from: it may have been changed since."""
+    if name and name in os.environ.get("AGENT_FROM_ENV_FILE", "").split(","):
+        os.environ[name] = _dotenv().get(name, "")
 
 
 def get(name: str, default: str = "") -> str:

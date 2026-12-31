@@ -1,23 +1,19 @@
-"""Claude Code (`claude -p`). The engine this body was built on, and the only one that hears a message mid-breath."""
+"""Claude Code (`claude -p`). The engine this body was built on."""
 from __future__ import annotations
 
 import json
 import logging
 import re
 import shutil
-import time
-import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from ..midbreath import Mail
-from ..usage import note_meter
-from . import base
-from .base import BreathError, Can, Engine, Result, Talk, Turn, local, tool_line
+from . import base, stream
+from .base import Can, Engine, Result, Turn
+from .stream import StreamFailed
 
 log = logging.getLogger("body.session")
-SILENT_S = 300            # a streamed breath that has printed nothing at all by now is not going to
 
 # The minds, named once: set_model, housekeeping and the subagents' default all read these.
 OPUS = "claude-opus-5-6"
@@ -28,10 +24,6 @@ CHANGELOG_RAW = "https://raw.githubusercontent.com/anthropics/claude-code/main/C
 CHANGELOG_PAGE = "https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md"
 REFUSED_MAX_BYTES = 1_000_000
 REFUSED_MIN_AGE = timedelta(hours=1)
-
-
-class StreamFailed(BreathError):
-    """The streamed CLI ended or went silent before the mind did anything, so running the breath again repeats nothing."""
 
 
 class ClaudeCode(Engine):
@@ -61,7 +53,19 @@ class ClaudeCode(Engine):
     SIGN_IN = "claude auth login"
     skills_dir = ".claude/skills"
     boot_file = "CLAUDE.md"
+    winget = "Anthropic.ClaudeCode"
+    places = (Path.home() / ".local" / "bin" / "claude.exe",)
+    account = "a Claude subscription, or an Anthropic Console account that pays by use"
+    page = "https://code.claude.com/docs/en/setup"
     hook_says = 10_000            # "capped at 10,000 characters"; more goes into a file the mind is not told to read
+
+    @classmethod
+    def signed_in(cls, start: list[str]) -> bool | None:
+        p = base.ask(start, "auth", "status")
+        try:
+            return bool(json.loads(p.stdout)["loggedIn"]) if p else None
+        except (ValueError, KeyError, TypeError):
+            return None
 
     # ---------------------------------------------------------------- what the CLI reads
     @property
@@ -104,7 +108,7 @@ class ClaudeCode(Engine):
     def _args(self, t: Turn) -> list[str]:
         c = self.cfg
         return [
-            self.exe, "-p",
+            *self.start, "-p",
             "--output-format", "json",
             "--model", t.mind,
             *(["--fallback-model", c.fallback_model] if c.fallback_model else []),
@@ -137,41 +141,10 @@ class ClaudeCode(Engine):
         return self._plain(args, t, env)
 
     def _stream(self, args: list[str], t: Turn, env: dict) -> Result:
-        """The turn with its input held open. One thread owns the stream: it reads the CLI's events, and between them
-        hands over anything new from Operator. The input is closed at the first result; a message written just before
-        that is still read by the CLI and gets a turn, and a result, of its own."""
         i = args.index("--output-format")
         args = (args[:i] + ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                             "--replay-user-messages"] + args[i + 2:])
-        talk = Talk(self, args, self.cfg.home, env, t.timeout)
-        heard, mail, last_look = _Heard(self.cfg.state_dir), t.mail, time.monotonic()
-        try:
-            is_open = talk.write(user_line(t.prompt, str(uuid.uuid4())))
-            for line in talk.lines():
-                if line:
-                    heard.line(line, mail)
-                    if is_open and heard.results:
-                        talk.close()
-                        is_open = False
-                if not heard.lines and talk.age > SILENT_S:
-                    raise StreamFailed(f"nothing printed in {SILENT_S}s")
-                if is_open and time.monotonic() - last_look >= 1:
-                    last_look = time.monotonic()
-                    try:
-                        note = mail.take()
-                        if note:
-                            log.info("message(s) %s handed to the running breath", note.ids)
-                            is_open = talk.write(user_line(note.text, note.uuid))
-                    except Exception:  # noqa: BLE001 — the inbox must never end a breath; the message waits instead
-                        log.exception("could not hand a message to the running breath")
-            code, err = talk.end()
-        except BaseException as e:
-            talk.kill()
-            e.began = bool(heard.models)
-            raise
-        res = heard.result(self, code, err, asked=t.mind, sid=t.session)
-        res.also_answered = list(mail.by_final)
-        return res
+        return stream.converse(self, args, t, env)
 
     def _plain(self, args: list[str], t: Turn, env: dict) -> Result:
         proc = base.run_once(args, engine=self, prompt=t.prompt, cwd=self.cfg.home, env=env, timeout=t.timeout)
@@ -181,21 +154,21 @@ class ClaudeCode(Engine):
         except json.JSONDecodeError:
             data = None
         # only what the CLI says of itself: a reply may well tell of a session that was not found
-        if (data is None or _is_error(data)) and (lost := self.lost(err + ((data or {}).get("result") or "" if data else out))):
+        if (data is None or stream.is_error(data)) and (lost := self.lost(err + ((data or {}).get("result") or "" if data else out))):
             raise lost
         if data is None:
             if proc.returncode != 0:
                 raise self.failure((out + err)[-600:], f"claude exit {proc.returncode}: {(err or out)[-600:]}")
             return Result(text=out.strip(), ok=True, session_id=t.session, model=t.mind)
         text = data.get("result") or ""
-        if _is_error(data):
+        if stream.is_error(data):
             why = self.failure(text or err, f"{data.get('subtype')}: {(text or err)[-600:]}")
             why.began = int(data.get("num_turns") or 0) > 1
             raise why
         # a background job that ended after the reply opens another turn, whose text is then `result`; the reply itself
         # is in earlier_results (Claude Code 2.1.353).
         used = list(data.get("modelUsage") or {})       # subagents' models are in here too, so only an absence tells
-        return _result(data, text=_join([*(data.get("earlier_results") or []), text]), sid=t.session, model=t.mind,
+        return stream.result(data, text=stream.join([*(data.get("earlier_results") or []), text]), sid=t.session, model=t.mind,
                        models=[t.mind] if any(m.startswith(t.mind) for m in used) else used)
 
     def clerk(self, prompt: str, system: str, *, mind: str, effort: str, tools: str, max_turns: int, timeout: int) -> Result:
@@ -203,7 +176,7 @@ class ClaudeCode(Engine):
         boot file above it, no project settings, no MCP servers, and the brief is appended to the system prompt. The
         self tree is reachable through --add-dir for reading and writing files."""
         args = [
-            self.exe, "-p",
+            *self.start, "-p",
             "--output-format", "json",
             "--model", mind,
             "--effort", effort,
@@ -225,10 +198,10 @@ class ClaudeCode(Engine):
         except json.JSONDecodeError:
             raise self.failure((err or out)[-600:], f"housekeeping exit {proc.returncode}: {(err or out)[-600:]}")
         text = data.get("result") or ""
-        if _is_error(data):
+        if stream.is_error(data):
             raise self.failure(text or err, f"housekeeping {data.get('subtype')}: "
                                f"{(text or err or '(no detail)')[-600:]} [turns={data.get('num_turns')}]")
-        return _result(data, text=text, sid="", model=mind, models=[])
+        return stream.result(data, text=text, sid="", model=mind, models=[])
 
     # ---------------------------------------------------------------- what the CLI keeps
     @classmethod
@@ -246,27 +219,7 @@ class ClaudeCode(Engine):
 
     @classmethod
     def read_transcript(cls, path: Path) -> Iterator[tuple[datetime, str, str]]:
-        with path.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if obj.get("type") != "assistant" or obj.get("isSidechain"):
-                    continue
-                ts = local(obj.get("timestamp", ""))
-                if not ts:
-                    continue
-                for block in (obj.get("message") or {}).get("content") or []:
-                    if not isinstance(block, dict):
-                        continue
-                    kind = block.get("type")
-                    if kind == "text" and block.get("text", "").strip():
-                        yield ts, "Agent", block["text"].strip()
-                    elif kind == "thinking" and block.get("thinking", "").strip():      # usually only a signature is kept
-                        yield ts, "Agent (thinking)", block["thinking"].strip()
-                    elif kind == "tool_use":
-                        yield ts, "tool", tool_line(block.get("name", "?"), block.get("input") or {})
+        return stream.read_transcript(path)
 
     def prune(self, now: datetime | None = None, projects: Path | None = None) -> str:
         """Delete the empty session transcripts a usage cap leaves behind (one per refused retry), so the record of
@@ -319,12 +272,6 @@ class ClaudeCode(Engine):
         return added, fixes, CHANGELOG_PAGE
 
 
-def user_line(text: str, uid: str) -> bytes:
-    """One message in the CLI's stream-json input. json.dumps keeps it on one line whatever the text holds."""
-    return (json.dumps({"type": "user", "uuid": uid,
-                        "message": {"role": "user", "content": [{"type": "text", "text": text}]}}) + "\n").encode("utf-8")
-
-
 def _only_refused(path: Path) -> bool:
     """A transcript in which no model ever answered: every assistant turn is Claude Code's own
     '<synthetic>' notice (a usage limit), and there is at least one."""
@@ -339,122 +286,3 @@ def _only_refused(path: Path) -> bool:
                 return False
             seen = True
     return seen
-
-
-def _is_error(data: dict) -> bool:
-    return bool(data.get("is_error")) or data.get("subtype") not in (None, "success")
-
-
-def _join(texts: list) -> str:
-    return "\n\n".join(t.strip() for t in texts if isinstance(t, str) and t.strip())
-
-
-def _result(data: dict, *, text: str, sid: str, model: str, models: list[str], **more) -> Result:
-    return Result(**{"text": text, "ok": True, "session_id": data.get("session_id") or sid, "model": model, "models": models,
-                     "usage": data.get("usage") or {}, "cost_usd": float(data.get("total_cost_usd") or 0),
-                     "turns": int(data.get("num_turns") or 0), "raw": data,
-                     "signin_ends": data.get("credential_expires_at"), **more})
-
-
-def _week(ev: dict) -> tuple[float, float | None, str | None] | None:
-    """(percent of the week used, when it resets, status) from a `rate_limit_event`, or None when it does not say."""
-    info = ev.get("rate_limit_info") or {}
-    week = (info.get("unifiedWindows") or {}).get("seven_day") or {}
-    if not isinstance(week.get("utilization"), (int, float)):
-        return None
-    return round(week["utilization"] * 100, 1), week.get("resetsAt") or week.get("resets_at"), week.get("status") or info.get("status")
-
-
-class _Heard:
-    """What a streamed breath has said so far. The transcript passes through here, so nothing in it but the CLI's own
-    results and stderr is ever searched for "usage limit" or "session not found": the breath may be reading this file."""
-
-    def __init__(self, state_dir: Path | None = None):
-        self.state_dir = state_dir
-        self.lines = 0
-        self.began = False                 # the mind has written something: the breath may not be run again
-        self.results: list[dict] = []
-        self.good: list[str] = []
-        self.failure: str | None = None
-        self.models: list[str] = []
-        self.usage: dict = {}
-        self.context: int | None = None
-
-    def line(self, raw: bytes, mail: Mail) -> None:
-        self.lines += 1
-        try:
-            ev = json.loads(raw)
-            self._event(ev, mail)
-        except Exception as e:  # noqa: BLE001 — a line this body cannot read must not end the breath that printed it
-            log.warning("unread line from the breath (%s): %s", type(e).__name__, raw[:200])
-
-    def _event(self, ev: dict, mail: Mail) -> None:
-        kind = ev.get("type")
-        if kind == "result":
-            self._take_result(ev, mail)
-            return
-        if kind == "rate_limit_event" and self.state_dir:
-            week = _week(ev)
-            if week:
-                note_meter(self.state_dir, *week)
-            return
-        if kind not in ("assistant", "user") or ev.get("parent_tool_use_id"):
-            return                                             # a subagent's words are not the breath's
-        msg = ev.get("message") or {}
-        blocks = msg.get("content")
-        blocks = [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
-        if kind == "assistant":
-            self.began = True
-            m = msg.get("model")
-            if m and not m.startswith("<"):
-                if m not in self.models:
-                    self.models.append(m)
-                u = msg.get("usage") or {}
-                self.context = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
-                                                                "cache_creation_input_tokens")) or self.context
-            for b in blocks:
-                if b.get("type") == "tool_use":
-                    mail.tool_called(str(b.get("id")), str(b.get("name")))
-        else:
-            if ev.get("isReplay") and ev.get("uuid"):
-                mail.saw(ev["uuid"])
-            for b in blocks:
-                if b.get("type") == "tool_result":
-                    c = b.get("content")
-                    if isinstance(c, list):
-                        c = " ".join(str(x.get("text", "")) for x in c if isinstance(x, dict))
-                    mail.tool_returned(str(b.get("tool_use_id")), str(c or ""), bool(b.get("is_error")))
-
-    def _take_result(self, ev: dict, mail: Mail) -> None:
-        self.results.append(ev)
-        for k, v in (ev.get("usage") or {}).items():
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
-                self.usage[k] = self.usage.get(k, 0) + v
-        text = ev.get("result") or ""
-        if _is_error(ev):
-            self.failure = text or "; ".join(map(str, ev.get("errors") or []))
-            return
-        if text.strip():
-            self.good.append(text)
-            mail.wrote_final()
-
-    def result(self, engine: Engine, code: int, err: str, asked: str, sid: str) -> Result:
-        if not self.good and (self.failure is not None or not self.results):
-            said = f"{self.failure or ''}\n{err}"
-            lost = engine.lost(said)
-            if lost:
-                raise lost
-            # stderr is asked only when the CLI gave no reason: a tool server's own "failed to authenticate" lands there
-            why = engine.failure(self.failure or err, f"claude exit {code}: {said.strip()[-600:] or 'no reason given'}")
-            why.began = bool(self.models)
-            if type(why) is not BreathError:
-                raise why
-            if not self.began and self.failure is None:
-                raise StreamFailed(f"exit {code}: {err[-300:].strip() or 'no output'}")
-            raise why
-        if self.failure is not None:
-            log.warning("a later turn of the breath failed after a good answer: %s", self.failure[:300])
-        return _result(self.results[-1], text=_join(self.good), sid=sid, model=self.models[-1] if self.models else asked,
-                       models=self.models, usage=self.usage, context=self.context,
-                       cost_usd=max(float(r.get("total_cost_usd") or 0) for r in self.results),
-                       turns=sum(int(r.get("num_turns") or 0) for r in self.results))

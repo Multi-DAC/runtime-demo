@@ -62,11 +62,22 @@ def breaths() -> set[str]:
     return names | ({own if own.endswith(".exe") else own + ".exe"} if own else set())
 
 
+def recorded() -> int | None:
+    """The process the body wrote down as its breath (Engine.started), if it still runs. The standalone engine's is a
+    python like many others, so its name says nothing."""
+    from . import paths
+    try:
+        row = json.loads((paths.state() / "child.json").read_text(encoding="utf-8"))
+        return row["pid"] if row["born"] and created(row["pid"]) == row["born"] else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def breath_pid() -> int | None:
-    """The nearest process of the engine's CLI above us: the breath this tool server or hook belongs to."""
-    names = breaths()
+    """The nearest process above us that is a breath: the one this tool server or hook belongs to."""
+    names, own = breaths(), recorded()
     for pid, exe in ancestors()[1:]:
-        if exe.lower() in names:
+        if pid == own or exe.lower() in names:
             return pid
     return None
 

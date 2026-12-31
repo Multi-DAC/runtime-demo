@@ -2192,7 +2192,7 @@ def _week_event(share, resets=datetime(2026, 12, 29, 18, 0), **window):
 def _hear_week(state, event, at):
     """What the engine does with the event: read it, and pass on the numbers."""
     from body import usage
-    from body.engines.claude_code import _week
+    from body.engines.stream import _week
     if week := _week(event):
         usage.note_meter(state, *week, at=at)
 
@@ -2288,7 +2288,7 @@ def test_claude_version_line_once_per_update():
     from body import boot
     from body.engines.claude_code import CHANGELOG_PAGE, ClaudeCode
     d = Path(tempfile.mkdtemp())
-    fake = d / "claude.cmd"
+    fake = d / "claude-stand-in.cmd"
     old_env = os.environ.get("AGENT_PROGRAM")
     real = ClaudeCode.__dict__["changes"]
     ClaudeCode.changes = classmethod(lambda cls, a, b: (["Added the Workflow tool to headless runs"], 3, CHANGELOG_PAGE))
@@ -2867,7 +2867,7 @@ class _Streaming:
         popen = self.real[0]
 
         def fake_popen(args, **kw):
-            if not args or args[0] != self.b.session.engine.exe:
+            if not args or args[0] != self.b.session.engine.start[0]:
                 return popen(args, **kw)
             if "--version" in args:          # the orientation asks; it is not a breath
                 raise FileNotFoundError(2, "no such program")

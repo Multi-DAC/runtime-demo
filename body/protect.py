@@ -25,9 +25,12 @@ from . import paths
 
 BOOT_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
 # What tells a CLI that there is a guard, and what could tell it to run without one. Skills, beside some of these, stay free.
-WIRING = (r".agents\hooks.json", r".agents\plugins", ".codex", r".claude\settings.json", r".claude\settings.local.json")
+WIRING = (r".agents\hooks.json", r".agents\plugins", ".codex", r".claude\settings.json", r".claude\settings.local.json",
+          r".grok\hooks", r".grok\config.toml", r".qwen\settings.json", r".github\hooks", r".github\copilot")
 WIRING_IN_PROFILE = (r".claude\settings.json", r".gemini\config", r".gemini\antigravity-cli\settings.json", r".codex\config.toml",
-                     r".codex\hooks.json")
+                     r".codex\hooks.json", r".grok\config.toml", r".grok\managed_config.toml", r".grok\hooks", r".grok\disabled-hooks",
+                     r".qwen\settings.json", r".qwen\hookApprovals.json", r".copilot\settings.json", r".copilot\config.json",
+                     r".copilot\mcp-config.json", r".copilot\hooks")
 SEALED_IN_HOME = ("identity", "memory", "palace", "self", "private", "correspondence", ".git", *BOOT_FILES, *WIRING)
 SEALED_IN_PROFILE = ("Music", "Documents", "Pictures", "Videos", "Desktop", "OneDrive")
 FREE_IN_HOME = ("index",)          # derived, rebuilt nightly; scratch_* is free too

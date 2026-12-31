@@ -157,7 +157,9 @@ class Session:
             s["context"] = res.context
             shrunk = (not self.engine.can.says_compacted and before >= SHRUNK_FROM and res.context < before * SHRUNK_TO)
         if self.engine.can.says_compacted:
-            s["compactions"] = self._told_of_compactions()
+            was, s["compactions"] = s.get("compactions", 0), self._told_of_compactions()
+            if s["compactions"] > was and not self.engine.can.hook_speaks:
+                s["orient"] = True
         if shrunk:
             s["compactions"] = s.get("compactions", 0) + 1
             s["orient"] = True              # the next prompt opens with the short orientation a hook would have given

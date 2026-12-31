@@ -320,11 +320,12 @@ class Body:
     def tools_were_there(self, began: float, label: str) -> None:
         """The CLI starts the body's tool server anew for each breath, and the server signs in (memory_mcp/server.py). If
         it did not, the mind had no memory, no messages and no wake-ups, and the CLI need not say so. A mind may then
-        find other tools of the same names, or none, and report what they "answered" either way."""
+        find other tools of the same names, or none, and report what they "answered" either way. (An engine without a guard is
+        one without tools: the stub.)"""
         global tools_note
         sign = self.cfg.state_dir / "tool_server.json"
         try:
-            there = not self.session.engine.processes or sign.stat().st_mtime >= began - 2
+            there = not self.session.engine.can.guards or sign.stat().st_mtime >= began - 2
         except OSError:
             there = False
         if not there and not tools_note:

@@ -64,7 +64,7 @@ def load() -> Config:
         python_bin=str(venv if venv.is_file() else sys.executable),      # hooks and the tool server run on it too
         self_model=e("AGENT_SELF_MODEL") or engine.default_mind,
         fallback_model=e("AGENT_FALLBACK_MODEL") or engine.spare_mind,
-        housekeeping_model=e("AGENT_HOUSEKEEPING_MODEL") or engine.default_mind,
+        housekeeping_model=e("AGENT_HOUSEKEEPING_MODEL") or engine.default_mind or e("AGENT_SELF_MODEL", ""),
         effort_conversation=e("EFFORT_CONVERSATION", "xhigh"),
         effort_drive=e("EFFORT_DRIVE", "high"),
         telegram_token=e("TELEGRAM_BOT_TOKEN", "").strip(),

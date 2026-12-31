@@ -4,7 +4,8 @@ Every hook reads one Call and answers through it, so the rules are written once 
 the input says which CLI is asking; nothing has to be configured.
 
   snake   Claude Code and the Codex CLI: {"hook_event_name", "tool_name", "tool_input", ...}. Exit code 2 with the
-          reason on stderr refuses a call.
+          reason on stderr refuses a call. The Copilot CLI, Qwen Code and the body's own loop send the same.
+  grok    Grok Build: the same with other names, {"hookEventName", "hook_event_name", "toolName", "toolInput", ...}
   camel   the Antigravity CLI: {"hookEventName", "toolCall": {"name", "args"}, ...}. {"decision": "deny"} refuses one.
           Its input also holds the user's last message (lastUserInput): only `toolCall` may be judged."""
 from __future__ import annotations
@@ -19,12 +20,17 @@ from dataclasses import dataclass, field
 
 SHELLS = {"Bash": ("bash",), "PowerShell": ("ps",), "Monitor": ("bash",),
           "run_command": ("ps",), "send_command_input": ("ps",),             # agy, on Windows: Windows PowerShell 5
+          "run_terminal_command": ("ps", "bash"), "run_terminal_cmd": ("ps", "bash"),          # Grok Build
+          "run_shell_command": ("ps", "bash"),                                                  # Qwen Code
+          "write_bash": ("bash",), "write_powershell": ("ps",),                                 # the Copilot CLI
           "shell": ("ps", "bash"), "exec_command": ("ps", "bash"), "local_shell": ("ps", "bash"), "write_stdin": ("ps", "bash")}
-TYPED = {"send_command_input", "write_stdin"}            # text for a program that already runs; it may be empty
+TYPED = {"send_command_input", "write_stdin", "write_bash", "write_powershell"}            # text for a program that already runs; it may be empty
 COMMANDS = ("command", "CommandLine", "cmd")             # what the argument with the command is called
 WRITERS = {"Edit", "Write", "MultiEdit", "NotebookEdit",
            "write_file", "edit_file", "sed_file", "multi_replace_file_content", "notebook_edit", "write_to_file",
-           "replace_file_content", "apply_patch"}
+           "replace_file_content", "apply_patch", "search_replace", "edit", "create"}
+PROGRAMS = {"exec", "run_program", "use_tool"}           # they run a program that calls other tools: nothing in the call says which
+TWICE = {"codex", "copilot"}                             # they call their shell Bash, whichever it is
 WRITES = re.compile(r"write|edit|creat|delet|remov|renam|move|replac|patch", re.I)       # a file tool this list doesn't know
 PATCHED = re.compile(r"^[ \t]*\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)
 
@@ -55,6 +61,8 @@ class Call:
         if self.dialect == "camel":
             print(json.dumps({"decision": "deny", "reason": reason}))
             return 0
+        if self.dialect == "grok":                       # it would show the mind only the first line of stderr
+            print(json.dumps({"decision": "deny", "reason": reason}))
         print(reason, file=sys.stderr)
         return 2
 
@@ -93,7 +101,13 @@ def _command(said, shells: tuple[str, ...]) -> tuple[tuple[str, ...], str]:
 def parse(p: dict) -> Call:
     if not isinstance(p, dict):
         raise Unreadable("not an object")
-    if "hookEventName" in p or "toolCall" in p:
+    if "toolName" in p or "hookEventName" in p and "hook_event_name" in p:
+        if p.get("toolInputTruncated"):
+            raise Unreadable(f"the arguments of {p.get('toolName')}, which were cut short")
+        c = Call("grok", p.get("hook_event_name") or "", str(p.get("toolName") or ""), cwd=p.get("cwd") or "", session=p.get("sessionId") or "",
+                 source=p.get("source") or "", prompt=p.get("prompt") or "", trigger=p.get("trigger") or "")
+        args = p.get("toolInput") or {}
+    elif "hookEventName" in p or "toolCall" in p:
         tc = p.get("toolCall") or {}
         c = Call("camel", p.get("hookEventName") or "", str(tc.get("name") or ""), cwd=p.get("cwd") or "",
                  session=p.get("conversationId") or "", transcript=p.get("transcriptPath") or "", source=p.get("source") or "")
@@ -107,17 +121,23 @@ def parse(p: dict) -> Call:
         try:
             args = json.loads(args)
         except ValueError:
-            raise Unreadable(f"the arguments of {c.tool}") from None
+            if not PATCHED.search(args):
+                raise Unreadable(f"the arguments of {c.tool}") from None
+            args = {"input": args}
     if not isinstance(args, dict):
         raise Unreadable(f"the arguments of {c.tool}")
     if c.dialect == "camel":
         c.server = str(args.get("ServerName") or "")
     elif c.tool.startswith("mcp__"):
         c.server = c.tool.split("__")[1]
+    elif c.dialect == "grok" and "__" in c.tool:
+        c.server = c.tool.split("__")[0]
+    if c.tool in PROGRAMS and not c.server:
+        raise Unreadable(f"what {c.tool} would run")
     said = next((args[k] for k in COMMANDS if args.get(k)), None)
     if c.tool in SHELLS or said and not c.server and c.tool not in WRITERS:        # a tool nobody listed that takes a command is a shell
         shells = SHELLS.get(c.tool, ("ps", "bash"))
-        if c.tool == "Bash" and os.environ.get("AGENT_ENGINE") == "codex":
+        if c.tool == "Bash" and os.environ.get("AGENT_ENGINE") in TWICE:
             shells = ("ps", "bash")                      # it may call its shell that whichever it is
         c.kind, (c.shells, c.command) = "shell", _command(said, shells)
         c.command = c.command or "\n".join(_strings(args, "input", "text", "chars"))
@@ -128,7 +148,7 @@ def parse(p: dict) -> Call:
         c.cwd = os.path.join(c.cwd, there) if there else c.cwd            # it may be relative to the session's
     elif c.tool in WRITERS:
         c.kind = "write"
-        c.paths = PATCHED.findall(str(args.get("command") or args.get("input") or "")) or _strings(args, "path", "file")
+        c.paths = PATCHED.findall(str(args.get("command") or args.get("input") or args.get("patch") or "")) or _strings(args, "path", "file")
     elif not c.server and WRITES.search(c.tool) and (named := _strings(args, "path", "file")):
         c.kind, c.paths = "write", named
     return c

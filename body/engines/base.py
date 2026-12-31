@@ -13,6 +13,7 @@ import logging
 import os
 import queue
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -100,6 +101,7 @@ class Can:
     names_sessions: bool = True     # the body may choose a new session's id; else it learns it from the first turn
     hears: bool = True              # takes a message while the turn runs; else it waits for the turn to end
     says_compacted: bool = True     # a hook runs when the context is compacted; else the body infers it from `context`
+    hook_speaks: bool = True        # and one after it can put text before the mind; else the next prompt opens with it
     checked: str = ""               # what has been run against the real CLI, and when; "" for nothing yet
 
 
@@ -133,6 +135,13 @@ class Engine:
     others_servers = False                    # every session gets the tool servers of the user's own settings as well
     server_name = "{}"                        # what the CLI calls a server of config/mcp.json
     hook_says = 0                             # characters of a hook's text that reach the mind; 0 = no limit known
+
+    # for scripts/setup.py: how a machine gets this program
+    winget = ""                               # its package there, when the maker publishes one
+    npm = ""                                  # its package there, where that is the only way
+    places: tuple[Path, ...] = ()             # where installers put it, for when the PATH doesn't say
+    account = ""                              # what a person must have to use it
+    page = ""                                 # the maker's own instructions
 
     def __init__(self, cfg):
         self.cfg = cfg
@@ -225,6 +234,36 @@ class Engine:
     def exe(self) -> str:
         return self.cfg.program or self.program
 
+    @property
+    def start(self) -> list[str]:
+        """What a command line begins with. Not always one word: npm installs a .cmd, which Python can't start with
+        arguments safely, so what is behind it is started."""
+        return self.here(self.exe) or [self.exe]
+
+    # ---- for whoever sets it up
+    @classmethod
+    def here(cls, program: str = "") -> list[str]:
+        """How to start the program on this machine, or [] when it is not there. Where installers put it counts only for its
+        own name: whoever names another program must never get this one instead."""
+        name = program or cls.program
+        return find_program(name, cls.places if name == cls.program else ()) if name else []
+
+    @classmethod
+    def signed_in(cls, start: list[str]) -> bool | None:
+        """Whether someone is signed in. None: this program has no way to ask that costs nothing."""
+        return None
+
+    @classmethod
+    def offers(cls, start: list[str]) -> list[tuple[str, str]]:
+        """(name, what it is) of each mind that can be chosen. Empty: it can't be asked."""
+        return [(v, k) for k, v in cls.minds.items()]
+
+    def todo(self) -> list[str]:
+        """What is still missing before a breath can be drawn, in words for the person who can change it."""
+        if self.program and not self.here(self.exe):
+            return [f"{self.exe} is not here: install {self.cli}, or set AGENT_PROGRAM to where it is"]
+        return []
+
     def env(self) -> dict[str, str]:
         """The environment of a breath. Its tools and hooks find the body's folders here."""
         env = dict(os.environ)
@@ -301,7 +340,7 @@ class Engine:
 
     @classmethod
     def version(cls, exe: str) -> str:
-        p = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        p = subprocess.run([*(cls.here(exe) or [exe]), "--version"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
         m = re.search(r"\d+\.\d+\.\d+", p.stdout or "")
         return m.group(0) if m else ""
 
@@ -309,6 +348,46 @@ class Engine:
     def changes(cls, old: str, new: str) -> tuple[list[str] | None, int, str]:
         """(what was added between two versions, how many fixes, where to read more). None: it can't be told."""
         return None, 0, ""
+
+
+LINKS = Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Links"
+NPM = Path.home() / "AppData" / "Roaming" / "npm"
+
+
+def find_program(name: str, places: tuple[Path, ...] = ()) -> list[str]:
+    """The words that start a program, or []. The PATH is asked, then the places its installers use."""
+    for d in (LINKS, NPM):              # a PATH that an installer has just changed reaches only programs started after it
+        places += (d / f"{name}.exe", d / f"{name}.cmd")
+    at = shutil.which(name) or next((str(p) for p in places if p.is_file()), "")
+    if not at:
+        return []
+    return _behind_shim(Path(at)) if at.lower().endswith((".cmd", ".bat")) else [at]
+
+
+def _behind_shim(shim: Path) -> list[str]:
+    """npm puts a .cmd on the PATH that starts node with a script, or an .exe, below its own folder. Windows hands a
+    .cmd's arguments to cmd.exe, which reads quotes and percent signs in them its own way."""
+    try:
+        inside = re.findall(r'"%(?:~dp0|dp0%)\\?([^"%]+\.(?:exe|[cm]?js))"', shim.read_text(encoding="utf-8", errors="replace"), re.I)
+    except OSError:
+        inside = []
+    target = next((t for t in reversed([shim.parent / i for i in inside]) if t.is_file() and t.name.lower() != "node.exe"), None)
+    if target is None:
+        return [str(shim)]
+    if target.suffix.lower() == ".exe":
+        return [str(target)]
+    own = shim.parent / "node.exe"
+    node = str(own) if own.is_file() else shutil.which("node")
+    return [node, str(target)] if node else [str(shim)]
+
+
+def ask(start: list[str], *args: str, timeout: int = 60) -> subprocess.CompletedProcess | None:
+    """Run the program with a question about itself. None when it can't be started or doesn't come back."""
+    try:
+        return subprocess.run([*start, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                              stdin=subprocess.DEVNULL, cwd=str(Path.home()))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def local(ts: str) -> datetime | None:

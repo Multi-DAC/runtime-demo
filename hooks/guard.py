@@ -29,6 +29,7 @@ from pathlib import Path
 
 RUNTIME = Path(os.environ.get("AGENT_RUNTIME", Path(__file__).resolve().parent.parent)).resolve()
 sys.path[:0] = [str(RUNTIME), str(Path(__file__).resolve().parent)]
+import refuse_when_broken  # noqa: E402, F401
 
 import wire  # noqa: E402
 from body import engines, paths  # noqa: E402
@@ -83,10 +84,10 @@ def _own_pids() -> dict[int, str]:
     CLI happens to get would otherwise be read as a tool server."""
     roles: dict[int, str] = {}
     try:
-        from body.procs import ancestors, breaths, created, snapshot
+        from body.procs import ancestors, breaths, created, recorded, snapshot
         snap = snapshot()
     except Exception:  # noqa: BLE001
-        snap, ancestors, breaths, created = {}, None, set, (lambda _pid: None)
+        snap, ancestors, breaths, created, recorded = {}, None, set, (lambda _pid: None), (lambda: None)
     try:
         body = int((Path(paths.get("AGENT_STATE_DIR", str(RUNTIME / "state"))) / "body.lock").read_text().strip())
     except (OSError, ValueError):
@@ -102,10 +103,11 @@ def _own_pids() -> dict[int, str]:
         roles[body] = "the body"
     breath = 0
     if ancestors:
-        names = breaths()
+        names, own = breaths(), recorded()
         for pid, exe in ancestors()[1:]:
-            roles.setdefault(pid, "this breath" if exe.lower() in names else "this breath's hook chain")
-            if exe.lower() in names:
+            is_it = pid == own or exe.lower() in names
+            roles.setdefault(pid, "this breath" if is_it else "this breath's hook chain")
+            if is_it:
                 breath = pid
                 break
     else:

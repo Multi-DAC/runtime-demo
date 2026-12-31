@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
+from . import base
 from .base import Can, Engine, Result, SessionMissing, Talk, TimeLimit, Turn, local, tool_line
 
 log = logging.getLogger("body.session")
@@ -45,6 +46,22 @@ class Agy(Engine):
 
     HOST = ("www.googleapis.com", 443)
     SIGN_IN = "agy login"
+    winget = "Google.AntigravityCLI"
+    places = (Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe",)
+    account = "a Google account"
+    page = "https://antigravity.google/docs/cli"
+
+    @classmethod
+    def offers(cls, start: list[str]) -> list[tuple[str, str]]:
+        """`agy models` prints a name, a tab and a title on each line, and needs someone signed in."""
+        p = base.ask(start, "models")
+        rows = [ln.split("\t") for ln in (p.stdout if p else "").splitlines() if "\t" in ln]
+        return [(r[0].strip(), r[1].strip()) for r in rows]
+
+    @classmethod
+    def signed_in(cls, start: list[str]) -> bool | None:
+        """There is no command that says so. The list of minds comes only to someone who is."""
+        return True if cls.offers(start) else None
 
     def files(self) -> dict[Path, object]:
         def on(script: str, timeout: int = 20) -> dict:
@@ -70,7 +87,7 @@ class Agy(Engine):
             return []
 
     def _args(self, mind: str, effort: str, session: str = "") -> list[str]:
-        return [self.exe, "--no-server", "--output-format", "stream-json", "--dangerously-skip-permissions",
+        return [*self.start, "--no-server", "--output-format", "stream-json", "--dangerously-skip-permissions",
                 *(["--model", mind] if mind else []), *(["--effort", effort] if effort else []),
                 *(["--conversation", session] if session else [])]
 

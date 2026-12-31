@@ -28,10 +28,24 @@ def find(words: list[str]) -> list[tuple[str, str]]:
     return [n for n in names if not words or any(w in f"{n[0]}.{n[1]}" for w in words)]
 
 
+REAL = {"claude", "agy", "codex", "grok", "copilot", "qwen"}
+
+
+class NoRealMind(subprocess.Popen):
+    """A test that misses its stand-in would start the real CLI: a paid session that may do anything, this suite included.
+    That happened once. So a worker can't start one, whatever its tests say."""
+
+    def __init__(self, args, *more, **kw):
+        words = [args] if isinstance(args, (str, os.PathLike)) else list(args)[:2]
+        if hit := REAL & {Path(str(w)).stem.lower() for w in words}:
+            raise AssertionError(f"a test tried to start the real {', '.join(hit)}")
+        super().__init__(args, *more, **kw)
+
+
 def worker(k: int, n: int, words: list[str]) -> int:
     """What a test prints is shown only when it fails: many of them break things on purpose, and the body says so."""
     sys.path[:0] = [str(HERE.parent), str(HERE)]
-    failed = 0
+    subprocess.Popen, failed = NoRealMind, 0
     for mod, name in find(words)[k::n]:
         t, said = time.monotonic(), io.StringIO()
         try:            # some tests change the environment and don't put it back
@@ -57,11 +71,14 @@ def main() -> int:
     args = [a for a in sys.argv[1:] if a != "-v"]
     if args[:1] == ["--worker"]:
         return min(worker(int(args[1]), int(args[2]), args[3:]), 100)
+    if os.environ.get("RUNTIME_TESTS_RUNNING"):
+        print("this suite is running already, further up: a test has started something that started it again")
+        return 1
     n = min(4, max(1, (os.cpu_count() or 2) // 4))      # a home computer is doing other things too; -j for more
     if args[:1] == ["-j"]:
         n, args = int(args[1]), args[2:]
     t = time.monotonic()
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1", "RUNTIME_TESTS_RUNNING": "1"}
     env = {k: v for k, v in env.items() if not k.startswith(("AGENT_", "TELEGRAM_"))}
     with tempfile.TemporaryDirectory(prefix="agent-tests-", ignore_cleanup_errors=True) as tmp:
         ps = [subprocess.Popen([sys.executable, __file__, "--worker", str(k), str(n), *args], stdout=subprocess.PIPE,

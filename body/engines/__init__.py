@@ -1,4 +1,5 @@
-"""Which CLI runs the mind. One file here for each; AGENT_ENGINE in .env chooses. docs/ENGINES.md says how to add one.
+"""What runs the mind: a CLI, or the body's own loop (direct). One file here for each; AGENT_ENGINE in .env chooses.
+docs/ENGINES.md says how to add one.
 
     body/session.py  asks the engine for a turn and keeps the session's story (its id, its breaths, when it closes)
     hooks/wire.py    reads what the engine's CLI sends a hook and answers in its own form
@@ -10,7 +11,8 @@ from importlib import import_module
 from .. import paths
 from .base import Engine
 
-NAMES = {"claude_code": "ClaudeCode", "agy": "Agy", "codex": "Codex", "stub": "Stub"}
+NAMES = {"claude_code": "ClaudeCode", "agy": "Agy", "codex": "Codex", "grok": "Grok", "copilot": "Copilot", "qwen": "Qwen",
+         "direct": "Direct", "stub": "Stub"}
 DEFAULT = "claude_code"
 
 
