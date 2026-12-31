@@ -65,6 +65,10 @@ LEGACY = [
 KILL_VERBS = {"stop-process", "spps", "kill", "taskkill", "tskill"}
 NAME_KILL_VERBS = {"pkill", "killall", "killall5", "skill"}
 KILL_BY_NAME = re.compile(r"(?i)(?<![\w-])(?:/{1,2}|-)IM\b|(?<![\w-])-(?:Process)?Name\b|\$_")
+# Its text is a message, or something to look for: `grep '.kill('` ends nothing
+ONLY_SAYS = {"git", "gh", "echo", "printf", "write-output", "write-host", "cat", "grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "select-string", "sls", "sed", "awk", "jq"}
+CODE_KILLS = re.compile(r"\bos\.kill(?:pg)?\s*\(|\bpsutil\b[\s\S]*\.(?:kill|terminate)\s*\(|\bprocess\.kill\s*\(|\b(?:taskkill|pkill|killall)\b|\bStop-Process\b")
+CODE_WRITES = re.compile(r"(?:writeFile|appendFile|createWriteStream|truncate|unlink|rm|mkdir|open)(?:Sync)?\s*\(\s*(['\"`])([^'\"`$]+)\1|(?:copyFile|rename|cp)(?:Sync)?\s*\([^,()]+,\s*(['\"`])([^'\"`$]+)\3")
 KILL_METHODS = re.compile(r"(?i)\.Kill\s*\(|\.Terminate\s*\(|"
                           r"(?:%|\bforeach(?:-object)?)\s+(?:-m\w*\s+)?['\"]?(?:Kill|Terminate|CloseMainWindow)\b|"
                           r"\b(?:Remove-(?:CimInstance|WmiObject)|rcim|rwmi)\b")
@@ -89,6 +93,10 @@ PS_SKIP_VALUE = {"-filter", "-include", "-exclude", "-credential", "-stream", "-
 WRITE_ALL = {"rm", "del", "erase", "rd", "rmdir", "remove-item", "ri", "mkdir", "md", "new-item", "ni", "touch",
              "set-content", "sc", "add-content", "ac", "out-file", "clear-content", "clc", "rename-item", "ren",
              "rni", "tee", "tee-object", "truncate", "chmod", "ln", "unlink", "mv", "move", "move-item", "mi", "patch", "chown", "chgrp", "chattr", "setfacl", "chflags", "icacls", "takeown", "attrib"}
+# Programs that put files in order where they lie: all that is named, or the folder they run in. Some only when an option says so
+TIDIES = {"black": "", "isort": "", "ruff": "format|--fix", "autopep8": "-i|--in-place", "yapf": "-i|--in-place", "autoflake": "-i|--in-place", "prettier": "-w|--write",
+          "eslint": "--fix", "biome": "--write|--fix", "gofmt": "-w", "goimports": "-w", "rustfmt": "", "clang-format": "-i", "shfmt": "-w", "dos2unix": "", "unix2dos": "",
+          "pyupgrade": "", "2to3": "-w", "stylua": "", "taplo": "format|fmt", "ex": "", "ed": "", "sponge": "", "shred": "", "split": "", "gzip": "", "gunzip": "", "xz": "", "bzip2": ""}
 LINKS = {"ln", "mklink", "new-item", "ni"}
 WRITE_DEST = {"cp", "copy", "copy-item", "cpi", "xcopy", "robocopy", "rsync", "install"}
 GIT_READS = {"status", "log", "diff", "show", "fetch", "ls-files", "ls-tree", "blame", "rev-parse", "describe",
@@ -242,6 +250,10 @@ def _force_push(st) -> bool:
     sub, args, _ = _git_sub(st)
     if sub != "push":
         return False
+    named = [w.text for w in args if not w.text.startswith("-")]
+    if len(named) > 1 and any(w.text.startswith("--force-with-lease") for w in args) and not any(
+            t.startswith("+") or re.search(r"(^|[:/])(main|master|trunk|release\S*|HEAD)$|[*$`]", t) for t in named[1:]):
+        args = [w for w in args if not w.text.startswith(("--force-with-lease", "--force-if-includes"))]          # a branch of its own, and nobody else's work lost
     for w in args:
         t = w.text
         if t.startswith("--force") or t.startswith("+") or re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", t):
@@ -249,11 +261,26 @@ def _force_push(st) -> bool:
     return False
 
 
-def _kill_reason(st, pids: list[int]) -> str | None:
-    """None if this kill names only literal pids (collected into `pids`); else why not."""
+def _own_child(text: str, shown: str) -> bool:
+    """Whether this stands for a job that the same command has started: $!, %1, a variable that holds nothing but $!, or `$p.Id` of a Start-Process."""
+    if re.fullmatch(r"\$!|\$\{!\}|%(\d+|%|\+|-)", text):
+        return bool(re.search(r"(?<![&>])&(?![&>])", shown))
+    m = re.fullmatch(r"\$\{?(\w+)\}?(\.Id)?", text, re.I)
+    if not m:
+        return False
+    if m[2]:
+        given = re.findall(rf"(?i)\${m[1]}\s*=\s*([^\n;]*)", shown)
+        return bool(given) and all(re.match(r"(?i)(start-process|saps)\b.*-passthru\b", g) for g in given)
+    given = re.findall(rf"(?<![\w$]){m[1]}=(\S*?)(?=[\s;&|)]|$)", shown)
+    return bool(given) and all(g.strip("\"'") in ("$!", "${!}") for g in given) and not re.search(rf"\b(for|read|mapfile)\b[^\n;]*\b{m[1]}\b", shown)
+
+
+def _kill_reason(st, pids: list[int], shown: str) -> str | None:
+    """None if this kill names only literal pids (collected into `pids`), or jobs of its own; else why not."""
+    from body.shell import plain
     if st.piped_in:
         return "a kill fed by a pipe works its targets out as it runs; name the pids literally"
-    v, args = st.verb, st.args
+    v, args = st.verb, [w for w in st.args if not _own_child(plain(w.text), shown)]
     found: list[int] = []
 
     def numbers(w) -> list[int] | None:
@@ -288,7 +315,7 @@ def _kill_reason(st, pids: list[int]) -> str | None:
             if n is not None:
                 found += n
                 k += 1
-            elif low == "-id" and k + 1 < len(args):
+            elif low == "-id" and (k + 1 < len(args) or len(args) < len(st.args)):
                 k += 1
             elif k and re.fullmatch(r"-\d+", t):
                 return f"{st.words[0].text} {t} means a whole group of processes"
@@ -298,6 +325,8 @@ def _kill_reason(st, pids: list[int]) -> str | None:
                 k += 2
             else:
                 return f"{st.words[0].text} {t} is not a literal pid"
+    if not found and len(args) < len(st.args):
+        return None
     if not found:
         return f"{st.words[0].text} names no literal pid"
     if min(found) <= 1:
@@ -313,8 +342,8 @@ def _recursive(st) -> bool:
         low = t.lower()
         if t == "--recursive" or v in ("rmdir", "rd", "del", "erase") and low == "/s":
             return True
-        if re.fullmatch(r"-[a-z]+", low):
-            name = low[1:]
+        if re.fullmatch(r"-[a-z]+(:\$?true)?", low):
+            name = low[1:].partition(":")[0]
             if any(p.startswith(name) for p in PS_DELETE_PARAMS):
                 if "recurse".startswith(name):
                     return True
@@ -428,7 +457,8 @@ def _write_targets(st):
             named = _values(args, "OPoa", "eBiQtTwUl", {"--output-document", "--directory-prefix", "--output-file", "--append-output", "--save-cookies"})
             out += [(w, st.cwd) for w in named or [here]]
         elif v in ("tar", "unzip"):
-            out += [(w, st.cwd) for w in _values(args, "Cd" if v == "tar" else "d", "", {"--directory"})]
+            into = _values(args, "Cd" if v == "tar" else "d", "", {"--directory"})
+            out += [(w, st.cwd) for w in into or ([here] if _unpacks(v, args) else [])]
         out += [(w, st.cwd) for w in _ps_values(args, "outfile", "destinationpath")]
     elif v == "git":
         sub, rest, repo = _git_sub(st)
@@ -436,9 +466,22 @@ def _write_targets(st):
         named = [w for w in rest if not is_flag(w.text)]
         if sub in ("clone", "init", "bundle") or sub == "worktree" and named and named[0].text == "add":
             out += [(w, repo) for w in named[1 if sub != "init" else 0:]]
+    elif v in TIDIES and re.search(rf"(^|\s)({TIDIES[v] or '.*'})(\s|$)", " ".join(w.text for w in args)):
+        out += [(w, st.cwd) for w in [x for x in plain if x.text not in ("format", "fmt", "check")] or [here]]
+    elif v == "sort":
+        out += [(w, st.cwd) for w in _values(args, "o", "kStT", {"--output"})]
+    elif v in ("export-csv", "epcsv", "export-clixml", "start-transcript", "set-acl", "set-itemproperty", "sp", "compress-archive"):
+        out += [(w, st.cwd) for w in _ps_values(args, "path", "literalpath", "filepath", "destinationpath") or (plain[1:2] if v == "compress-archive" else plain[:1])]
     elif v == "rsync" or v in ("scp", "sftp"):
         out += [(w, st.cwd) for w in plain[-1:]]
     return out
+
+
+def _unpacks(v: str, args) -> bool:
+    if v == "unzip":
+        return not any(re.match(r"-[a-zA-Z]*[lptvZz]", w.text) for w in args) and any(not w.text.startswith("-") for w in args)
+    return any(re.match(r"-\w*x|--(extract|get)$", w.text) or k == 0 and re.fullmatch(r"\w*x\w*", w.text) for k, w in enumerate(args)) \
+        and not any(re.match(r"-\w*O|--to-stdout$", w.text) for w in args)
 
 
 def _tail(w, k: int):
@@ -491,7 +534,7 @@ UNPACKS = {"tar", "unzip", "expand-archive"}
 def _landing_reason(st) -> str | None:
     """A copy or a move names the folder it goes into; what it writes is in there, under the names of its sources."""
     from body.protect import kept, kept_inside, norm, real, under
-    from body.shell import has_glob, is_flag, resolve
+    from body.shell import Word, has_glob, is_flag, resolve
     v, args, home = st.verb, st.args, str(HOME)
 
     def where(w) -> list[str]:
@@ -507,10 +550,9 @@ def _landing_reason(st) -> str | None:
         return None
 
     if v in UNPACKS:
-        if v == "tar" and not any(re.match(r"-\w*x|--(extract|get)$", w.text) or k == 0 and re.match(r"\w*x", w.text)
-                                  for k, w in enumerate(args)):
+        if v != "expand-archive" and not _unpacks(v, args):
             return None                 # it packs, or lists
-        for w in _values(args, "Cd" if v == "tar" else "d", "", {"--directory"}) + _ps_values(args, "destinationpath"):
+        for w in _values(args, "Cd" if v == "tar" else "d", "", {"--directory"}) + _ps_values(args, "destinationpath") or [Word(".")]:
             for p in where(w):
                 why = kept_inside(norm(p), home)
                 if why:
@@ -544,13 +586,17 @@ def _landing_reason(st) -> str | None:
 
 # what may be done with the file that holds the keys: everything that doesn't show what is in it
 LOOKS_ONLY = {"ls", "dir", "gci", "get-childitem", "get-item", "gi", "stat", "test", "[", "[[", "test-path", "cd", "echo", "write-output", "write-host",
-              "printf", "find", "git", "chmod", "icacls"}
+              "printf", "find", "chmod", "icacls"}
+GIT_LOOKS_ONLY = {"check-ignore", "status", "ls-files", "log", "rm", "commit", ""}
 
 
 COPIES = {"cp", "copy", "copy-item", "cpi", "xcopy", "robocopy", "rsync", "tar", "zip", "7z", "7za", "compress-archive", "scp"}
 SEARCHES = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "select-string", "sls"}
 OWN_PLACE = re.compile(r"(?i)\.agent-keys\b")
 DOT_ENV = re.compile(r"(?i)(?<![\w*])\.env(?!\.example|[\w-])")
+
+
+SHOWS = SEARCHES | COPIES | {"cat", "gc", "get-content", "type", "head", "tail", "less", "more", "base64", "xxd", "od", "nl", "curl", "awk", "sed", "strings", "bat", "source", "."}
 
 
 def _holds_keys(path: str) -> bool:
@@ -586,15 +632,18 @@ def _asks_for_others(names) -> bool:
 
 def _lists_keys(st) -> bool:
     """Whether what this lists has a file with keys among it, by where it looks and the names it asks for."""
+    from body.protect import norm
     from body.shell import is_flag, resolve
     names = _values(st.args, "", "", {"-name", "-iname"}) + _ps_values(st.args, "filter", "include")
     if _asks_for_others(names):
         return False
     named = [p for w in st.args if not is_flag(w.text) and w not in names for p in resolve(w, st.cwd, ENV) or []]
+    if not (st.verb in ("find", "fd") or any(re.fullmatch(r"-[a-zA-Z]*R[a-zA-Z]*|-r(e(c(u(r(se?)?)?)?)?)?|--recursive|/s", w.text, re.I) for w in st.args)):
+        return any(norm(f.parent) == norm(p) for p in named or [st.cwd or ""] if p for f in paths.with_keys())        # it does not go into folders
     return any(_keys_below(p) for p in named or [st.cwd or ""] if p)
 
 
-def _keys_reason(st, fed_by=None) -> str | None:
+def _keys_reason(st, fed_by=None, listers=()) -> str | None:
     """A command that opens the runtime's .env. The mind has no use for what is in it, and what it has read it can be talked into sending."""
     from body.protect import norm
     from body.shell import has_glob, is_flag, resolve
@@ -602,10 +651,14 @@ def _keys_reason(st, fed_by=None) -> str | None:
     if (st.xargs or st.piped_in and st.mode == "ps") and fed_by is not None and fed_by.verb in LISTS and (v in SEARCHES | COPIES | {"cat", "gc", "get-content", "type", "head", "tail", "base64"}) \
             and _lists_keys(fed_by):
         return THROUGH
+    if listers and v in SHOWS and any(resolve(w, st.cwd, ENV) is None for w in st.args if not is_flag(w.text)) and any(map(_lists_keys, listers)):
+        return THROUGH                  # for f in $(find …); do cat $f
+    if v == "git" and _git_sub(st)[0] in GIT_LOOKS_ONLY:
+        return None
     runs = v == "find" and re.search(r"(^|\s)-(exec|execdir|ok|okdir)\b", said) and _lists_keys(st)
     if v in LOOKS_ONLY and not runs and not any(op.startswith("<") for op, _ in st.redirects):
         return None
-    if v not in ("git", "gh") and OWN_PLACE.search(said) or DOT_ENV.search(said) and _about_runtime(said, st.cwd):
+    if v not in ("git", "gh") and OWN_PLACE.search(said) or v != "git" and DOT_ENV.search(said) and _about_runtime(said, st.cwd):
         return KEYS
     deep = runs or v in COPIES or v in SEARCHES and (v == "rg" and re.search(r"(^|\s)(-uu+|--hidden|-\.|--no-ignore)", said) or v == "findstr" and "/s" in said.lower()
                                                     or any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*|--(dereference-)?recursive", w.text) for w in st.args))
@@ -728,13 +781,13 @@ def _removal_reason(stmts, shown: str, cwd: str, guarded) -> str | None:
     here; AGENT_GUARD_STRICT=1 (tests, replays) lets it out."""
     try:
         from body import removal
-        if "]::" in shown or ").Delete" in shown:
-            why = removal.dotnet(shown, cwd, guarded(), ENV)
+        if "]::" in shown or ".Delete" in shown:
+            why = removal.dotnet(shown, cwd, guarded(), ENV) or removal.each_deleted(shown, stmts, guarded(), ENV)
             if why:
                 return why
         for k, st in enumerate(stmts):
             if st.words and removal.wanted(st):
-                why = removal.reason(stmts, k, guarded(), ENV, str(HOME), _git_sub, _recursive(st))
+                why = removal.reason(stmts, k, guarded(), ENV if st.env is None else st.env, str(HOME), _git_sub, _recursive(st))
                 if why:
                     return why
     except Exception as e:  # noqa: BLE001
@@ -776,11 +829,41 @@ def _in_order(text: str, *rows) -> bool:
     return False
 
 
+def _not_said(shown: str, stmts) -> str:
+    """The command without messages, search words and program text: what is left does something."""
+    from body.shell import plain
+    for w in (w for st in stmts if st.verb in ONLY_SAYS or CODE.match(st.verb) for w in st.args if w.quoted):
+        shown = shown.replace(plain(w.text), " ")
+    return shown
+
+
+CODE = re.compile(r"(python|py)[\d.]*w?$|node$|deno$|bun$|perl$|ruby$")
+
+
+def _code_reason(st) -> str | None:
+    """What a program that stands in the command writes to, or ends. One in a file is not followed that far."""
+    from body import removal
+    from body.shell import to_path
+    got = removal._code(st, ENV)
+    if not got or got[2]:
+        return None
+    lang, code, _ = got
+    if CODE_KILLS.search(code):
+        return "kills a process from inside a program, where the guard can't see which; use a kill with literal pids"
+    for text in removal.python_writes(code) if lang == "py" else [m[2] or m[4] for m in CODE_WRITES.finditer(code)]:
+        p = to_path(text, st.cwd, ENV)
+        if p and (why := _not_to_write(p)):
+            return why
+    return None
+
+
 def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
     from body.protect import Protected
     from body.shell import is_encoded, resolve, visible
-    shown = visible(cmd, mode)
-    if KILL_METHODS.search(shown) or _in_order(shown, *KILLS_IN_ORDER):
+    global ENV
+    whole, shown = ENV, visible(cmd, mode)
+    does = _not_said(shown, stmts)
+    if KILL_METHODS.search(does) or _in_order(does, *KILLS_IN_ORDER):
         return "kills a process through a method that picks targets as it runs (wmic, CIM Terminate, .Kill()); use Stop-Process -Id <pid>"
     if _in_order(shown, *LASTING_ENV):
         return ENVIRONMENT
@@ -795,16 +878,16 @@ def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
 
     def guarded():
         nonlocal protected
-        protected = protected or Protected(str(HOME), str(RUNTIME), ENV["agent_repos"][0],
+        protected = protected or Protected(str(HOME), str(RUNTIME), str(paths.repos()),
                                            str(paths.archive()), state=str(STATE))
         return protected
 
     why = _removal_reason(stmts, shown, cwd, guarded)
     if why:
         return why
+    listers = [st for st in stmts if st.verb in LISTS]
     for st, before in zip(stmts, [None, *stmts]):
-        if not st.words:
-            continue
+        ENV = whole if st.env is None else st.env
         v = st.verb
         why = None if st.guest else _machine(st)
         if why:
@@ -817,14 +900,14 @@ def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
             return f"{v} kills by name; use a kill with literal pids"
         if v in KILL_VERBS and not st.guest:
             killing = True
-            why = _kill_reason(st, pids)
+            why = _kill_reason(st, pids, shown)
             if why:
                 return why
         if v in DELETE_VERBS or v == "git":
             why = _delete_reason(st, guarded())
             if why:
                 return why
-        why = _keys_reason(st, before) or _git_write_reason(st) or _venv_reason(st) or (None if st.guest else _landing_reason(st) or _link_reason(st))
+        why = _keys_reason(st, before, listers) or _code_reason(st) or _git_write_reason(st) or _venv_reason(st) or (None if st.guest else _landing_reason(st) or _link_reason(st))
         if why:
             return why
         for w, base in _write_targets(st):
@@ -838,6 +921,7 @@ def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
             for p in found or []:
                 if why := _not_to_write(p):
                     return why
+    ENV = whole
     if killing:
         if KILL_BY_NAME.search(cmd):
             return "a kill in a command that also names processes by /IM, -Name or $_; name the pids literally, and look up and kill in separate calls"

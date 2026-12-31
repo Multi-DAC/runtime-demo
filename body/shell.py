@@ -32,10 +32,20 @@ WRAPPERS = {
     "env": {"-u", "--unset", "-C", "--chdir"}, "chrt": set(), "flock": {"-w", "-E", "--timeout"},
     "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file", "--replace"},
 }
+# The same behind a word of their own: `uv run x`
+RUNNERS = {n: {"--with", "--with-editable", "--with-requirements", "--python", "-p", "--extra", "--group", "--only-group", "--directory", "--project", "--env-file", "--index",
+               "--index-url", "--package", "-n", "--name", "--prefix", "--cwd", "-e", "--environment"}
+           for n in ("uv", "poetry", "pipenv", "pdm", "hatch", "rye", "conda", "mamba", "micromamba", "pixi")}
 THEN_A_WORD = {"timeout": r"[\d.]+[smhd]?", "chrt": r"\d+", "flock": r".*"}           # these name something else before the command
 DEEPEST = 6
 OPENS, CLOSES = {"if", "for", "while", "until", "case", "select"}, {"fi", "done", "esac"}
-SPEAKS_SHELL = {"ssh-agent", "direnv", "conda", "brew", "opam", "fnm", "pyenv", "rbenv", "nodenv", "starship", "zoxide", "dircolors", "tput", "resize", "luarocks"}
+SPEAKS_SHELL = {"ssh-agent", "direnv", "conda", "brew", "opam", "fnm", "pyenv", "rbenv", "nodenv", "starship", "zoxide", "dircolors", "tput", "resize", "luarocks", "mise",
+                "gpg-agent", "keychain", "atuin", "thefuck", "register-python-argcomplete"}
+SAYS_COMPLETIONS = {"npm", "gh", "kubectl", "helm", "uv", "rustup", "pip", "docker", "deno", "poetry", "just", "gcloud", "minikube", "k3d", "kind", "flux"}
+
+
+def _speaks_shell(st) -> bool:
+    return st.verb in SPEAKS_SHELL or st.verb in SAYS_COMPLETIONS and any(re.fullmatch(r"(generate-shell-)?completions?", w.text) for w in st.args[:2])
 
 
 class CantRead(ValueError):
@@ -48,6 +58,12 @@ class Word:
     quoted: bool = False
     subst: bool = False        # held $(…) or `…`: its value exists only when the command runs
     pieces: list = field(default_factory=list)   # split at unquoted commas (PowerShell lists)
+    bare: str | None = None    # what stands before the first quote: `D=` in D="x"; None when no part is quoted
+
+    @property
+    def assigns(self) -> re.Match | None:
+        """NAME=…, as the shell sees it: the name and the = stand outside any quotes."""
+        return re.match(r"([A-Za-z_]\w*)(\+?)=", self.text if self.bare is None else self.bare)
 
 
 @dataclass
@@ -63,6 +79,7 @@ class Statement:
     groups: tuple = ()                              # the ( … ) it stands in: a cd in one ends with it
     guest: bool = False                             # runs inside WSL: its pids are not Windows pids
     inside: bool = False                            # of an if, a loop or a case
+    env: dict | None = None                         # what the variables may hold as it runs
     xargs: bool = False                             # what comes through the pipe are its arguments, not its text
     wrapped: str = ""                               # a command given as one string: env -S '…'
 
@@ -97,8 +114,12 @@ def is_flag(text: str) -> bool:
 
 
 class _Scanner:
-    def __init__(self, s: str, mode: str):
-        self.s, self.mode, self.i = s, mode, 0
+    def __init__(self, s: str, mode: str, start: int = 0, level: int = 0):
+        """From `start`, to the end; or with a `level`, to the bracket that closes what was open there."""
+        if level > 40:
+            raise CantRead("commands inside commands, too deep to follow")
+        self.s, self.mode, self.i, self.level = s, mode, start, level
+        self.open, self.cases = 0, 0
         self.stmts: list[Statement] = []
         self.nested: list[tuple[int, str, str]] = []     # (statement index, mode, text) for $(…) and `…`
         self.bodies: list[tuple[int, int]] = []          # spans of heredoc / here-string bodies
@@ -112,7 +133,7 @@ class _Scanner:
         self.words, self.redirs, self.piped, self.and_, self.or_ = [], [], piped, False, False
 
     def _reset_word(self) -> None:
-        self.buf, self.pieces, self.piece, self.quoted, self.subst, self.started = [], [], [], False, False, False
+        self.buf, self.pieces, self.piece, self.quoted, self.subst, self.started, self.bare = [], [], [], False, False, False, None
 
     def _add(self, text: str) -> None:
         if self.mode == "ps" and not WINDOWS:            # there PowerShell takes either slash
@@ -121,10 +142,17 @@ class _Scanner:
         self.piece.append(text)
         self.started = True
 
+    def _quote(self, text: str) -> None:
+        self.bare = "".join(self.buf) if self.bare is None else self.bare
+        self._add(text)
+        self.quoted = True
+
     def flush_word(self) -> None:
+        if self.started and self.mode == "bash" and not self.quoted and self.redir_op is None and all(w.text in PREFIXES for w in self.words):
+            self.cases += {"case": 1, "esac": -1}.get("".join(self.buf), 0)
         if self.started:
             pieces = self.pieces + ["".join(self.piece)]
-            w = Word("".join(self.buf), self.quoted, self.subst, [p for p in pieces if p != ""] or [""])
+            w = Word("".join(self.buf), self.quoted, self.subst, [p for p in pieces if p != ""] or [""], self.bare)
             if self.redir_op is not None:
                 self.redirs.append((self.redir_op, w))
                 self.redir_op = None
@@ -142,23 +170,35 @@ class _Scanner:
                                         groups=self.groups))
         self._reset_stmt(piped_next)
 
-    def _matching(self, j: int, open_: str, close: str) -> int:
-        """Index of the bracket closing the one at j-1, skipping quoted text; len(s) if none."""
-        depth, s = 1, self.s
-        while j < len(s):
-            c = s[j]
-            if c in "'\"":
-                k = s.find(c, j + 1)
-                j = len(s) if k < 0 else k + 1
-                continue
-            if c == open_:
-                depth += 1
-            elif c == close:
-                depth -= 1
-                if depth == 0:
-                    return j
-            j += 1
-        return len(s)
+    def _matching(self, j: int) -> int:
+        """Index of the bracket closing the one at j-1; len(s) if none. Read as the shell reads it: quotes, comments and heredocs in there may
+        hold brackets of their own."""
+        inner = _Scanner(self.s, self.mode, j, self.level + 1)
+        inner.run()
+        return min(inner.i, len(self.s))
+
+    def _arithmetic(self, j: int) -> int:
+        """For what follows `((`: the index after its `))`, or -1 when it is no sum but one subshell in another. A << in it is no heredoc."""
+        depth, s, k = 2, self.s, j
+        while k < len(s) and depth:
+            depth += (s[k] == "(") - (s[k] == ")")
+            k += 1
+        if depth or s[k - 2] != ")":
+            return -1
+        for m in re.finditer(r"\$\((?!\()", s[j:k]):
+            at = j + m.end()
+            self.nested.append((len(self.stmts), "bash", s[at:self._matching(at)]))
+        return k
+
+    def _ansi(self, j: int) -> tuple[str, int]:
+        """$'…': (what it stands for, the index after it). Here a \\' does not end it."""
+        m = re.compile(r"((?:[^'\\]|\\.)*)'?", re.S).match(self.s, j)
+        def one(e):
+            c = e[1]
+            if c[0] in "xuU" and len(c) > 1 or c[0] in "01234567":
+                return chr(min(int(c.lstrip("xuU"), 8 if c[0] in "01234567" else 16), 0x10FFFF))
+            return {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v"}.get(c, c)
+        return re.sub(r"(?s)\\([0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|.)", one, m[1]), m.end()
 
     def _read_heredocs(self) -> None:
         """At a line end with heredocs pending: their bodies follow, one per delimiter, in order."""
@@ -207,9 +247,13 @@ class _Scanner:
                         break
                     out.append(s[j])
                     j += 1
-                self._add(literal("".join(out)))     # single quotes expand nothing
-                self.quoted = True
+                self._quote(literal("".join(out)))   # single quotes expand nothing
                 self.i = j + 1
+            elif c == "$" and nxt == "'" and bash:
+                text, self.i = self._ansi(self.i + 2)
+                self._quote(literal(text))
+            elif c == "$" and nxt == '"' and bash:
+                self.i += 1
             elif c == '"':
                 j = self.i + 1
                 out = []
@@ -223,8 +267,13 @@ class _Scanner:
                         out.append(s[j + 1])
                         j += 2
                         continue
+                    if bash and s.startswith("$((", j) and (k := self._arithmetic(j + 3)) > 0:
+                        self.subst = True
+                        out.append("$(…)")
+                        j = k
+                        continue
                     if ch == "$" and j + 1 < n and s[j + 1] == "(" and not cmd:
-                        k = self._matching(j + 2, "(", ")")
+                        k = self._matching(j + 2)
                         self.nested.append((len(self.stmts), self.mode, s[j + 2:k]))
                         self.subst = True
                         out.append("$(…)")
@@ -240,16 +289,14 @@ class _Scanner:
                         continue
                     out.append(ch)
                     j += 1
-                self._add("".join(out))
-                self.quoted = True
+                self._quote("".join(out))
                 self.i = j + 1
             elif c == "@" and ps and not self.started and nxt in "'\"" and s[self.i + 2:self.i + 3] in ("\n", "\r"):
                 close = "\n" + nxt + "@"
                 k = s.find(close, self.i)
                 k = n if k < 0 else k
                 self.bodies.append((self.i, k + len(close)))
-                self._add(s[self.i + 3:k])
-                self.quoted = True
+                self._quote(s[self.i + 3:k])
                 self.i = k + len(close)
             elif c == "\\" and bash:
                 if nxt == "\n":
@@ -273,19 +320,30 @@ class _Scanner:
             elif c == "^" and cmd:
                 self._add(nxt)
                 self.i += 2
+            elif bash and s.startswith("$((", self.i) and (k := self._arithmetic(self.i + 3)) > 0:
+                self._add("$(…)")
+                self.subst, self.i = True, k
+            elif bash and c == nxt == "(" and not self.started and all(w.text in PREFIXES or w.text == "for" for w in self.words) \
+                    and (k := self._arithmetic(self.i + 2)) > 0:
+                self._add("((…))")
+                self.i = k
             elif c == "$" and nxt == "(" and not cmd:
-                k = self._matching(self.i + 2, "(", ")")
+                k = self._matching(self.i + 2)
                 self.nested.append((len(self.stmts), self.mode, s[self.i + 2:k]))
                 self._add("$(…)")
                 self.subst = True
                 self.i = k + 1
             elif c == "$" and nxt == "{" and bash:
-                k = s.find("}", self.i)
+                k, j = s.find("}", self.i), s.find("$(", self.i)
+                while 0 <= j < k:                                # ${x:-$(…)} runs what is in there
+                    end = self._matching(j + 2)
+                    self.nested.append((len(self.stmts), "bash", s[j + 2:end]))
+                    k, j = s.find("}", end), s.find("$(", end)
                 k = n if k < 0 else k
                 self._add(s[self.i:k + 1])
                 self.i = k + 1
             elif c == "@" and ps and nxt == "(":
-                k = self._matching(self.i + 2, "(", ")")
+                k = self._matching(self.i + 2)
                 self._literal_or_nested(s[self.i + 2:k])
                 self.i = k + 1
             elif c == "&" and nxt == "&" or c == "|" and nxt == "|":
@@ -307,14 +365,17 @@ class _Scanner:
                 self.end_stmt()
                 self.i += 1
             elif c == "(" and ps and (self.started or self.words):
-                k = self._matching(self.i + 1, "(", ")")
+                k = self._matching(self.i + 1)
                 self._literal_or_nested(s[self.i + 1:k])
                 self.i = k + 1
             elif c in "(){}":
                 inside = "".join(self.buf)
                 if c == "{" and self.started or c == "}" and inside.count("{") > inside.count("}"):
                     self._add(c)               # @{…} and other braces that belong to a word
+                elif c == ")" and not self.open and self.level and not self.cases:
+                    break
                 else:
+                    self.open += (c == "(") - (c == ")" and self.open > 0)
                     self.end_stmt()
                     if bash and c == "(":
                         self.opened += 1
@@ -371,7 +432,7 @@ class _Scanner:
                 self._add(c)
                 self.i += 1
         self.end_stmt()
-        if self.heredocs:
+        if self.heredocs and not self.level:
             self._read_heredocs()
 
     def _literal_or_nested(self, inner: str) -> None:
@@ -432,6 +493,7 @@ def parse(cmd: str, mode: str = "bash", cwd: str | None = None, env: dict | None
     if depth > DEEPEST:
         raise CantRead("commands inside commands, too deep to follow")
     env = env if env is not None else base_env(cwd)
+    env[EXACT] = mode == "bash"
     sc = _Scanner(cmd, mode)
     sc.run()
     out: list[Statement] = []
@@ -442,6 +504,7 @@ def parse(cmd: str, mode: str = "bash", cwd: str | None = None, env: dict | None
     blocks: list[str | None] = []                    # the folder that each open if, for, … began in
     chain = False                                    # a cd after && holds; `before` is where it was without it
     before = cwd
+    last, dirs = None, []                            # what `cd -` and popd go back to
     for idx, st in enumerate(sc.stmts):
         while subshells and subshells[-1][0] not in st.groups:
             cwd, chain = subshells.pop()[1], False
@@ -455,36 +518,82 @@ def parse(cmd: str, mode: str = "bash", cwd: str | None = None, env: dict | None
             was = blocks.pop()
             cwd = was if sure else cwd
         st.inside = bool(blocks)
-        for m, text in nested_at.pop(idx, []):
-            out += parse(text, m, cwd, env, depth + 1, sure)
-        _strip_prefixes(st, env, cwd)
-        st.cwd = cwd
+        inner = nested_at.pop(idx, [])
+        for m, text in inner:                        # $(…) is a shell of its own; what stands in brackets in PowerShell is not
+            sub = parse(text, m, cwd, dict(env) if m == "bash" else env, depth + 1, sure)
+            for x in sub:
+                x.inside |= st.inside
+            out += sub
+        _strip_prefixes(st, env, cwd, [text for _, text in inner])
+        st.cwd, st.env = cwd, dict(env)
         fed = out[-1] if out else None
         out.append(st)
         if st.verb in CDS:
             if (st.after_and or st.after_or) and not chain:
                 before, chain = cwd, True
-            cwd = _after_cd(st, cwd, env)
+            was, cwd = cwd, _after_cd(st, cwd, env, last, dirs)
+            last = was
         out += _inner_commands(st, env, depth, sure, fed)
     for chunks in nested_at.values():
         for m, text in chunks:
             out += parse(text, m, cwd, env, depth + 1, sure)
+    if not depth:                                    # in a loop, or a function, what is set further down may hold the next time round
+        again = bool(re.search(r"\w\s*\(\)\s*\{|\bfunction\s+\w", cmd))
+        for st in out:
+            if st.env is not None and (again or st.inside):
+                st.env = {k: v if not isinstance(v, list) or (now := env.get(k, v)) == v else [*v, *(x for x in now if x not in v)] if v and now else []
+                          for k, v in {**env, **st.env}.items()}
     return out
 
 
 CDS = {"cd", "set-location", "sl", "chdir", "pushd", "popd"}
 
 
-def _strip_prefixes(st: Statement, env: dict, cwd: str | None) -> None:
+DECLARES = {"export", "declare", "typeset", "local", "readonly"}
+_SAFE_TEMP = re.compile(r"\s*mktemp\s+(?:-d|--directory)(?:\s+-t\s+[\w.-]+)?\s*")
+
+
+def _assign(st: Statement, env: dict, name: str, text: str, inner: list[str], more: bool = False) -> None:
+    """NAME=text. What may not happen, or holds only for a part, adds to what it may be; and a value that isn't written here makes it unknown."""
+    name = key_of(name, env)
+    if "$(…)" in text and text.strip() == "$(…)" and len(inner) == 1 and _SAFE_TEMP.fullmatch(inner[0]) and env.get("temp"):
+        new = [os.path.join(env["temp"][0], "tmp.of-mktemp")]
+    else:
+        new = expand(text, env)
+    if st.after_and or st.after_or or st.inside or st.groups or st.piped_in or more:
+        new = None if new is None or name in env and not env[name] else [*new, *(v for v in env.get(name, []) if v not in new)]
+    env[name] = new or []
+
+
+def _ps_value(words: list, env: dict) -> list[str]:
+    """What `$x = …` or `$x in …` holds, as far as it is written there: texts, lists of them, other variables, and Join-Path of those. A bare
+    word is a command, whose result nobody knows yet."""
+    first = words[0]
+    if first.text.lower() == "join-path":
+        said = [w for w in words[1:] if not re.fullmatch(r"(?i)-(path|childpath)", w.text)]
+        held = [expand(w.text, env) if not w.subst and len(w.pieces) == 1 else None for w in said]
+        if len(held) != 2 or None in held:
+            return []
+        return [os.path.join(a, b.lstrip("\\/")) for a in held[0] for b in held[1]]
+    if any(w.subst for w in words) or not first.quoted and not re.match(r"[$\d,]", first.text):
+        return []
+    found = [expand(p, env) for w in words for p in w.pieces]
+    return [] if None in found else [v for vals in found for v in vals]
+
+
+def _strip_prefixes(st: Statement, env: dict, cwd: str | None, inner: list[str]) -> None:
     words = st.words
+    held = 0                                             # NAME=value before a command holds for that command alone
+    while held < len(words) and words[held].assigns:
+        held += 1
+    alone = held == len(words)
     while words:
         t = words[0].text
         low = t.lower()
         if low in PREFIXES and not words[0].quoted:
             words = words[1:]
-        elif re.fullmatch(r"[A-Za-z_]\w*=.*", t) and not words[0].quoted:   # VAR=value
-            name, _, val = t.partition("=")
-            env[name.lower()] = expand(val, env) or []
+        elif m := words[0].assigns:                                          # VAR=value, VAR+=value
+            _assign(st, env, m[1], (f"${{{m[1]}}}" if m[2] else "") + t[m.end():], inner, more=not alone)
             words = words[1:]
         elif (name := verb_of(t)) in WRAPPERS and len(words) > 1:
             rest, valued = words[1:], WRAPPERS[name]
@@ -507,31 +616,49 @@ def _strip_prefixes(st: Statement, env: dict, cwd: str | None) -> None:
             if name == "xargs":
                 st.piped_in = st.xargs = True
             words = rest
+        elif name in RUNNERS and len(words) > 2 and words[1].text == "run":
+            rest = words[2:]
+            while rest and rest[0].text.startswith("-"):
+                rest = rest[2 if rest[0].text in RUNNERS[name] else 1:]
+                if words[len(words) - len(rest) - 1].text == "--":
+                    break
+            words = rest or words
+            if not rest:
+                break
         else:
             break
     # PowerShell: $name = value, with or without the spaces
     if st.mode == "ps" and words and (m := re.match(r"(\$\w+)=(?=.)", words[0].text)):
         words = [Word(m[1], False, False), Word("=", False, False),
                  Word(words[0].text[m.end():], words[0].quoted, words[0].subst, [words[0].text[m.end():]]), *words[1:]]
-    if len(words) >= 3 and re.fullmatch(r"\$\w+", words[0].text) and words[1].text == "=":
-        vals = [p for w in words[2:] for p in w.pieces]
-        env[words[0].text[1:].lower()] = [v for p in vals for v in (expand(p, env) or [])]
+    if st.mode == "ps" and len(words) >= 3 and re.fullmatch(r"\$\w+", words[0].text) and words[1].text.lower() in ("=", "in", "+="):
+        name, new = words[0].text[1:].lower(), _ps_value(words[2:], env)
+        env[name] = [*new, *(v for v in env.get(name, []) if v not in new)] if new and (words[1].text != "=" or env.get(name)) else new
     # bash: for VAR in a b c
     if len(words) >= 3 and words[0].text == "for" and words[2].text == "in":
-        env[words[1].text.lower()] = [v for w in words[3:] for v in (expand(w.text, env) or [])]
+        found = [None if w.subst else expand(w.text, env) for w in words[3:]]
+        env[key_of(words[1].text, env)] = [] if None in found else [v for vals in found for v in vals]
+    if words and st.mode == "bash" and (v := verb_of(words[0].text)) in DECLARES | {"read", "unset", "mapfile", "readarray", "printf", "getopts", "let"}:
+        for k, w in enumerate(words[1:], 1):
+            if v in DECLARES and (m := w.assigns):
+                _assign(st, env, m[1], w.text[m.end():], inner)
+            elif v == "printf" and words[k - 1].text != "-v" or v == "getopts" and k != 2:
+                continue
+            elif v not in DECLARES and (m := re.match(r"[A-Za-z_]\w*", w.text)):       # it gets a value that isn't written here
+                env[key_of(m[0], env)] = []
     st.words = words
 
 
-def _after_cd(st: Statement, cwd: str | None, env: dict) -> str | None:
-    if st.verb not in CDS:
-        return cwd
+def _after_cd(st: Statement, cwd: str | None, env: dict, last: str | None, dirs: list) -> str | None:
     if st.verb == "popd":
-        return None
+        return dirs.pop() if dirs and not st.args else None
+    if st.verb == "pushd":
+        dirs.append(cwd)
     args = [w for w in st.args if (not w.text.startswith("-") or w.text == "-") and w.text.lower() != "/d"]
     if not args:
         return env.get("home", [cwd])[0] if st.mode == "bash" else cwd
     if args[0].text == "-":
-        return None
+        return last
     paths = resolve(args[0], cwd, env)
     return paths[0] if paths and len(paths) == 1 else None
 
@@ -558,8 +685,9 @@ def _inner_commands(st: Statement, env: dict, depth: int, sure: bool = False, be
     iex '…', and what a shell without a script is fed."""
     parse = functools.partial(_parse, sure=sure)
     if st.wrapped:
-        return parse(st.wrapped, "bash", st.cwd, env, depth + 1)
+        return parse(st.wrapped, "bash", st.cwd, dict(env), depth + 1)
     v = st.verb
+    own = env if v in ("eval", "iex", "invoke-expression") else dict(env)          # another shell keeps its variables to itself
     # Single quotes hid $ and % from the outer shell; the inner one expands them, so bring them back.
     args = [Word(plain(w.text), w.quoted, w.subst, [plain(p) for p in w.pieces]) for w in st.args]
     if v in SHELLS_BASH:
@@ -568,15 +696,15 @@ def _inner_commands(st: Statement, env: dict, depth: int, sure: bool = False, be
                 if args[k + 1].subst and re.fullmatch(r"\s*(\$\(.*\)|`.*`|\(…\))\s*", args[k + 1].text, re.S) or \
                         re.fullmatch(r"\s*\$\{?\w+\}?\s*", args[k + 1].text) and expand(args[k + 1].text, env) is None:
                     raise CantRead(f"{v} -c of text that is only known when it runs; run the command itself")
-                return parse(args[k + 1].text, "bash", st.cwd, env, depth + 1)
+                return parse(args[k + 1].text, "bash", st.cwd, own, depth + 1)
         script = [w for w in args if not w.text.startswith(("-", "+"))]
         if (not script or any(w.text == "-s" for w in args)) and not any(w.text in ("--version", "--help", "-n") for w in args):
             text = _fed(st, before)
-            return parse(text, "bash", st.cwd, env, depth + 1) if text else []
+            return parse(text, "bash", st.cwd, own, depth + 1) if text else []
     if v == "eval":
         text = " ".join(plain(w.text) for w in st.args if w.text != "--")
         if any(w.subst for w in st.args):
-            if before is not None and before.verb in SPEAKS_SHELL:
+            if before is not None and _speaks_shell(before):
                 return []
             raise CantRead("eval of text that is only known when it runs; run the command itself")
         if (known := expand(text, env)) is None:
@@ -589,14 +717,19 @@ def _inner_commands(st: Statement, env: dict, depth: int, sure: bool = False, be
                 rest = " ".join(x.text for x in args[k + 1:])
                 if rest.strip() == "-" and st.heredoc:
                     rest = st.heredoc
-                return parse(rest, "ps", st.cwd, env, depth + 1)
+                return parse(rest, "ps", st.cwd, own, depth + 1)
+        k = 0
+        while k < len(args) and args[k].text.startswith("-") and len(args[k].text) > 1 and not re.match(r"(?i)-f", args[k].text):
+            k += 2 if re.match(r"(?i)-(ex|ep|v|w|if|inp|o|config|cus|ps|se)", args[k].text) else 1
+        if k < len(args) and not re.match(r"(?i)-", args[k].text) and not args[k].text.lower().endswith(".ps1"):
+            return parse(" ".join(x.text for x in args[k:]), "ps", st.cwd, own, depth + 1)          # without -Command the rest is one all the same
         if not args or args[-1].text == "-" or all(w.text.startswith("-") for w in args) and st.piped_in:
             text = _fed(st, before)
-            return parse(text, "ps", st.cwd, env, depth + 1) if text else []
+            return parse(text, "ps", st.cwd, own, depth + 1) if text else []
     if v == "cmd":
         for k, w in enumerate(args):
             if w.text.lower() in ("/c", "/k", "//c", "//k"):      # Git Bash doubles the slash
-                return parse(" ".join(x.text for x in args[k + 1:]), "cmd", st.cwd, env, depth + 1)
+                return parse(" ".join(x.text for x in args[k + 1:]), "cmd", st.cwd, own, depth + 1)
     if v == "wsl":                                    # Windows paths are /mnt/c there, and ~ is not this profile
         k = 0
         while k < len(args) and args[k].text.startswith("-"):
@@ -653,7 +786,15 @@ def base_env(cwd: str | None) -> dict:
     return env
 
 
-VAR = re.compile(r"\$\{(\w+)\}|\$(?:env:)?(\w+)|%(\w+)%", re.I)
+EXACT = "\0exact"                    # in a table of variables: whether a shell reads it for which $d and $D are two
+
+
+def key_of(name: str, env: dict) -> str:
+    """Where a variable stands in the table. The names of the system's own are in capitals, and stand there in small letters."""
+    return name.lower() if not env.get(EXACT) or name == name.upper() else "$" + name
+
+
+VAR = re.compile(r"\$\{(\w+)\}|\$(?:env:)?(\w+)|%(\w+)%|\$\{(\w+):?-([^{}$`%]*)\}", re.I)
 
 
 def expand(text: str, env: dict, limit: int = 256) -> list[str] | None:
@@ -666,8 +807,10 @@ def expand(text: str, env: dict, limit: int = 256) -> list[str] | None:
     m = VAR.search(text)
     if not m:                            # ${x:-/}, $@, $*: the shell makes something of them, and it isn't said what
         return None if re.search(r"\$[{@*#?!-]", text) else [text]
-    name = next(g for g in m.groups() if g).lower()
+    name = key_of(next(g for g in m.groups() if g), env)
     vals = env.get(name)
+    if m[4]:                             # ${x:-y}: y, if nothing gives x a value
+        vals = [m[5]] if name not in env and m[4] not in os.environ else vals and [*vals, m[5]]
     if not vals:
         return None
     out: list[str] = []
