@@ -4,7 +4,7 @@ Run scripts/check_engine.py before trusting it.
     https://github.com/xai-org/grok-build    its user guide: 14-headless-mode, 10-hooks, 07-mcp-servers, 17-sessions
 
 Its hooks fail open: one that crashes or takes too long lets the call through. The guard is therefore started by a small file
-of its own (guard.cmd below) that makes a refusal of every failure, and has a minute instead of five seconds."""
+of its own (guard.cmd below; elsewhere the shell does it) that makes a refusal of every failure, and has a minute instead of five seconds."""
 from __future__ import annotations
 
 import json
@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 
 from . import base, stream
+from ..machine import WINDOWS, exe
 from .base import Can, Engine, Result, Turn
 
 
@@ -22,7 +23,7 @@ class Grok(Engine):
     cli = "Grok Build"
     mind = "xAI"
     program = "grok"
-    processes = ("grok.exe",)
+    processes = ("grok",)
     can = Can(hears=False, says_compacted=False, checked="")      # it has a hook for it, but no way to say anything to the mind there
     minds: dict[str, str] = {}
 
@@ -34,7 +35,9 @@ class Grok(Engine):
     CREDENTIALS = Path.home() / ".grok" / "auth.json"
     SIGN_IN = "grok login"
     winget = "xAI.GrokBuild"
-    places = (Path.home() / ".grok" / "bin" / "grok.exe",)
+    brew = "--cask grok-build"
+    script = "https://x.ai/cli/install.sh"
+    places = (Path.home() / ".grok" / "bin" / exe("grok"),)
     account = "an xAI account with Grok, or an xAI API key (XAI_API_KEY)"
     page = "https://docs.x.ai/build/overview"
 
@@ -58,6 +61,9 @@ class Grok(Engine):
 
     def files(self) -> dict[Path, object]:
         def guard(script: str) -> dict[str, object]:
+            if not WINDOWS:            # it gives a command line to sh
+                return {"agent-body.json": {"hooks": {"PreToolUse": [
+                    {"hooks": [{"type": "command", "command": f"{self.hook(script)} || exit 2", "timeout": 60}]}]}}}
             # chcp: a profile's name may hold letters that cmd would misread
             run = f'@chcp 65001 >nul\r\n@"{self.cfg.python_bin}" "{self.cfg.runtime / "hooks" / script}"\r\n@if errorlevel 1 exit /b 2\r\n@exit /b 0\r\n'
             return {"guard.cmd": run, "agent-body.json": {"hooks": {"PreToolUse": [

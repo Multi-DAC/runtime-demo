@@ -22,7 +22,7 @@ class Qwen(Engine):
     cli = "Qwen Code"
     mind = "the model Qwen Code is set to"
     program = "qwen"
-    processes = ("node.exe",)
+    processes = ("node",)
     can = Can(hears=False, checked="")
     minds: dict[str, str] = {}
 
@@ -32,7 +32,7 @@ class Qwen(Engine):
     MISSING = re.compile(r"no saved session found", re.I)
     CREDENTIALS = Path.home() / ".qwen" / "settings.json"
     SIGN_IN = "qwen, and /auth in it"
-    winget = ""
+    brew = "qwen-code"
     npm = "@qwen-code/qwen-code"
     account = "a Qwen account, or a key for any OpenAI-compatible API"
     page = "https://qwenlm.github.io/qwen-code-docs/en/users/quickstart"

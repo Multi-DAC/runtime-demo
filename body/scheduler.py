@@ -2,7 +2,7 @@
 
 config/drives.json entries:
   {"name": "morning", "at": "08:30", "window_min": 90, "days": [0..6], "kind": "self|housekeeping|script",
-   "effort": "high", "prompt": "...", "script": "scripts/x.ps1", "task": "daily_summary", "needs_model": true}
+   "effort": "high", "prompt": "...", "script": "scripts/x.py", "task": "daily_summary", "needs_model": true}
 A drive fires once per day, at or after `at`, within `window_min`. Missed ones are logged, not retried.
 A window that runs past midnight stays open after it: the drive still fires, and is recorded, as the
 day it started on. A usage-cap snooze holds every drive that needs a model; `needs_model` defaults to

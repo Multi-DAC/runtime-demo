@@ -4,19 +4,19 @@ Not a shell. It splits a Bash, PowerShell or cmd command into statements and wor
 mostly do, and opens the strings handed to `bash -c`, `powershell -Command`, `cmd /c`, `$(…)` and `…`
 as commands of their own. It follows `cd` along the way, keeps heredoc and here-string bodies out of the
 statements (they are text, not commands, unless a shell reads them), and turns the path spellings used
-here (C:\\x, C:/x, /c/x, /tmp, ~, $HOME, $env:TEMP, %TEMP%) into Windows paths. A word whose value only
+here (C:\\x, C:/x, /c/x, /tmp, ~, $HOME, $env:TEMP, %TEMP%) into the system's own. A word whose value only
 the running shell would know ($i, $(…), a %VAR% it can't see) resolves to None; the guard decides what
 that means. Why this exists: matching patterns against the whole command text refuses harmless commands,
 such as deletes of scratch folders and `git rm -r --cached`.
 """
 from __future__ import annotations
 
-import ntpath
 import os
 import re
 from dataclasses import dataclass, field
 
-from . import paths
+from . import machine, paths
+from .machine import WINDOWS, bare
 
 SHELLS_BASH = {"bash", "sh", "zsh"}
 SHELLS_PS = {"powershell", "pwsh"}
@@ -64,8 +64,12 @@ def plain(text: str) -> str:
 
 
 def verb_of(text: str) -> str:
-    name = ntpath.basename(text.replace("/", "\\")).lower()
-    return name[:-4] if name.endswith(".exe") else name
+    return bare(re.split(r"[\\/]", text)[-1])
+
+
+def is_flag(text: str) -> bool:
+    """-x, and on Windows /x as well. Not /*: that is everything on the disk."""
+    return text.startswith("-") or WINDOWS and bool(re.fullmatch(r"/[A-Za-z?]", text))
 
 
 class _Scanner:
@@ -86,6 +90,8 @@ class _Scanner:
         self.buf, self.pieces, self.piece, self.quoted, self.subst, self.started = [], [], [], False, False, False
 
     def _add(self, text: str) -> None:
+        if self.mode == "ps" and not WINDOWS:            # there PowerShell takes either slash
+            text = text.replace("\\", "/")
         self.buf.append(text)
         self.piece.append(text)
         self.started = True
@@ -507,19 +513,18 @@ def is_encoded(st: Statement) -> bool:
 
 # ------------------------------------------------------------------ paths
 def base_env(cwd: str | None) -> dict:
-    e = os.environ
-    profile = e.get("USERPROFILE") or os.path.expanduser("~")
-    temp = e.get("TEMP") or e.get("TMP") or ntpath.join(profile, r"AppData\Local\Temp")
-    if temp.startswith("/"):                              # a Git Bash environment leaked in
-        temp = ntpath.join(profile, r"AppData\Local\Temp")
+    e, profile, temp = os.environ, machine.profile(), machine.temp()
     env = {
         "home": [profile], "userprofile": [profile], "temp": [temp], "tmp": [temp], "tmpdir": [temp],
-        "localappdata": [e.get("LOCALAPPDATA", ntpath.join(profile, r"AppData\Local"))],
-        "appdata": [e.get("APPDATA", ntpath.join(profile, r"AppData\Roaming"))],
         "agent_home": [str(paths.home())],
         "agent_runtime": [str(paths.runtime())],
         "agent_repos": [str(paths.repos())],
     }
+    if WINDOWS:
+        env |= {"localappdata": [e.get("LOCALAPPDATA", os.path.join(profile, "AppData", "Local"))],
+                "appdata": [e.get("APPDATA", os.path.join(profile, "AppData", "Roaming"))]}
+    else:
+        env |= {k.lower(): [e[k]] for k in ("USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR") if e.get(k)}
     if cwd:
         env["pwd"] = [cwd]
     return env
@@ -533,8 +538,8 @@ def expand(text: str, env: dict, limit: int = 32) -> list[str] | None:
     if "$(…)" in text or "`…`" in text or "(…)" in text:
         return None
     m = VAR.search(text)
-    if not m:
-        return [text]
+    if not m:                            # ${x:-/}, $@, $*: the shell makes something of them, and it isn't said what
+        return None if re.search(r"\$[{@*#?!-]", text) else [text]
     name = next(g for g in m.groups() if g).lower()
     vals = env.get(name)
     if not vals:
@@ -548,14 +553,24 @@ def expand(text: str, env: dict, limit: int = 32) -> list[str] | None:
     return out[:limit]
 
 
-def to_windows(text: str, cwd: str | None, env: dict) -> str | None:
-    """One path spelling as an absolute, normalised Windows path; None when it is relative to an unknown cwd."""
+def to_path(text: str, cwd: str | None, env: dict) -> str | None:
+    """One spelling of a path as an absolute, normalised one of this system; None when it is relative to an unknown folder."""
     t = text.strip()
     if not t:
         return None
     profile = (env.get("home") or [os.path.expanduser("~")])[0]
     if t == "~" or t.startswith(("~/", "~\\")):
         t = profile + t[1:]
+    if WINDOWS:
+        return _to_windows(t, cwd, env)
+    if t.startswith("~"):                                # another user's
+        t = os.path.expanduser(t)
+    if os.path.isabs(t):
+        return os.path.normpath(t)
+    return None if cwd is None else os.path.normpath(os.path.join(cwd, t))
+
+
+def _to_windows(t: str, cwd: str | None, env: dict) -> str | None:
     if re.match(r"^/mnt/[a-zA-Z](/|$)", t):               # WSL's spelling of a drive
         t = t[4:]
     m = re.match(r"^/([a-zA-Z])(/|$)", t)
@@ -567,20 +582,33 @@ def to_windows(text: str, cwd: str | None, env: dict) -> str | None:
         t = env["temp"][0] + t[4:]
     t = t.replace("/", "\\")
     if re.match(r"^[a-zA-Z]:\\", t) or t.startswith("\\\\"):
-        return ntpath.normpath(t)
+        return os.path.normpath(t)
     if re.match(r"^[a-zA-Z]:$", t):
         return t.upper() + "\\"
     if t.startswith("\\"):                               # \x on the current drive
-        return ntpath.normpath((cwd or "C:")[:2] + t)
+        return os.path.normpath((cwd or "C:")[:2] + t)
     if cwd is None:
         return None
-    return ntpath.normpath(ntpath.join(cwd, t))
+    return os.path.normpath(os.path.join(cwd, t))
 
 
-def _braces(word: Word) -> list[str]:
-    """~/{a,b}/x is two paths. Only a bare word with one brace list; anything else is left as it is."""
-    m = None if word.quoted else re.fullmatch(r"([^{}]*)\{([^{}]*,[^{}]*)\}([^{}]*)", word.text)
-    return [m.group(1) + x + m.group(3) for x in m.group(2).split(",")] if m else word.pieces or [word.text]
+def _braces(text: str, limit: int = 64) -> list[str]:
+    """~/{a,b}/x is two paths, and so on inwards and to the right. [] when there is none to open."""
+    m = re.search(r"\{([^{}]*,[^{}]*)\}|\{(\d{1,4})\.\.(\d{1,4})\}", text)
+    if not m:
+        return []
+    if m.group(1) is not None:
+        parts = m.group(1).split(",")
+    else:
+        a, b = int(m.group(2)), int(m.group(3))
+        parts = [str(n) for n in range(min(a, b), min(max(a, b), min(a, b) + limit) + 1)]
+    out = []
+    for x in parts:
+        whole = text[:m.start()] + x + text[m.end():]
+        out += _braces(whole, limit) or [whole]
+        if len(out) > 256:
+            break
+    return out
 
 
 def resolve(word: Word, cwd: str | None, env: dict) -> list[str] | None:
@@ -588,12 +616,15 @@ def resolve(word: Word, cwd: str | None, env: dict) -> list[str] | None:
     if word.subst:
         return None
     out = []
-    for piece in _braces(word):
+    pieces = word.pieces or [word.text]
+    # the quotes may stand around another part of the word ("$HOME"/{a,b}), so it is read both ways
+    pieces = (pieces if word.quoted else []) + opened if (opened := _braces(word.text)) else pieces
+    for piece in pieces:
         vals = expand(piece, env)
         if vals is None:
             return None
         for v in vals:
-            p = to_windows(v, cwd, env)
+            p = to_path(v, cwd, env)
             if p is None:
                 return None
             out.append(plain(p))
@@ -601,15 +632,15 @@ def resolve(word: Word, cwd: str | None, env: dict) -> list[str] | None:
 
 
 def has_glob(text: str) -> bool:
-    return any(ch in text for ch in "*?")
+    return bool(re.search(r"[*?]|\[[^\]/\\]+\]", text))
 
 
 def glob_prefix(path: str) -> str:
     """The directory a glob's matches all live under: everything before the first wildcard component."""
-    parts = path.split("\\")
+    parts = path.split(os.sep)
     keep = []
     for part in parts:
         if has_glob(part):
             break
         keep.append(part)
-    return "\\".join(keep) or path[:3]
+    return os.sep.join(keep) or (path[:3] if WINDOWS else "/")

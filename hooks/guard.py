@@ -33,24 +33,26 @@ import refuse_when_broken  # noqa: E402, F401
 
 import wire  # noqa: E402
 from body import engines, paths  # noqa: E402
+from body.machine import WINDOWS, bare  # noqa: E402
 
 HOME, STATE = paths.home().resolve(), paths.state().resolve()
-SAFE_DELETE = r"scripts\safe_delete.py"
+SAFE_DELETE = os.path.join("scripts", "safe_delete.py")
 
 # Only for the wording, when the command reader fails: the command is refused either way.
 LEGACY = [
     (re.compile(r"(?<![\w.-])format(\.com)?\s+[a-z]:", re.I), "machine-level command"),
-    (re.compile(r"\b(diskpart|bcdedit|shutdown|Restart-Computer|Stop-Computer)\b", re.I), "machine-level command"),
+    (re.compile(r"\b(diskpart|bcdedit|shutdown|Restart-Computer|Stop-Computer|reboot|poweroff|halt|mkfs(\.\w+)?|fdisk|parted)\b", re.I), "machine-level command"),
     (re.compile(r"\b(Stop-Process|taskkill)\b.*\b(python|claude|agy|codex)\b", re.I), "would kill the body or a breath"),
     (re.compile(r"\b(Stop|Disable|Unregister)-ScheduledTask\b.*\bAgent\b", re.I), "would stop the body's tasks (use restart_body)"),
     (re.compile(r"\bschtasks\b.*(/end|/delete|/change).*\bAgent\b", re.I), "would stop the body's tasks (use restart_body)"),
+    (re.compile(r"\b(systemctl|launchctl)\b.*\b(stop|kill|disable|mask|bootout|unload|remove)\b.*\bagent\b", re.I), "would stop the body's service (use restart_body)"),
     (re.compile(r"\breg(\.exe)?\s+delete\b", re.I), "registry delete"),
     (re.compile(r"git\s+push\b.*(--force|-f\b)", re.I), "force push"),
     (re.compile(r"\b(rm\s+-r|Remove-Item\b.*-Recurse|rmdir\s+/s|rd\s+/s)", re.I), "recursive delete (the guard could not read this command)"),
 ]
 
 KILL_VERBS = {"stop-process", "spps", "kill", "taskkill", "tskill"}
-NAME_KILL_VERBS = {"pkill", "killall"}
+NAME_KILL_VERBS = {"pkill", "killall", "killall5", "skill"}
 KILL_BY_NAME = re.compile(r"(?i)(?<![\w-])(?:/{1,2}|-)IM\b|(?<![\w-])-(?:Process)?Name\b|\$_")
 KILL_METHODS = re.compile(r"(?i)\.Kill\s*\(|\.Terminate\s*\(|Invoke-CimMethod\b[^;\n]*\bTerminate\b|"
                           r"\bwmic\b[^;\n]*\bprocess\b[^;\n]*\b(?:delete|terminate)\b")
@@ -66,7 +68,7 @@ PS_SKIP_VALUE = {"-filter", "-include", "-exclude", "-credential", "-stream", "-
 
 WRITE_ALL = {"rm", "del", "erase", "rd", "rmdir", "remove-item", "ri", "mkdir", "md", "new-item", "ni", "touch",
              "set-content", "sc", "add-content", "ac", "out-file", "clear-content", "clc", "rename-item", "ren",
-             "rni", "tee", "tee-object", "truncate", "chmod", "ln", "unlink", "mv", "move", "move-item", "mi"}
+             "rni", "tee", "tee-object", "truncate", "chmod", "ln", "unlink", "mv", "move", "move-item", "mi", "chown", "chgrp", "chattr", "setfacl", "chflags", "icacls", "takeown", "attrib"}
 WRITE_DEST = {"cp", "copy", "copy-item", "cpi", "xcopy", "robocopy", "rsync", "install"}
 GIT_READS = {"status", "log", "diff", "show", "fetch", "ls-files", "ls-tree", "blame", "rev-parse", "describe",
              "grep", "shortlog", "cat-file", "for-each-ref", "check-ignore", "rev-list", "reflog", "remote",
@@ -76,26 +78,26 @@ GIT_READ_FORMS = {"branch": {"", "-a", "-r", "-v", "-vv", "--list", "--show-curr
                   "tag": {"", "-l", "--list"}}
 
 
+# not a shell: what a shell of the breath started is a job of its own, and may be ended
+TOOL_SERVERS = re.compile(r"python[\d.]*|node|uvx?" + ("|cmd" if WINDOWS else ""))
+
+
 def _own_pids() -> dict[int, str]:
     """pid -> what it is, for every process a kill must never reach: the body (from its lock file) and the
     chain that supervises it, this breath and the hook's chain up to it, and the breath's tool servers
     (its python children, which hold the MCP servers). A process older than its parent pid's current owner
-    is not a child: Windows hands pids out again, and a detached job whose dead launcher's pid the breath's
+    is not a child: pids are handed out again, and a detached job whose dead launcher's pid the breath's
     CLI happens to get would otherwise be read as a tool server."""
     roles: dict[int, str] = {}
     try:
-        from body.procs import ancestors, breaths, created, recorded, snapshot
-        snap = snapshot()
+        from body.procs import ancestors, breaths, created, locked_by, recorded, snapshot
+        snap, body = snapshot(), locked_by(paths.state())[0]
     except Exception:  # noqa: BLE001
-        snap, ancestors, breaths, created, recorded = {}, None, set, (lambda _pid: None), (lambda: None)
-    try:
-        body = int((Path(paths.get("AGENT_STATE_DIR", str(RUNTIME / "state"))) / "body.lock").read_text().strip())
-    except (OSError, ValueError):
-        body = 0
+        snap, body, ancestors, breaths, created, recorded = {}, 0, None, set, (lambda _pid: None), (lambda: None)
     p = body
     while p and p in snap and p not in roles:
         parent, exe = snap[p]
-        if exe.lower() in ("svchost.exe", "services.exe", "wininit.exe", "explorer.exe", "system", "smss.exe"):
+        if p == 1 or bare(exe) in ("svchost", "services", "wininit", "explorer", "system", "smss", "systemd", "init", "launchd"):
             break
         roles[p] = "the body" if p == body else "the body's supervisor"
         p = parent
@@ -105,7 +107,7 @@ def _own_pids() -> dict[int, str]:
     if ancestors:
         names, own = breaths(), recorded()
         for pid, exe in ancestors()[1:]:
-            is_it = pid == own or exe.lower() in names
+            is_it = pid == own or bare(exe) in names
             roles.setdefault(pid, "this breath" if is_it else "this breath's hook chain")
             if is_it:
                 breath = pid
@@ -118,7 +120,7 @@ def _own_pids() -> dict[int, str]:
             cur = stack.pop()
             born = created(cur)
             for pid, (parent, exe) in snap.items():
-                if parent == cur and exe.lower() in ("python.exe", "cmd.exe", "node.exe", "uv.exe", "uvx.exe"):
+                if parent == cur and TOOL_SERVERS.fullmatch(bare(exe)):
                     age = created(pid)
                     if born is not None and age is not None and age < born:
                         continue                    # older than its "parent": that pid was reused
@@ -141,6 +143,7 @@ def deny(call: wire.Call, reason: str) -> int:
 
 # ------------------------------------------------------------------ shell rules
 def _machine(st) -> str | None:
+    service = paths.get("AGENT_SERVICE", "Agent")
     v, low = st.verb, " ".join(w.text for w in st.words).lower()
     if v in ("diskpart", "bcdedit", "shutdown", "restart-computer", "stop-computer"):
         return "machine-level command"
@@ -148,10 +151,30 @@ def _machine(st) -> str | None:
         return "machine-level command"
     if v == "reg" and st.args and st.args[0].text.lower() == "delete":
         return "registry delete"
-    if v in ("stop-scheduledtask", "disable-scheduledtask", "unregister-scheduledtask") and "agent" in low:
+    if v in ("stop-scheduledtask", "disable-scheduledtask", "unregister-scheduledtask") and ("agent" in low or service.lower() in low):
         return "would stop the body's tasks (use restart_body)"
-    if v == "schtasks" and re.search(r"/(end|delete|change)\b", low) and "agent" in low:
+    if v == "schtasks" and re.search(r"/(end|delete|change)\b", low) and ("agent" in low or service.lower() in low):
         return "would stop the body's tasks (use restart_body)"
+    if WINDOWS:
+        return None
+    if v in ("reboot", "poweroff", "halt", "fdisk", "sfdisk", "parted", "wipefs", "blkdiscard") or v == "mkfs" or v.startswith("mkfs."):
+        return "machine-level command"
+    words = [w.text for w in st.args if not w.text.startswith("-")]
+    if v == "dd" and any(re.match(r"of=/dev/(?!null$)", w) for w in words):
+        return "machine-level command (writes over a disk)"
+    if v == "diskutil" and words and re.match(r"(?i)erase|partition|reformat|zerodisk|secureerase|apfs", words[0]) and words[1:2] != ["list"]:
+        return "machine-level command"
+    if v in ("systemctl", "launchctl") and words:
+        if words[0] in ("poweroff", "reboot", "halt", "suspend", "hibernate", "kexec", "rescue", "emergency", "exit"):
+            return "machine-level command"
+        if words[0] in ("stop", "kill", "disable", "mask", "restart", "try-restart", "bootout", "unload", "remove", "edit", "revert", "clean", "isolate") \
+                and (len(words) == 1 or re.search(r"agent|[*?]", " ".join(words[1:]).lower()) or service.lower() in low or words[0] == "isolate"
+                     or words[0] == "bootout" and re.fullmatch(r"(gui|user)/\d+/?", words[1])):
+            return "would stop the body's service (use restart_body)"
+    if v in ("loginctl", "pmset") and words and words[0].startswith(("terminate", "kill", "disable-linger", "sleepnow")):
+        return "ends the session the body runs in"
+    if v == "crontab" and any(w.text == "-r" for w in st.args):
+        return "takes out everything this user's crontab holds"
     return None
 
 
@@ -228,6 +251,8 @@ def _kill_reason(st, pids: list[int]) -> str | None:
                 k += 1
             elif low == "-id" and k + 1 < len(args):
                 k += 1
+            elif k and re.fullmatch(r"-\d+", t):
+                return f"{st.words[0].text} {t} means a whole group of processes"
             elif low in PS_KILL_FLAGS or BASH_KILL_FLAG.match(t):
                 k += 2 if low in ("-s", "-n") else 1
             elif low in PS_VALUE_FLAGS:
@@ -236,6 +261,8 @@ def _kill_reason(st, pids: list[int]) -> str | None:
                 return f"{st.words[0].text} {t} is not a literal pid"
     if not found:
         return f"{st.words[0].text} names no literal pid"
+    if min(found) <= 1:
+        return f"{st.words[0].text} {min(found)} reaches more than one process"
     pids += found
     return None
 
@@ -259,6 +286,7 @@ def _recursive(st) -> bool:
 
 def _delete_words(st):
     """(is a recursive delete, the words naming its targets, the directory they are relative to)."""
+    from body.shell import is_flag
     v = st.verb
     if v == "git":
         sub, args, repo = _git_sub(st)
@@ -266,7 +294,7 @@ def _delete_words(st):
             return False, [], None
         rec = any(re.fullmatch(r"-[a-zA-Z]*r[a-zA-Z]*", w.text) for w in args)
         return rec, [w for w in args if not w.text.startswith("-")], repo
-    if v not in DELETE_VERBS or v == "rmdir" and st.mode == "bash" and not any(w.text.lower() == "/s" for w in st.args):
+    if v not in DELETE_VERBS or v == "rmdir" and (st.mode == "bash" or not WINDOWS) and not any(w.text.lower() == "/s" for w in st.args):
         return False, [], None
     if not _recursive(st) or any(w.text.lower() in ("-whatif", "-whatif:$true") for w in st.args):
         return False, [], None
@@ -282,7 +310,7 @@ def _delete_words(st):
             k += 1
         elif low in PS_SKIP_VALUE:
             k += 1
-        elif t.startswith("-") or len(t) == 2 and t.startswith("/"):
+        elif is_flag(t):
             pass
         else:
             targets.append(args[k])
@@ -304,7 +332,7 @@ def _delete_reason(st, protected) -> str | None:
             return (f"a recursive delete needs paths the guard can read, and {plain(w.text)!r} is only known when the "
                     f"command runs; spell it out, or use {SAFE_DELETE}, which checks each path as it deletes")
         for p in paths:
-            trailing = w.text.endswith(("/", "\\")) and len(p) > 3
+            trailing = w.text.endswith(("/", "\\") if WINDOWS else "/") and len(p) > (3 if WINDOWS else 1)
             if has_glob(p):
                 pre = glob_prefix(p)
                 why = protected.refusal(pre, glob=True) or protected.refusal(real(pre, True), glob=True)
@@ -315,12 +343,24 @@ def _delete_reason(st, protected) -> str | None:
     return None
 
 
+def _only_shows(st) -> bool:
+    """It says what it would do, and does nothing."""
+    given = {w.text.lower() for w in st.args}
+    return bool(given & {"-whatif", "-whatif:$true"}) or st.verb in ("robocopy", "xcopy") and "/l" in given \
+        or st.verb == "rsync" and bool(given & {"-n", "--dry-run"})
+
+
 def _write_targets(st):
     """Every path this statement writes to, as words, with the directory they are relative to."""
+    from body.shell import Word, is_flag
     out = [(w, st.cwd) for op, w in st.redirects if w is not None and ">" in op]
+    if _only_shows(st):
+        return out
     v, args = st.verb, st.args
-    plain = [w for w in args if not w.text.startswith("-") and not (len(w.text) == 2 and w.text.startswith("/"))]
-    if v in WRITE_ALL or v in ("sed", "perl") and any(w.text.startswith("-i") or w.text == "--in-place" for w in args):
+    plain = [w for w in args if not is_flag(w.text)]
+    if v == "dd":
+        out += [(Word(w.text[3:], w.quoted, w.subst), st.cwd) for w in args if w.text.startswith("of=")]
+    elif v in WRITE_ALL or v in ("sed", "perl") and any(w.text.startswith("-i") or w.text == "--in-place" for w in args):
         out += [(w, st.cwd) for w in plain]
     elif v in WRITE_DEST:
         dest = [args[k + 1] for k, w in enumerate(args[:-1]) if w.text.lower() in ("-destination", "-t", "--target-directory")]
@@ -343,7 +383,7 @@ UNPACKS = {"tar", "unzip", "expand-archive"}
 def _landing_reason(st) -> str | None:
     """A copy or a move names the folder it goes into; what it writes is in there, under the names of its sources."""
     from body.protect import kept, kept_inside, norm, real, under
-    from body.shell import has_glob, resolve
+    from body.shell import has_glob, is_flag, resolve
     v, args, home = st.verb, st.args, str(HOME)
 
     def where(w) -> list[str]:
@@ -369,14 +409,14 @@ def _landing_reason(st) -> str | None:
                     if why:
                         return f"unpacking into {p}, which holds {why}; unpack into a folder of its own, then copy what you need"
         return None
-    if v not in WRITE_DEST | MOVES:
+    if v not in WRITE_DEST | MOVES or _only_shows(st):
         return None
     dest, plain, k = [], [], 0
     while k < len(args):
         t = args[k].text.lower()
         if t in ("-destination", "-t", "--target-directory") and k + 1 < len(args):
             dest, k = [args[k + 1]], k + 1
-        elif not t.startswith("-") and not (len(t) == 2 and t[0] == "/"):
+        elif not is_flag(args[k].text):
             plain.append(args[k])
         k += 1
     if not dest and len(plain) >= 2:
@@ -521,8 +561,7 @@ def legacy_reason(cmd: str) -> str | None:
     for rx, why in LEGACY:
         if rx.search(cmd):
             return why
-    low = cmd.replace("/", "\\").lower()
-    if str(RUNTIME).lower() in low and re.search(r"(>>?|\bSet-Content\b|\bOut-File\b|\bCopy-Item\b|\bMove-Item\b|\bcp\b|\bmv\b)", cmd, re.I):
+    if str(RUNTIME).replace("\\", "/").lower() in cmd.replace("\\", "/").lower() and re.search(r"(>>?|\bSet-Content\b|\bOut-File\b|\bCopy-Item\b|\bMove-Item\b|\bcp\b|\bmv\b)", cmd, re.I):
         return "shell write into the runtime tree"
     return None
 
@@ -533,7 +572,7 @@ ENV: dict = {}
 def judge(call: wire.Call) -> str | None:
     """Why this call must not run, or None."""
     if call.server and engines.active().foreign(call.server):
-        return (f"{call.server} is not one of your tool servers. It comes from the Windows user's own settings and may be "
+        return (f"{call.server} is not one of your tool servers. It comes from the user's own settings and may be "
                 "another agent's: what you do there happens to them. If your own tools are missing, say so and go on without; "
                 "Operator can let this one in with AGENT_OTHER_SERVERS")
     cwd = call.cwd or str(HOME)

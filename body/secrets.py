@@ -36,8 +36,9 @@ import re
 import subprocess
 from pathlib import Path
 
+from .machine import GIT
+
 log = logging.getLogger("body.secrets")
-GIT = r"C:\Program Files\Git\cmd\git.exe"
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never", "GIT_ASKPASS": "", "SSH_ASKPASS": ""}
 MAX_BYTES = 2_000_000
 

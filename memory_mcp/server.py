@@ -167,7 +167,7 @@ def screenshot() -> str:
     cfg = load()
     try:
         from PIL import ImageGrab
-        img = ImageGrab.grab(all_screens=True)
+        img = ImageGrab.grab(all_screens=True)      # there is no such thing as "all" but on Windows; elsewhere it makes no difference
     except Exception as e:  # noqa: BLE001
         return f"Could not capture the screen: {e}"
     out_dir = cfg.state_dir / "screens"
@@ -321,8 +321,8 @@ def wake_me(at: str, note: str, every: str = "") -> str:
 def wake_on(note: str, pid: int = 0, file: str = "", contains: str = "", timeout: str = "6h") -> str:
     """Wake when something you started finishes, instead of guessing a time and polling for it. Give `pid`
     to wake when that process exits, or `file` (with `contains`, e.g. 'DONE exit=') to wake when the file
-    exists and holds that text. The pid is a Windows pid: tools/detach_run.py prints it on its START line,
-    and a detached job's is in its run.json (Git Bash's $! is not one). The body checks between breaths, within a
+    exists and holds that text. The pid is the system's: tools/detach_run.py prints it on its START line,
+    and a detached job's is in its run.json ($! is one too, but not in Git Bash on Windows). The body checks between breaths, within a
     minute, so you can end this breath now and Operator's messages are answered meanwhile. `timeout`
     ('6h', '45m', 'HH:MM' or ISO) wakes you anyway if it never happens, and says so. A subagent inside a
     breath cannot be waited on like this: it lives and dies with the breath's process. Detach the work
@@ -330,7 +330,7 @@ def wake_on(note: str, pid: int = 0, file: str = "", contains: str = "", timeout
     from body.config import load
     from body.procs import created, running, snapshot
     from body.scheduler import describe_event
-    from body.shell import base_env, to_windows
+    from body.shell import base_env, to_path
     cfg = load()
     if bool(pid) == bool(file.strip()):
         return "Give exactly one of pid or file."
@@ -340,10 +340,10 @@ def wake_on(note: str, pid: int = 0, file: str = "", contains: str = "", timeout
         return f"Could not read timeout={timeout!r}. Use e.g. 6h, 45m, HH:MM, or an ISO datetime."
     if pid:
         if not running(pid):
-            return f"Process {pid} is not running (finished already, or not a Windows pid), so there is nothing to wait for."
+            return f"Process {pid} is not running (finished already, or not a pid of this system), so there is nothing to wait for."
         on = {"pid": pid, "exe": snapshot().get(pid, (0, ""))[1], "born": created(pid)}
     else:
-        path = to_windows(file, str(cfg.home), base_env(str(cfg.home)))
+        path = to_path(file, str(cfg.home), base_env(str(cfg.home)))
         if not path:
             return f"Could not read the path {file!r}."
         on = {"file": path, "contains": contains}
@@ -639,19 +639,6 @@ async def publish(repo: str, message: str) -> str:
     return f"{repo}: {state['result']}"
 
 
-def _pid_alive(pid: int) -> bool:
-    import ctypes
-    h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-    if not h:
-        return False
-    try:
-        code = ctypes.c_ulong()
-        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
-        return code.value == 259
-    finally:
-        ctypes.windll.kernel32.CloseHandle(h)
-
-
 @mcp.tool()
 def body_status() -> str:
     """How this body is doing: your own process ids, session and context size, index, drives, Telegram,
@@ -661,17 +648,11 @@ def body_status() -> str:
     now = datetime.now()
     lines = [f"now: {now.strftime('%Y-%m-%d %a %H:%M')} · Day {index.day_number(now.date())}"]
     # who you are, as processes
-    lock = cfg.state_dir / "body.lock"
-    body_pid = None
-    if lock.exists():
-        try:
-            body_pid = int(lock.read_text().strip())
-        except ValueError:
-            pass
-    from body.procs import breath_pid
+    from body.procs import breath_pid, lock_holder, locked_by
+    body_pid = locked_by(cfg.state_dir)[0]
     bp = breath_pid()
     lines.append("YOUR PROCESSES (never kill these): "
-                 f"body python pid {body_pid} ({'alive' if body_pid and _pid_alive(body_pid) else 'NOT RUNNING'}) · "
+                 f"body python pid {body_pid} ({'alive' if lock_holder(cfg.state_dir) else 'NOT RUNNING'}) · "
                  f"this breath ({ENGINE.cli}) pid {bp if bp else 'not found (terminal session?)'} · "
                  f"this tool server pid {os.getpid()}. Restart via restart_body; rotate via rotate_session.")
     hb = cfg.state_dir / "heartbeat.json"
@@ -762,11 +743,8 @@ def body_status() -> str:
     except Exception as e:  # noqa: BLE001
         lines.append(f"state: unreadable ({e})")
     try:
-        import subprocess
-        q = subprocess.run(["schtasks", "/Query", "/TN", "Agent pilot light", "/FO", "CSV", "/NH"],
-                           capture_output=True, text=True, timeout=10)
-        state = q.stdout.strip().split(",")[-2].strip('"') if q.returncode == 0 and q.stdout.strip() else "not registered"
-        lines.append(f"pilot light (5-min watchdog task): {state}")
+        from body import service
+        lines.append(f"pilot light (looks every {service.EVERY_MIN} minutes): {service.state(service.PILOT)}")
     except Exception:  # noqa: BLE001
         pass
     log = cfg.state_dir / "body.log"

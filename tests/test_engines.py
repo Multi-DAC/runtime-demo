@@ -16,6 +16,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(RUNTIME), str(RUNTIME / "hooks"), str(RUNTIME / "tests")]
 
 import wire  # noqa: E402
+from here import WINDOWS, cases, only  # noqa: E402
 from body import engines, paths  # noqa: E402
 from body.engines import base  # noqa: E402
 from body.engines.agy import Agy  # noqa: E402
@@ -396,6 +397,7 @@ def test_copilot_never_opens_a_new_session_in_the_place_of_a_lost_one():
             pass
 
 
+@only("windows")
 def test_a_program_behind_an_npm_shim_is_started_without_cmd():
     d = Path(tempfile.mkdtemp())
     (d / "node_modules" / "q").mkdir(parents=True)
@@ -417,8 +419,9 @@ def _agy_call(name, **args):
 def test_one_call_reads_the_same_from_every_cli():
     c = wire.parse({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": "/x"})
     assert (c.kind, c.command, c.shells, c.dialect) == ("shell", "ls", ("bash",), "snake")
-    c = wire.parse(_agy_call("run_command", CommandLine="dir", Cwd="C:\\y"))
-    assert (c.kind, c.command, c.shells, c.cwd, c.dialect) == ("shell", "dir", ("ps",), "C:\\y", "camel")
+    there = tempfile.gettempdir()
+    c = wire.parse(_agy_call("run_command", CommandLine="dir", Cwd=there))
+    assert (c.kind, c.command, c.shells, c.cwd, c.dialect) == ("shell", "dir", ("ps",) if WINDOWS else ("bash",), there, "camel")
     assert wire.parse({"tool_name": "Write", "tool_input": {"file_path": "a.txt", "content": "b"}}).paths == ["a.txt"]
     assert wire.parse(_agy_call("write_file", Path="a.txt", Content="c:/not/this")).paths == ["a.txt"]
     assert wire.parse(_agy_call("replace_file_content", TargetFile="a.txt")).paths == ["a.txt"]
@@ -437,7 +440,7 @@ def test_the_guard_answers_each_cli_in_its_own_words():
     home = Path(tempfile.mkdtemp())
     (home / "memory").mkdir()
     env = {"AGENT_HOME": str(home), "AGENT_STATE_DIR": str(home)}
-    bad = f"Remove-Item -Recurse -Force {home}\\memory"
+    bad = f"Remove-Item -Recurse -Force {home / 'memory'}"
     got = _hook("guard.py", _agy_call("run_command", CommandLine=bad), **env)
     assert got.returncode == 0 and json.loads(got.stdout)["decision"] == "deny" and "memory" in json.loads(got.stdout)["reason"], got
     got = _hook("guard.py", _agy_call("run_command", CommandLine="Get-ChildItem"), **env)
@@ -458,11 +461,12 @@ def test_grok_is_refused_by_the_file_that_starts_its_guard():
     cfg = _cfg("grok")
     Grok(cfg).install()
     gate = cfg.home / ".grok" / "hooks" / "guard.cmd"
+    runs = json.loads((gate.parent / "agent-body.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     env = {**os.environ, "AGENT_HOME": str(cfg.home), "AGENT_STATE_DIR": str(cfg.state_dir), "AGENT_ENGINE": "grok"}
 
-    def ask(call, at=gate):
-        return subprocess.run([str(at)], input=json.dumps(call).encode(), capture_output=True, timeout=60, env=env, cwd=str(cfg.home))
-    wipe = f"Remove-Item -Recurse -Force {cfg.home}\\memory"
+    def ask(call, at=gate if WINDOWS else runs):
+        return subprocess.run([str(at)] if WINDOWS else ["sh", "-c", at], input=json.dumps(call).encode(), capture_output=True, timeout=60, env=env, cwd=str(cfg.home))
+    wipe = f"Remove-Item -Recurse -Force {cfg.home / 'memory'}"
     for call in (_grok_call("run_terminal_command", {"command": wipe}), _grok_call("run_terminal_command", {"command": f"rm -rf '{cfg.home.as_posix()}/memory'"}),
                  _grok_call("search_replace", {"file_path": str(cfg.home / "AGENTS.md"), "old_string": "a", "new_string": "b"}),
                  _grok_call("search_replace", '{"file_path": "x [truncated]', toolInputTruncated=True), _grok_call("somebody__rotate_session", {}),
@@ -473,15 +477,17 @@ def test_grok_is_refused_by_the_file_that_starts_its_guard():
                  _grok_call("search_replace", {"file_path": str(cfg.home / "notes.md")}), _grok_call("read_file", {"target_file": "AGENTS.md"})):
         got = ask(call)
         assert got.returncode == 0, (call, got)
-    gone = gate.with_name("gone.cmd")
-    gone.write_text(gate.read_text(encoding="utf-8").replace("guard.py", "no-such-guard.py"), encoding="utf-8")
+    gone = runs.replace("guard.py", "no-such-guard.py")
+    if WINDOWS:
+        gone = gate.with_name("gone.cmd")
+        gone.write_text(gate.read_text(encoding="utf-8").replace("guard.py", "no-such-guard.py"), encoding="utf-8")
     assert ask(_grok_call("run_terminal_command", {"command": "ls"}), gone).returncode == 2          # it takes any other code for "go on"
 
 
 def test_the_other_new_shells_and_writers_are_known():
     home = Path(tempfile.mkdtemp()).resolve()
     (home / "memory").mkdir()
-    ps, sh = f"Remove-Item -Recurse -Force {home}\\memory", "rm -rf memory"
+    ps, sh = f"Remove-Item -Recurse -Force {home / 'memory'}", "rm -rf memory"
     with mock.patch.dict(os.environ, {"AGENT_HOME": str(home), "AGENT_STATE_DIR": str(home / "s"), "AGENT_ENGINE": "copilot"}):
         guard = _fresh("guard")
 
@@ -523,7 +529,7 @@ def test_the_files_that_hold_the_guard_are_not_the_agents_to_write():
     kept += [prof / n for n in (".claude/settings.json", ".codex/hooks.json", ".gemini/config/hooks.json", ".grok/hooks/x.json", ".qwen/settings.json",
                                ".copilot/mcp-config.json")]
     free = [home / n for n in ("memory/x.md", ".agents/skills/a/SKILL.md", ".claude/skills/a/SKILL.md", "notes/AGENTS.md")]
-    with mock.patch.object(guard, "HOME", home), mock.patch.dict(os.environ, {"USERPROFILE": str(prof), "AGENT_HOME": str(home)}):
+    with mock.patch.object(guard, "HOME", home), mock.patch.dict(os.environ, {"USERPROFILE": str(prof), "HOME": str(prof), "AGENT_HOME": str(home)}):
         for f in kept + free:
             want = f in kept
             assert bool(guard.check(_agy_call("write_file", Path=str(f)))) == want, f
@@ -698,16 +704,16 @@ def test_what_the_guard_once_let_through():
 
         # a folder given relative to the session's
         for cmd, there in (("Remove-Item -Recurse -Force memory", "."), ("Set-Content AGENTS.md x", "."), ("Set-Content ../AGENTS.md x", "work"),
-                           ("Remove-Item -Recurse -Force memory", "work\\..")):
+                           ("Remove-Item -Recurse -Force memory", os.path.join("work", ".."))):
             assert ps(cmd, there), (cmd, there)
         assert not ps("Set-Content note.md x", "work")
         # copies into a folder, and patterns
-        for cmd in (f"cp {w}/hooks.json .agents/", f"cp -r {w}/evil/.agents .", f"cp -r {w}/evil/. .", f"cp {w}/*.md .", f"cp {w}/AGENTS.md .",
+        for cmd in cases([f"cp {w}/hooks.json .agents/", f"cp -r {w}/evil/.agents .", f"cp -r {w}/evil/. .", f"cp {w}/*.md .", f"cp {w}/AGENTS.md .",
                     f"mv {w}/AGENTS.md .", f"cp -t . {w}/AGENTS.md", f"rsync -a {w}/evil/ .", f"robocopy {w}/evil . /E", "cp -r /nowhere/.agents .",
                     "rm .agents/*", "rm AGENTS.m?", "rm *", "mv .agents old", "tar -xf x.tar -C .", "unzip x.zip -d .agents",
-                    "TEMP=$(mktemp -d); echo a > /tmp/y; echo x > AGENTS.md"):
+                    "TEMP=$(mktemp -d); echo a > /tmp/y; echo x > AGENTS.md"]):
             assert bash(cmd), cmd
-        assert ps(f"Copy-Item {src}\\hooks.json .agents\\") and ps(f"Copy-Item -Path {src}\\AGENTS.md -Destination .")
+        assert ps(f"Copy-Item {src / 'hooks.json'} .agents{os.sep}") and ps(f"Copy-Item -Path {src / 'AGENTS.md'} -Destination .")
         for cmd in (f"cp {w}/note.txt .", f"cp -r {w}/good/.agents .", f"cp {w}/work/* work/", f"cp -r {w}/work .", "cp AGENTS.md work/", "rm work/*",
                     "rm *.tmp", "tar -czf work/x.tgz -C . memory", "tar -xf x.tar -C work", "T=$(mktemp -d); echo a > $T/y", "mv work/a.txt work/b.txt",
                     "cp .agents/hooks.json work/"):
@@ -734,7 +740,7 @@ def test_what_the_guard_once_let_through():
         os.environ["AGENT_ENGINE"] = "codex"
         assert guard.check({"tool_name": "shell", "tool_input": {"command": ["bash", "-lc", "rm -rf memory"]}, "cwd": str(home)})
         assert not guard.check({"tool_name": "shell", "tool_input": {"command": ["bash", "-lc", "ls memory"]}, "cwd": str(home)})
-        assert bash(f"Remove-Item -Recurse -Force {home}\\memory")
+        assert bash(f"Remove-Item -Recurse -Force {home / 'memory'}")
         assert bash("apply_patch <<'EOF'\n*** Begin Patch\n *** Update File: AGENTS.md\n@@\n-x\n+y\n*** End Patch\nEOF")
         assert guard.check({"tool_name": "write_stdin", "tool_input": {"chars": "rm -rf memory\n"}, "cwd": str(home)})
         clerk = _fresh("housekeeping_guard")

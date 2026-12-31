@@ -3,7 +3,8 @@ one being touched.
 
     paths.workshop()    a git clone; its origin is the live runtime folder
 
-Agent edits there freely and tests with the body's own python, from the workshop: <runtime>\\.venv\\Scripts\\python.exe tests\\run.py
+Agent edits there freely and tests with the body's own python, from the workshop: <runtime>/.venv/Scripts/python.exe tests/run.py
+(.venv/bin/python on Linux and macOS).
 Then propose(title, body, from_workshop=True) packages what was changed into the proposal: the files go
 into proposals/runtime/<id>/ at their runtime paths (so `ok <id>` applies them as usual), a diff goes
 beside it as <id>.diff, and the workshop's test result goes into the proposal. The live body still changes
@@ -22,8 +23,8 @@ import subprocess
 from pathlib import Path
 
 from . import paths
+from .machine import GIT
 
-GIT = r"C:\Program Files\Git\cmd\git.exe"
 WORKSHOP = paths.workshop()
 SKIP_TOP = {".env", "state", ".venv", ".git"}
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"}

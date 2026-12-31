@@ -11,9 +11,9 @@ the input says which CLI is asking; nothing has to be configured.
 from __future__ import annotations
 
 import json
-import ntpath
 import os
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -24,6 +24,10 @@ SHELLS = {"Bash": ("bash",), "PowerShell": ("ps",), "Monitor": ("bash",),
           "run_shell_command": ("ps", "bash"),                                                  # Qwen Code
           "write_bash": ("bash",), "write_powershell": ("ps",),                                 # the Copilot CLI
           "shell": ("ps", "bash"), "exec_command": ("ps", "bash"), "local_shell": ("ps", "bash"), "write_stdin": ("ps", "bash")}
+EITHER = ("ps", "bash")                                  # which of the two reads a command is not said
+if os.name != "nt":                                      # away from Windows there is one kind, unless the name says otherwise
+    EITHER = ("bash",)
+    SHELLS = {k: v if "powershell" in k.lower() else EITHER for k, v in SHELLS.items()}
 TYPED = {"send_command_input", "write_stdin", "write_bash", "write_powershell"}            # text for a program that already runs; it may be empty
 COMMANDS = ("command", "CommandLine", "cmd")             # what the argument with the command is called
 WRITERS = {"Edit", "Write", "MultiEdit", "NotebookEdit",
@@ -89,13 +93,13 @@ def _command(said, shells: tuple[str, ...]) -> tuple[tuple[str, ...], str]:
     if not isinstance(said, list):
         return shells, said if isinstance(said, str) else ""
     words = [str(w) for w in said]
-    exe = ntpath.basename(words[0]).lower().removesuffix(".exe") if words else ""
+    exe = re.split(r"[\\/]", words[0])[-1].lower().removesuffix(".exe") if words else ""
     for k, w in enumerate(words[1:-1], 1):
         if exe in ("bash", "sh", "zsh") and re.fullmatch(r"-\w*c", w):
             return ("bash",), words[k + 1]
         if exe in ("powershell", "pwsh") and w.lower() in ("-command", "-c"):
             return ("ps",), " ".join(words[k + 1:])
-    return ("ps",) if exe in ("powershell", "pwsh") else ("bash",), subprocess.list2cmdline(words)
+    return ("ps",) if exe in ("powershell", "pwsh") else ("bash",), subprocess.list2cmdline(words) if os.name == "nt" else shlex.join(words)
 
 
 def parse(p: dict) -> Call:
@@ -136,9 +140,9 @@ def parse(p: dict) -> Call:
         raise Unreadable(f"what {c.tool} would run")
     said = next((args[k] for k in COMMANDS if args.get(k)), None)
     if c.tool in SHELLS or said and not c.server and c.tool not in WRITERS:        # a tool nobody listed that takes a command is a shell
-        shells = SHELLS.get(c.tool, ("ps", "bash"))
+        shells = SHELLS.get(c.tool, EITHER)
         if c.tool == "Bash" and os.environ.get("AGENT_ENGINE") in TWICE:
-            shells = ("ps", "bash")                      # it may call its shell that whichever it is
+            shells = EITHER                              # it may call its shell that whichever it is
         c.kind, (c.shells, c.command) = "shell", _command(said, shells)
         c.command = c.command or "\n".join(_strings(args, "input", "text", "chars"))
         if not c.command.strip() and c.tool not in TYPED:

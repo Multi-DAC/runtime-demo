@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import base, stream
+from ..machine import exe
 from .base import Can, Engine, Result, Turn
 from .stream import StreamFailed
 
@@ -30,8 +31,8 @@ class ClaudeCode(Engine):
     name = "claude_code"
     cli = "Claude Code"
     mind = "Claude"
-    program = str(Path.home() / ".local" / "bin" / "claude.exe")
-    processes = ("claude.exe",)
+    program = "claude"
+    processes = ("claude",)
     can = Can(checked="daily use since September 2026")
     minds = {"opus": OPUS, "fable": FABLE}
     default_mind, spare_mind = OPUS, SPARE
@@ -54,7 +55,9 @@ class ClaudeCode(Engine):
     skills_dir = ".claude/skills"
     boot_file = "CLAUDE.md"
     winget = "Anthropic.ClaudeCode"
-    places = (Path.home() / ".local" / "bin" / "claude.exe",)
+    brew = "--cask claude-code"
+    script = "https://claude.ai/install.sh"
+    places = (Path.home() / ".local" / "bin" / exe("claude"),)
     account = "a Claude subscription, or an Anthropic Console account that pays by use"
     page = "https://code.claude.com/docs/en/setup"
     hook_says = 10_000            # "capped at 10,000 characters"; more goes into a file the mind is not told to read

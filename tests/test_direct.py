@@ -19,6 +19,7 @@ from body.direct.tools import Refused, Tools  # noqa: E402
 from body.engines import base  # noqa: E402
 from body.midbreath import Mail  # noqa: E402
 from fake_model import Fake  # noqa: E402
+from here import WINDOWS  # noqa: E402
 
 BIG = [{"id": "big", "context_length": 200_000}]
 
@@ -70,7 +71,8 @@ def test_a_mind_without_a_cli_reads_writes_and_goes_on_the_next_time():
     for provider, more in BOTH:
         with _body({"think": "hm", "text": "First I write.", "calls": [("Write", {"file_path": "memory/note.txt", "content": "zwölf\n"}),
                                                                        ("Bash", {"command": "cat memory/note.txt && echo $((6*7))"})]},
-                   {"think": "and", "calls": [("PowerShell", {"command": "Write-Output ('ü' + (Get-Location).Path)"})]},
+                   {"think": "and", "calls": [("PowerShell", {"command": "Write-Output ('ü' + (Get-Location).Path)"}) if WINDOWS else
+                                              ("Bash", {"command": "printf 'ü%s\\n' \"$(pwd)\""})]},
                    {"think": "done", "text": "It is written."}, {"text": "Yes, I remember."}, provider=provider, **more) as s:
             r = _say(s)
             assert r.text == "It is written." and r.models == ["big"] and r.context, r
@@ -118,7 +120,8 @@ def test_a_guard_that_breaks_refuses():
 
 
 def test_the_key_is_not_handed_to_the_minds_commands():
-    with _body({"calls": [("Bash", {"command": "env | grep -c 4711"}), ("PowerShell", {"command": "\"[$env:AGENT_API_KEY]\""})]}, {"text": "ok"}) as s:
+    with _body({"calls": [("Bash", {"command": "env | grep -c 4711"}), ("PowerShell", {"command": "\"[$env:AGENT_API_KEY]\""}) if WINDOWS else
+                          ("Bash", {"command": "echo \"[$AGENT_API_KEY]\""})]}, {"text": "ok"}) as s:
         _say(s)
         said = _results(s.fake.asked[1])
         assert "0" in said[0] and said[1] == "[]", said
@@ -322,7 +325,7 @@ def test_the_file_tools():
     began = time.monotonic()
     t.call("Bash", {"command": "sleep 15 > /dev/null 2>&1 & echo started"})
     assert time.monotonic() - began < 10, "something left in the background held the call open"
-    assert t.settled("Write", {"file_path": "/c/x/../y.txt"})["file_path"].lower() == "c:\\y.txt"
+    assert t.settled("Write", {"file_path": "/c/x/../y.txt"})["file_path"].lower() == ("c:\\y.txt" if WINDOWS else "/c/y.txt")
     (d / "bin").write_bytes(b"a\0b")
     assert "not a text file" in no("Read", file_path="bin")
 
