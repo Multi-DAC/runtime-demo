@@ -37,6 +37,8 @@ def cases(rows: list) -> list:
 
 def only(where: str):
     """@only("windows") or @only("posix"): for a test about something that the other systems don't have."""
+    assert where in ("windows", "posix"), f"only({where!r}): another word would skip the test here and run it there"
+
     def wrap(f):
         @functools.wraps(f)
         def test(*a, **k):
