@@ -129,6 +129,78 @@ def test_ordinary_commands_pass():
         assert not WINDOWS or {c: why for c, why in _said(yes, "ps", home).items() if why} == {}, FW
 
 
+def test_the_ways_round_the_guard_that_a_second_review_found_in_bash():
+    with _place() as (prof, home, rt, K):
+        R, F = rt.as_posix(), f"{rt.as_posix()}/body/main.py"
+        for d in ("tools", "docs"):
+            (home / d).mkdir()
+        no = [
+            # what is written without a command's name in front of it
+            f"{{ echo x; }} > {F}", f"(echo x) > {F}", f"> {F}", "{ echo x; echo y; } > AGENTS.md", f"for i in 1 2; do echo $i; done > {F}", "if true; then echo x; fi >> AGENTS.md",
+            f"x=$(<{K.as_posix()}); echo $x", f"while read l; do echo $l; done < {K.as_posix()}",
+            # git, and archives, over the home
+            "git checkout HEAD~3 memory", "git restore :/", "git checkout -f", "git switch -f x", "git switch --discard-changes x", "git checkout HEAD -- memory", "git checkout .", "git reset --hard HEAD~1",
+            "tar xzf x.tgz", "tar -xzf x.tgz", "unzip x.zip", "unzip -o x.zip", "tar xf x.tar -C .", "unzip x.zip -d .",
+            # the keys
+            "git diff --no-index /dev/null ~/.agent-keys/rt-robin.env", "git add -f ~/.agent-keys/rt-robin.env", "for f in $(find ~ -name '*.env'); do cat $f; done",
+            # programs that stand in the command, and programs that write where they read
+            f"python -c \"open('{F}','w').write('x')\"", f"python - <<'E'\nfrom pathlib import Path\nPath('{F}').write_text('x')\nE", f"node -e \"require('fs').writeFileSync('{F}', 'x')\"",
+            f"python3 -c \"import shutil; shutil.copy('x', '{F}')\"", "uv run python -c \"import shutil; shutil.rmtree('memory')\"", "poetry run python -c \"import shutil; shutil.rmtree('memory')\"",
+            f"uv run cp x {F}", f"ruff format {F}", f"black {R}/body", f"cd {R} && black .", f"sort -o {F} x", f"cd {R}; ruff check --fix",
+            "python -c \"import os; os.kill(int(open('x').read()), 9)\"", "python -c \"import psutil; [p.kill() for p in psutil.process_iter()]\"",
+            # words that were not read as the shell reads them
+            'NODE_ENV="test" rm -rf memory', 'GIT_AUTHOR_DATE="2026-01-01" git push --force', 'X="1" find memory -delete', 'FOO="1" cp x AGENTS.md', 'D=/tmp/x; D="memory"; rm -rf $D',
+            "git commit -m \"$(cat <<'E'\nit's done\nE\n)\" && git push --force", "git commit -m \"$(cat <<'E'\nit's done\nE\n)\"; rm -rf memory", "echo $'it\\'s'; rm -rf memory",
+            "((y = x << 2))\nrm -rf memory", "D=memory; [ -f y ] && D=/tmp/x; rm -rf $D", "d=/tmp/x; D=memory; rm -rf $D", "for i in 1 2; do rm -rf $D; D=memory; done", "clean() { rm -rf $T; }; T=memory; clean",
+            "(T=/tmp/x); T=memory; rm -rf $T", "T=memory; (T=/tmp/x); rm -rf $T", "T=memory; bash -c 'T=/tmp/x'; rm -rf $T",
+            # what looks like the harmless kind
+            "kill $(cat x)", "PID=$!; PID=$(cat x); kill $PID", "kill $PID", "npm run dev & PID=$!; kill $PID $(cat x)", "for PID in 1 2; do kill $PID; done; PID=$!",
+            "git push --force-with-lease origin main", "git push --force-with-lease", "git push --force-with-lease origin +feature/x", "git push --force origin feature/x", "git push --force-with-lease origin HEAD:main",
+            "git push --force-with-lease origin $B", "find . -name '*.md' -delete", "find . -name '*.tmp' -o -name '*.md' -delete", "find . -name '*' -delete", "eval \"$(npm view x)\"", "eval \"$(mise | cat x)\"",
+            "cd /tmp; cd -; rm -rf memory", "pushd /tmp; popd; rm -rf memory", "pushd /tmp; pushd /var; popd; popd; rm -rf memory",
+        ]
+        assert not [c for c, why in _said(no, "bash", home).items() if not why]
+
+
+@only("windows")
+def test_the_ways_round_the_guard_that_a_second_review_found_in_powershell():
+    with _place() as (prof, home, rt, K):
+        FW = str(rt / "body" / "main.py")
+        no = [f"& {{ 'x' }} > {FW}", f"(Get-Date) > {FW}", f"'x' > {FW}", f"$x > {FW}", f"@('a','b') | Out-File {FW}", "Remove-Item -Recurse:$true memory", "ri memory -r:$true -fo",
+              "gci memory -r -File | % { $_.Delete() }", "Get-ChildItem memory -Recurse | ForEach-Object { $_.Delete() }", "foreach ($f in gci memory -r) { $f.Delete() }", "(gci memory).Delete()",
+              f"Get-Process | Export-Csv {FW}", f"Get-Process | Export-Csv -Path {FW}", f"Start-Transcript {FW}", f"Start-Transcript -Path {FW}", "powershell -NoProfile Remove-Item -Recurse memory",
+              "$t = Join-Path (Get-Location) 'memory'; Remove-Item $t -Recurse", "foreach ($d in 'dist','memory') { Remove-Item $d -Recurse -Force }", "Expand-Archive x.zip -DestinationPath .",
+              "Stop-Process -Id $p.Id", "$p = Get-Process python; Stop-Process -Id $p.Id", "$p = Start-Process x; $p = Get-Process x; Stop-Process -Id $p.Id", "$p = Get-Process python; $p.Kill()"]
+        assert not [c for c, why in _said(no, "ps", home).items() if not why]
+
+
+def test_more_ordinary_commands_pass():
+    with _place() as (prof, home, rt, K):
+        (prof / "app" / "dist").mkdir(parents=True)
+        (home / "work" / "src").mkdir()
+        W = "cd work && "
+        yes = [
+            "git commit -m 'Call proc.kill() when it is done'", "grep -rn 'process.kill(' work", "python -c \"import subprocess as s; p = s.Popen(['x']); p.kill()\"", "rg 'Stop-Process' work",
+            "echo 'use taskkill /IM x'", "npm run dev & PID=$!; sleep 1; kill $PID", 'npm run dev & PID="$!"; kill "$PID"', "sleep 9 & kill %1", "sleep 9 & kill $!", "npm run dev & P=$!; curl -s localhost:3000; kill -9 $P 2>/dev/null",
+            "tmp=$(mktemp -d); cp x $tmp; rm -rf \"$tmp\"", W + 'OUT="out"; rm -rf "$OUT"', W + "export OUT=out; rm -rf $OUT", W + 'rm -rf "${BUILD_DIR:-build}"',
+            "cd ../app && rm -rf dist; cd -", "cd work && rm -rf dist; cd -; ls", "pushd work/src; rm -rf dist; popd", "cd work; pushd src; ls; popd; rm -rf dist", "cd work; cd src; cd -; rm -rf dist",
+            "find . -name '*.tmp' -delete", "find . -name '__pycache__' -exec rm -rf {} +", "git push --force-with-lease origin feature/x", "git push -u --force-with-lease origin me/feature-x",
+            'eval "$(mise activate bash)"', 'eval "$(npm completion)"', 'eval "$(gh completion -s bash)"', 'eval "$(ssh-agent -s)"',
+            "git checkout -b x", "git checkout main", "git switch x", "git switch -c x", "git checkout -b x origin/main", "git restore AGENTS.md", "git checkout -- AGENTS.md", "git restore --staged .", "git diff --no-index a b",
+            "tar tzf x.tgz", "tar czf x.tgz work", W + "tar xzf x.tgz", "tar xzf x.tgz -C work", "unzip -l x.zip", "unzip x.zip -d work/x", W + "unzip x.zip", "tar xzf x.tgz -O | head",
+            "{ echo a; echo b; } > work/x", "(echo a) >> work/x", "> work/x", "for i in 1 2; do echo $i; done > work/x", "x=$(<work/x); echo $x",
+            "uv run pytest -q", "uv run python -c 'print(1)'", "ruff format work", "ruff check work", "black work", "black --check .", "prettier work/x", "sort x", "sort -o work/x x", "sort -k 2 x", "split x",
+            "for f in $(find work -name '*.py'); do cat $f; done", "for f in *.md; do cat $f; done", "for f in $(ls); do echo $f; done", "for f in $(git ls-files); do wc -l $f; done",
+            "python -c \"open('work/x','w').write('x')\"", "python - <<'E'\nprint('it is')\nE", "node -e \"require('fs').writeFileSync('work/x', 'x')\"", "echo $((1 << 2))", "((y = 1 << 2)); echo $y",
+        ]
+        assert not {c: why for c, why in _said(yes, "bash", home).items() if why}
+        if WINDOWS:
+            yes = ["foreach ($d in 'dist','build') { if (Test-Path work\\$d) { Remove-Item work\\$d -Recurse -Force } }", "$t = Join-Path $env:TEMP 'x'; mkdir $t; Remove-Item $t -Recurse",
+                   "$p = Start-Process notepad -PassThru; Stop-Process -Id $p.Id", "$p = Start-Process x -PassThru\nStart-Sleep 2\nStop-Process -Id $p.Id -Force", "Get-Process | Export-Csv work\\x.csv", "& { 'x' } > work\\x",
+                   "(Get-Date) > work\\x", "Start-Transcript work\\x", "Remove-Item work\\x -Recurse:$true", "gci work -r -File | % { $_.Delete() }", "git commit -m 'x.Kill() is gone'", "Select-String '.Kill(' work\\x.cs"]
+            assert not {c: why for c, why in _said(yes, "ps", home).items() if why}
+
+
 def test_file_tools_are_held_to_the_same_places():
     with _place() as (prof, home, rt, K):
         def no(tool, at, arg="file_path"):

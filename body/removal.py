@@ -18,7 +18,7 @@ import re
 
 from body.machine import WINDOWS
 from body.protect import is_folder, norm, real, there, under
-from body.shell import expand, glob_prefix, has_glob, is_flag, parse, plain, resolve, to_path, verb_of
+from body.shell import Word, expand, glob_prefix, has_glob, is_flag, parse, plain, resolve, to_path, verb_of
 
 SAFE_DELETE = os.path.join("scripts", "safe_delete.py")
 DELETE_VERBS = {"rm", "remove-item", "ri", "del", "erase", "rd", "rmdir", "unlink", "shred"}
@@ -94,6 +94,9 @@ def _find(st, protected, env) -> str | None:
             verb = verb_of(texts[k + 1])
             deletes |= verb in DELETE_VERBS or verb in ("sh", "bash") and any(re.search(r"\brm\b", x) for x in texts[k + 2:])
     if not deletes:
+        return None
+    names = [texts[k + 1] for k, t in enumerate(texts[:-1]) if t in ("-name", "-iname")]
+    if names and all(map(JUNK.fullmatch, names)):                      # nothing of value is called so
         return None
     starts = []
     for w in st.args:
@@ -183,7 +186,9 @@ def _git(st, protected, env, home, git_sub) -> str | None:
     note = "the home's files are my memory and the body commits them after every breath"
     if _own_repo(repo, home):
         return None
-    if sub == "reset" and "--hard" in texts:
+    if sub in ("checkout", "switch", "checkout-index") and ("f" in flags or {"--force", "--discard-changes"} & set(texts)):
+        return f"git {sub} with force throws away every change that is not committed; {note}"
+    if sub == "reset" and {"--hard", "--merge"} & set(texts):
         return f"git reset --hard in the home; {note}. To bring back one file, git restore that file"
     if sub == "clean" and ("f" in flags or "--force" in texts) and "n" not in flags and "--dry-run" not in texts:
         for w in specs or [None]:
@@ -200,8 +205,10 @@ def _git(st, protected, env, home, git_sub) -> str | None:
         return f"git stash in the home takes every uncommitted file away; {note}"
     if sub == "restore" and "--staged" in texts and "--worktree" not in texts:
         return None
-    if sub == "restore" or sub == "checkout" and (dash is not None or "." in texts):
+    if sub == "restore" or sub == "checkout" and not {"-b", "-B", "--orphan"} & set(texts):
         for w in specs:
+            if m := re.match(r":(/|\([^)]*\)|!)", w.text):                  # git's own way to say: from the top
+                w = Word(w.text[m.end():] or ".")
             for p in resolve(w, repo, env) or []:
                 base = glob_prefix(p) if has_glob(p) else p
                 if is_folder(base) and (holds(protected, base) or tree(protected, base)):
@@ -323,9 +330,31 @@ def dotnet(shown: str, cwd, protected, env) -> str | None:
     return None
 
 
+PS_LISTED = re.compile(r"(?i)(?<![\w-])(?:get-childitem|gci|dir|ls|get-item|gi)\s[^|;(){}\n]*")
+
+
+def each_deleted(shown: str, stmts, protected, env) -> str | None:
+    """gci x -Recurse | % { $_.Delete() }: judged by where the listing looks."""
+    if not re.search(r"(?i)(\$\w+|\))\.(delete|moveto)\s*\(", shown):
+        return None
+    start = next((st for st in stmts if st.mode == "ps"), None)
+    listed = [x for m in PS_LISTED.finditer(shown) for x in parse(m[0], "ps", start.cwd, dict(env))] if start else []            # (gci x).Delete(), foreach ($f in gci x)
+    for src in [*stmts, *listed]:
+        if src.verb not in PS_LISTERS:
+            continue
+        found = [(src.cwd, False)] if not _operands(src, PS_VALUE_PARAMS) and src.cwd else []
+        for w in _operands(src, PS_VALUE_PARAMS):
+            found += _each(w, src.cwd, src.env or env) or []
+        for p, _ in found:
+            if why := inside(protected, p):
+                return f".Delete() on what is listed there: {why}. Name the folder you mean"
+    return None
+
+
 # ------------------------------------------------------------------ deletes inside program code
 PY_TREE = {"rmtree", "removedirs", "remove_tree"}
 PY_MOVE = {"move", "rename", "replace"}
+JUNK = re.compile(r"\*\.(tmp|temp|pyc|pyo|bak|swp|swo|orig|rej|log|part|crdownload|class|o)|__pycache__|\.DS_Store|Thumbs\.db|\*~|\.pytest_cache|\.ruff_cache")
 HINT = re.compile(r"rmtree|unlink|os\.remove|removedirs|remove_tree|\.move\(|\.rename\(|\.replace\(|system\(|rmSync|rmdirSync|\brm\(|rimraf")
 JS_LOOP = re.compile(r"of\s*\[([^\]]*)\]")
 JS_CALL = re.compile(r"(?:rmSync|rmdirSync|renameSync|\brm|rimraf)\s*\(\s*(['\"`])([^'\"`$]*)\1")
@@ -442,6 +471,41 @@ def python_calls(code: str, file: str | None = None) -> list[tuple[str, str]]:
                 out.append(("move", src))
         elif name == "system" and owner == "os" and arg:
             out.append(("shell", arg))
+    return out
+
+
+def python_writes(code: str) -> list[str]:
+    """The files that Python source writes to, replaces or takes away, where their names are written in it."""
+    try:
+        mod = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    nodes = list(ast.walk(mod))
+    given = [n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    names, out = {}, []
+    for n in sorted((n for n in nodes if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)), key=lambda a: a.lineno):
+        if (val := _fold(n.value, names)) is not None and given.count(n.targets[0].id) == 1:
+            names[n.targets[0].id] = val
+    for n in nodes:
+        if not isinstance(n, ast.Call):
+            continue
+        f, args = n.func, n.args
+        name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+        owner = getattr(f.value, "id", "") if isinstance(f, ast.Attribute) else ""
+        module = owner in ("os", "shutil", "io", "codecs")
+        mode = next((k.value for k in n.keywords if k.arg == "mode"), args[1 if not isinstance(f, ast.Attribute) or module else 0] if len(args) > (
+            1 if not isinstance(f, ast.Attribute) or module else 0) else None)
+        at = None
+        if name == "open" and isinstance(mode, ast.Constant) and re.search(r"[wax+]", str(mode.value)):
+            at = args[0] if not isinstance(f, ast.Attribute) or module else f.value
+        elif name in ("write_text", "write_bytes", "touch", "unlink", "chmod", "rename", "replace") and isinstance(f, ast.Attribute) and not module:
+            at = f.value
+        elif module and name in ("remove", "unlink", "truncate", "chmod"):
+            at = args[0] if args else None
+        elif module and name in ("copy", "copy2", "copyfile", "move", "rename", "replace", "copytree", "symlink", "link"):
+            at = args[1] if len(args) > 1 else None
+        if at is not None and (p := _fold(at, names)):
+            out.append(p)
     return out
 
 
