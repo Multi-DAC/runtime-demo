@@ -26,6 +26,7 @@ from .. import machine, paths
 from ..paths import RUNTIME
 
 log = logging.getLogger("body.engine")
+BODYS_KEYS = {"TELEGRAM_BOT_TOKEN", "AGENT_API_KEY"}
 LAST_WORD_S = 30          # how long a CLI that has closed its output may take to exit
 RESET_RE = re.compile(r"resets?\s+(?:at\s+)?([^\n.]+?)(?:\.|$|\n)", re.I)
 
@@ -273,6 +274,10 @@ class Engine:
                    AGENT_ARCHIVE=str(self.cfg.archive), AGENT_STATE_DIR=str(self.cfg.state_dir), AGENT_ENGINE=self.name,
                    AGENT_BODY_BREATH="1",     # the body logs prompts and replies itself; hooks stand down
                    PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+        # The mind's commands have no use for the body's own keys. The tool server and the loop of the standalone engine take
+        # them from the .env themselves; keys that came some other way have to stay, or those two would be without.
+        for name in set(env.get("AGENT_FROM_ENV_FILE", "").split(",")) & BODYS_KEYS:
+            env.pop(name, None)
         # Agent's own python first (on Windows the Store's alias would otherwise shadow it), then git and gh
         env["PATH"] = machine.search_path([str(machine.venv_python(self.cfg.home).parent)], env.get("PATH", ""))
         return env

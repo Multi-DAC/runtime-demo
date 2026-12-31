@@ -28,6 +28,11 @@ def _dotenv() -> dict[str, str]:
     return out
 
 
+def from_file() -> dict[str, str]:
+    """What the .env says."""
+    return dict(_dotenv())
+
+
 def load_env() -> None:
     """Put the .env into this process's environment. What is there already wins, even when it is empty."""
     mine = [k for k in _dotenv() if k not in os.environ]

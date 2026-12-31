@@ -7,7 +7,8 @@ committed as Agent with "approved by Operator" and the proposal moves to applied
 originals are restored and the proposal is marked failed. The body restarts itself after a
 successful change to code or config.
 
-Operator's word is the authorisation; this only saves the copying.
+Operator's word is the authorisation; this only saves the copying. The status line is not that word, since the agent can
+write it too: body/approvals.py holds what Operator's own message approved, down to the bytes, and nothing else goes in.
 """
 from __future__ import annotations
 
@@ -20,9 +21,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from . import approvals
 from .machine import GIT
 from .proposals import _dir, _set_status, status_of
 from .secrets import refuse_staged
+from .sync import open_to_all
 from .workshop import moved_on
 
 log = logging.getLogger("body.apply")
@@ -61,6 +64,8 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
     rels = []
     for f in files:
         rel = f.relative_to(folder)
+        if f.is_symlink() or not f.resolve().is_relative_to(folder.resolve()):
+            return False, f"refused: {rel.as_posix()} is a link to somewhere else", []
         if rel.parts[0] in FORBIDDEN_TOP or ".." in rel.parts:
             return False, f"refused: {rel.as_posix()} is outside what a proposal may change", []
         rels.append(rel)
@@ -112,8 +117,22 @@ def apply_approved(cfg, notify: Callable[[str], object] | None = None,
     """Apply every approved proposal that has files. Returns [(pid, ok, detail, needs_restart)]."""
     results = []
     for pid, mdpath, folder in _pending(cfg.home):
-        (folder / ".attempted").write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
-        ok, detail, changed = apply_one(cfg.runtime, folder, test_cmd, cfg.python_bin)
+        # a copy where the agent does not write: what is looked at is then what goes in
+        held = cfg.state_dir / "applying" / pid
+        shutil.rmtree(held, ignore_errors=True)
+        shutil.copytree(folder, held, symlinks=True)
+        try:
+            if not approvals.given(cfg.state_dir, pid, held):
+                question = approvals.ask(cfg.state_dir, pid, held)
+                if question:
+                    log.warning("proposal %s is marked approved without a message of Operator's; asking", pid)
+                    if notify:
+                        notify(question)
+                continue
+            (folder / ".attempted").write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
+            ok, detail, changed = apply_one(cfg.runtime, held, test_cmd, cfg.python_bin)
+        finally:
+            shutil.rmtree(held, ignore_errors=True)
         needs_restart = False
         if ok:
             title = mdpath.read_text(encoding="utf-8", errors="replace").splitlines()[0].lstrip("# ").strip()
@@ -124,7 +143,8 @@ def apply_approved(cfg, notify: Callable[[str], object] | None = None,
             subprocess.run([GIT, "-C", str(cfg.runtime), "-c", "user.name=Agent", "-c", "user.email=agent@example.com",
                             "commit", "-q", "-m", f"Agent proposal {pid}, approved by Operator\n\n{title}"],
                            capture_output=True, timeout=120)
-            subprocess.run([GIT, "-C", str(cfg.runtime), "push", "-q"], capture_output=True, timeout=300)
+            if not open_to_all(cfg.runtime):         # a clone of the public repository: this change is nobody else's
+                subprocess.run([GIT, "-C", str(cfg.runtime), "push", "-q"], capture_output=True, timeout=300, stdin=subprocess.DEVNULL)
             _set_status(mdpath, "applied", f"applied by the body: {detail}")
             applied_dir = _dir(cfg.home) / "applied"
             applied_dir.mkdir(exist_ok=True)

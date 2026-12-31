@@ -5,11 +5,12 @@ import logging
 import os
 import re
 import subprocess
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
 
-from . import procs
+from . import paths, procs
 from .engines import active
 from .machine import GIT, bare
 from .secrets import refuse_staged, staged_paths
@@ -26,6 +27,7 @@ OVERSIZED = "oversized: "              # how a size skip is marked in a sync sum
 
 WAITS = "PUSH WAITS"                    # a push not tried this time, after others failed; Body.note_sync reads it
 PUSH_AGAIN_MIN = (0, 5, 15, 60, 240)   # minutes after the first, second, ... failure in a row; the last repeats
+_OPEN: dict[str, tuple[float, bool]] = {}      # address -> (when it was asked, whether anyone can read it)
 _failed_pushes: dict[Path, tuple[int, float, str]] = {}      # repository -> (in a row, when to try again, why)
 
 
@@ -82,6 +84,35 @@ def _git(repo: Path, *args: str, timeout: int = 300, input: bytes | None = None)
 def has_remote(repo: Path) -> bool:
     code, out = _git(repo, "remote")
     return code == 0 and bool(out.strip())
+
+
+def _for_anyone(url: str) -> str:
+    """The address under which a stranger would try this repository, or "" when it is a folder or the like."""
+    if m := re.fullmatch(r"(?:ssh://)?(?:[\w.-]+@)?([\w.-]+\.[a-z]+)(?::\d+(?=/))?[:/]/?(.+)", url.strip(), re.I):
+        return f"https://{m[1]}/{m[2]}"
+    m = re.fullmatch(r"https?://(?:[^@/]*@)?(.+)", url.strip(), re.I)
+    return f"https://{m[1]}" if m else ""
+
+
+def open_to_all(repo: Path) -> str:
+    """The address of this repository's remote when anyone can read it, else "". It is asked for as a stranger would:
+    without this user's sign-in or settings. The answer holds for a day, since a repository can be opened up later."""
+    code, url = _git(repo, "remote", "get-url", "--push", "origin")
+    at = _for_anyone(url) if code == 0 else ""
+    if not at:
+        return ""
+    when, is_open = _OPEN.get(at, (0.0, False))
+    if time.time() - when > 86400:
+        with tempfile.TemporaryDirectory(prefix="agent-ask-", ignore_cleanup_errors=True) as d:
+            env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, **GIT_ENV, "GIT_CONFIG_GLOBAL": os.devnull, "HOME": d, "USERPROFILE": d}
+            try:
+                p = subprocess.run([GIT, "-c", "credential.helper=", "ls-remote", "-q", at, "HEAD"], cwd=d, env=env, stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=60)
+                is_open = p.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                is_open = False
+        _OPEN[at] = time.time(), is_open
+    return at if is_open else ""
 
 
 def skip_oversized(repo: Path, limit: int | None = None) -> str:
@@ -191,12 +222,18 @@ def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, prog
     if patient and time.time() < again:
         return ("committed, " if dirty else "") + f"{WAITS} until {time.strftime('%H:%M', time.localtime(again))} (failed {fails} times: {why})" + tail
     step("push")
+    if (at := open_to_all(repo)) and not _allowed_in_public():
+        return ("committed, " if dirty else "") + f"PUSH FAILED: not tried, because anyone can read {at}. Make it private, or set AGENT_PUSH_IN_PUBLIC=1" + tail
     code, out = _git(repo, "push", "-q", timeout=600)
     if code != 0:
         _failed_pushes[repo] = (fails + 1, time.time() + 60 * PUSH_AGAIN_MIN[min(fails, len(PUSH_AGAIN_MIN) - 1)], out[-100:])
         return ("committed, " if dirty else "") + f"PUSH FAILED: {out[-200:]}" + tail
     _failed_pushes.pop(repo, None)
     return ("committed and pushed" if dirty else "pushed (nothing new)") + tail
+
+
+def _allowed_in_public() -> bool:
+    return paths.get("AGENT_PUSH_IN_PUBLIC", "0").strip().lower() in ("1", "true", "yes", "on")
 
 
 def push_if_ahead(repo: Path) -> str:

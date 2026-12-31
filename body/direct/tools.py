@@ -6,8 +6,10 @@ is a shell of its own that starts in the home; nothing carries over from one to 
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
 import os
 import re
+import socket
 import subprocess
 import tempfile
 import time
@@ -202,7 +204,11 @@ class Tools:
         if not re.match(r"https?://", url):
             raise Refused("the address has to begin with https:// or http://")
         raw = bytearray()
-        with httpx.stream("GET", url, follow_redirects=True, timeout=30, headers={"User-Agent": "Mozilla/5.0 (compatible; agent)"}) as r:
+
+        def outside(request: httpx.Request) -> None:          # asked before each request, those a redirect leads to as well
+            _not_at_home(request.url.host)
+        with httpx.Client(follow_redirects=True, timeout=30, event_hooks={"request": [outside]}, headers={
+                "User-Agent": "Mozilla/5.0 (compatible; agent)"}) as c, c.stream("GET", url) as r:
             kind = r.headers.get("content-type", "")
             if r.status_code >= 400:
                 raise Refused(f"{r.status_code} from {r.url}")
@@ -239,6 +245,16 @@ class Tools:
             raise Refused(f"there is no skill called {skill}; there are: {', '.join(self.skills)}")
         f = self.skills[skill][1]
         return f"(from {f}; paths in it start from its folder)\n\n{f.read_text(encoding='utf-8', errors='replace')}"
+
+
+def _not_at_home(host: str) -> None:
+    """A page must not be able to send the mind to this computer, its network, or the address where a cloud hands out keys."""
+    try:
+        found = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)}
+    except OSError as e:
+        raise Refused(f"{host} is not found ({e})") from e
+    if near := [a for a in found if not a.is_global or a.is_multicast]:
+        raise Refused(f"{host} is on this computer or its network ({near[0]}); WebFetch is for the web. If Operator has asked for this, use a shell command")
 
 
 def shortened(text: str, most: int) -> str:

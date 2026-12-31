@@ -36,11 +36,14 @@ import re
 import subprocess
 from pathlib import Path
 
+from . import paths
 from .machine import GIT
 
 log = logging.getLogger("body.secrets")
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never", "GIT_ASKPASS": "", "SSH_ASKPASS": ""}
 MAX_BYTES = 2_000_000
+_NAMED_SECRET = re.compile(r"(TOKEN|KEY|SECRET|PASSWORD)$")
+_IN_ADDRESS = re.compile(r"\bbot\d{6,}:[A-Za-z0-9_-]{20,}")
 
 PATTERNS = [
     (re.compile(rb"[0-9]{8,12}:[A-Za-z0-9_-]{30,}"), "telegram bot token"),
@@ -66,6 +69,14 @@ CARRIER = re.compile(r"""(?ix)
 # disarm itself. A module with a hard-coded token should be reported and fixed, not silently
 # dropped from the index.
 NEVER_CARRIER = (".py", ".md", ".rst", ".ipynb")
+
+
+def redacted(text: str) -> str:
+    """The text with this body's own keys taken out: an error message can quote the address or the header it was sent with."""
+    for name, v in {**os.environ, **paths.from_file()}.items():
+        if len(v) >= 12 and _NAMED_SECRET.search(name) and v in text:
+            text = text.replace(v, f"<{name}>")
+    return _IN_ADDRESS.sub("bot<token>", text)
 
 
 def looks_like_secret(blob: bytes) -> str | None:

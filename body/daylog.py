@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import paths
+from .secrets import redacted
 
 CAP = 6000
 TRIES, PAUSE_S = 6, 0.1
@@ -20,7 +21,7 @@ def _home() -> Path:
 
 def append(speaker: str, text: str, when: datetime | None = None) -> Path:
     when = when or datetime.now()
-    text = (text or "").strip()
+    text = redacted((text or "").strip())      # this file is committed, and pushed
     if len(text) > CAP:
         text = text[:CAP] + f" … [{len(text) - CAP} more chars not logged]"
     path = _home() / "memory" / f"{when.date().isoformat()}.md"

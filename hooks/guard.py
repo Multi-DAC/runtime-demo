@@ -20,6 +20,7 @@ which path or process. The rules:
            this breath, or the breath's tool servers.
   writes   refused when the runtime, the body's state (or the boot file, or a CLI's own hook settings) is the TARGET of a write, not when the runtime
            path merely appears in a command that writes somewhere else.
+  keys     the runtime's .env is not opened: not by a shell command that names it, nor by a file tool.
 """
 import glob
 import os
@@ -441,6 +442,40 @@ def _landing_reason(st) -> str | None:
     return None
 
 
+# what may be done with the file that holds the keys: everything that doesn't show what is in it
+LOOKS_ONLY = {"ls", "dir", "gci", "get-childitem", "get-item", "gi", "stat", "test", "[", "[[", "test-path", "cd", "echo", "write-output", "write-host",
+              "printf", "find", "git", "chmod", "icacls"}
+
+
+def _holds_keys(path: str) -> bool:
+    from body.protect import norm, real
+    return norm(paths.ENV_FILE) in (norm(path), norm(real(path, True)))
+
+
+def _keys_reason(st) -> str | None:
+    """A command that opens the runtime's .env. The mind has no use for what is in it, and what it has read it can be talked into sending."""
+    from body.protect import norm
+    from body.shell import has_glob, resolve
+    if st.verb in LOOKS_ONLY and not any(op.startswith("<") for op, _ in st.redirects):
+        return None
+    for w in [*st.args, *(w for op, w in st.redirects if w is not None)]:
+        if ".env" not in w.text.lower() and not has_glob(w.text) and paths.ENV_FILE.name.lower() not in w.text.lower():
+            continue
+        for p in resolve(w, st.cwd, ENV) or []:
+            hit = any(_holds_keys(f) for f in glob.glob(p, include_hidden=True)) if has_glob(p) and under_runtime(norm(p)) else _holds_keys(p)
+            if hit:
+                return KEYS
+    return None
+
+
+KEYS = "that file holds the body's keys (.env); scripts/configure.py says what is set without showing them"
+
+
+def under_runtime(p: str) -> bool:
+    from body.protect import norm, under
+    return under(p, norm(paths.ENV_FILE.parent))
+
+
 def _git_write_reason(st) -> str | None:
     from body.protect import norm, under
     if st.verb != "git":
@@ -534,7 +569,7 @@ def shell_reason(cmd: str, mode: str, cwd: str) -> str | None:
             why = _delete_reason(st, guarded())
             if why:
                 return why
-        why = _git_write_reason(st) or _venv_reason(st) or (None if st.guest else _landing_reason(st))
+        why = _keys_reason(st) or _git_write_reason(st) or _venv_reason(st) or (None if st.guest else _landing_reason(st))
         if why:
             return why
         for w, base in _write_targets(st):
@@ -580,6 +615,8 @@ def judge(call: wire.Call) -> str | None:
         cwd = os.path.normpath(os.path.join(HOME, cwd))
     if call.kind == "write" and not call.paths:
         return f"{call.tool} names no file the guard can read"
+    if call.kind == "read":
+        return KEYS if any(_holds_keys(p if os.path.isabs(p) else os.path.join(cwd, p)) for p in call.paths) else None
     if call.paths:                      # a file tool, or a patch in a shell command
         from body.protect import kept, norm, real
         for fp in call.paths:
