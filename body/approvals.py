@@ -2,9 +2,9 @@
 
 A proposal lies in the agent's home, where the agent writes, so its status line proves nothing: a page it has read could
 have talked it into `status: approved`. What lets a change into the body is the record here, in the state folder, which
-the guard keeps the agent out of. It is made only when a message of Operator's own approves a proposal, and it holds a
-digest of the files as they are at that moment. Files that change afterwards are not the ones approved. A yes counts only
-for files that Operator has been told of, and it is used up by one attempt: it can't be brought out again for a second.
+the guard keeps the agent out of. It is made only when a message of Operator's own says `ok <id>`, and it holds a digest
+of the files as they are at that moment. A yes counts only for the files that a message to Operator named, only when that
+message arrived, and only when the yes came after it. It is used up by one attempt: it can't be brought out again.
 
 AGENT_MAY_PASS_ON_APPROVALS=1 takes the agent's word for it (settle_proposal), for an Operator who prefers that."""
 from __future__ import annotations
@@ -13,15 +13,19 @@ import hashlib
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 from . import paths, store
 
 FILE = "approvals.json"
 ATTEMPTED = ".attempted"
 NOT_CARRIED = (ATTEMPTED, ".replaces.json")
-SENSITIVE = ("hooks/", "config/", "scripts/", "requirements/", "body/engines/", "body/direct/", "memory_mcp/server.py", ".git", *(f"body/{n}.py" for n in (
-    "protect", "removal", "shell", "approvals", "apply", "proposals", "telegram", "secrets", "paths", "config", "main", "sync", "machine",
-    "store", "workshop", "housekeeping", "service", "procs")))
+NOT_YET = "NOT approved yet"
+# What may change without a note. All else keeps the agent in bounds, or runs where the bounds are kept: a new file is among that.
+ORDINARY = ("docs/", "body/boot.py", "body/daylog.py", "body/midbreath.py", "body/outage.py", "body/owed.py", "body/scheduler.py", "body/transcribe.py",
+            "body/usage.py", "body/voice.py", "memory_mcp/dense_client.py", "memory_mcp/dense_worker.py", "memory_mcp/embed.py", "memory_mcp/index.py",
+            "memory_mcp/telegram_html.py", "scripts/reindex.py", "scripts/recall_battery.py", "scripts/status.py", "scripts/summarize_days.py",
+            "scripts/transcribe_archive.py")
 
 
 def carried(folder: Path) -> list[str]:
@@ -31,30 +35,47 @@ def carried(folder: Path) -> list[str]:
     return sorted(f.relative_to(folder).as_posix() for f in folder.rglob("*") if f.is_file() and f.name not in NOT_CARRIED)
 
 
-def digest(folder: Path) -> str:
-    """Of the names and contents of all that is in it, the note of what it replaces too; "" when it carries nothing."""
-    names, h = carried(folder), hashlib.sha256()
-    for name in names and sorted(f.relative_to(folder).as_posix() for f in folder.rglob("*") if f.is_file() and f.name != ATTEMPTED):
-        body = (folder / name).read_bytes()
+def look(folder: Path) -> tuple[str, str]:
+    """(a digest, the files in a few words), both from one look: of the names and contents of all that is in the folder, the note of what
+    it replaces too. The digest is "" when it carries nothing."""
+    held = {f.relative_to(folder).as_posix(): f.read_bytes() for f in sorted(folder.rglob("*")) if f.is_file() and f.name != ATTEMPTED} if folder.is_dir() else {}
+    names = [n for n in held if Path(n).name not in NOT_CARRIED]
+    if not names:
+        return "", "it carries no files, so a yes changes nothing in the body"
+    h = hashlib.sha256()
+    for name, body in sorted(held.items()):
         h.update(f"{name}\0{len(body)}\0".encode() + body)
-    return h.hexdigest() if names else ""
+    return h.hexdigest(), _in_words(names)
 
 
-def _watched(name: str) -> bool:
-    """Whether it is part of what keeps the agent in bounds, or would be read in place of such a part: a file named like one
-    of Python's own modules is imported instead of it."""
-    low = name.casefold()
-    return low.startswith(SENSITIVE) or low.endswith((".py", ".pth")) and ("/" not in low or Path(low).stem in sys.stdlib_module_names)
+def digest(folder: Path) -> str:
+    return look(folder)[0]
 
 
 def said_of(folder: Path) -> str:
-    """The files in a few words, and whether they are ones that keep the agent in bounds."""
-    names = carried(folder)
-    if not names:
-        return "it carries no files"
+    return look(folder)[1]
+
+
+def shadows(name: str) -> bool:
+    """Whether Python would read this file in place of one of its own modules: `json.py`, or anything in a folder `json`."""
+    first, _, rest = name.casefold().partition("/")
+    parts = [first.removesuffix(".py"), *([rest.partition("/")[0].removesuffix(".py")] if first in ("hooks", "scripts", "tests") else [])]
+    return any(p in sys.stdlib_module_names for p in parts)
+
+
+def _watched(name: str) -> bool:
+    """Whether it is part of what keeps the agent in bounds, or runs beside it."""
+    low = name.casefold()
+    return not (low.startswith(ORDINARY[0]) or low in ORDINARY or "/" not in low and low.endswith(".md"))
+
+
+def _in_words(names: list[str]) -> str:
+    """All of them, however many: what isn't named here has not been shown."""
+    names = [n if n.isprintable() else repr(n) for n in sorted(names, key=lambda n: (not _watched(n), n))]
     watch = [n for n in names if _watched(n)]
-    return (f"{len(names)} file(s): {', '.join(names[:8])}" + (f" and {len(names) - 8} more" if len(names) > 8 else "")
-            + (f". NOTE: {', '.join(watch[:4])} is part of what keeps the agent in bounds" if watch else ""))
+    return (f"{len(names)} file(s): {', '.join(names)}"
+            + (f". NOTE: {'the first ' + str(len(watch)) if 1 < len(watch) < len(names) else 'all' if len(watch) > 1 else watch[0]} "
+               f"{'keep' if len(watch) > 1 else 'keeps'} the agent in bounds, or run{'s' if len(watch) == 1 else ''} where the bounds are kept" if watch else ""))
 
 
 def _change(state_dir: Path, pid: str, **what) -> None:
@@ -63,30 +84,41 @@ def _change(state_dir: Path, pid: str, **what) -> None:
     store.write_json(state_dir / FILE, all_)
 
 
-def told(state_dir: Path, pid: str, folder: Path) -> None:
-    """Operator has been sent this proposal, with these files."""
-    _change(state_dir, pid, told=digest(folder))
+def _of(state_dir: Path, pid: str) -> dict:
+    return store.read_json(state_dir / FILE, {}).get(pid, {})
+
+
+def tell(state_dir: Path, pid: str, folder: Path, send: Callable[[str], int | None], text: str, then: str = "") -> bool:
+    """Send Operator `text` with all the files named under it. `send` returns the number that the message has in the chat, or None when it did not
+    arrive; then they have been told nothing."""
+    now, said = look(folder)
+    number = send(f"{text.strip()}\nWhat it would change, as the body reads it: {said}.\n{then or f'Reply: ok {pid} · no {pid} · later {pid}'}")
+    if number is None:
+        return False
+    _change(state_dir, pid, told=now, told_in=number)
+    return True
 
 
 def was_told(state_dir: Path, pid: str) -> bool:
     """Whether Operator has been sent this proposal at all."""
-    return "told" in store.read_json(state_dir / FILE, {}).get(pid, {})
+    return "told" in _of(state_dir, pid)
 
 
-def give(state_dir: Path, pid: str, folder: Path) -> str | None:
-    """Operator has said yes. None when that is on record; otherwise why it isn't: they were not told of what lies there now."""
-    now, was = digest(folder), store.read_json(state_dir / FILE, {}).get(pid, {}).get("told")
-    if now and now != was:
-        _change(state_dir, pid, told=now)
-        return (f"NOT approved yet, because {'its files have changed since it was sent to you' if was else 'you had not been told which files it carries'}. "
-                f"Now {said_of(folder)}. Say `ok {pid}` again if you want that")
+def give(state_dir: Path, pid: str, folder: Path, heard: int | None = None) -> str | None:
+    """Operator has said yes, in the message with the number `heard`. None when that is on record; otherwise why it isn't. The caller then tells
+    them of what lies there now."""
+    now, row = digest(folder), _of(state_dir, pid)
+    if now and now != row.get("told"):
+        return f"{NOT_YET}, because " + ("its files have changed since it was sent to you" if row.get("told") else "you had not been told which files it carries")
+    if now and heard is not None and heard <= row.get("told_in", 0):
+        return f"{NOT_YET}, because your yes came before the message that named its files"
     _change(state_dir, pid, approved=now, at=datetime.now().isoformat(timespec="seconds"))
     return None
 
 
 def withdraw(state_dir: Path, pid: str) -> None:
     """The yes no longer stands: Operator has said something else, or it has been used."""
-    if store.read_json(state_dir / FILE, {}).get(pid, {}).get("approved"):
+    if _of(state_dir, pid).get("approved"):
         _change(state_dir, pid, approved="")
 
 
@@ -95,14 +127,15 @@ def given(state_dir: Path, pid: str, folder: Path) -> bool:
     if paths.ruled("AGENT_MAY_PASS_ON_APPROVALS", "0").strip().lower() in ("1", "true", "yes", "on"):
         return True
     now = digest(folder)
-    return bool(now) and store.read_json(state_dir / FILE, {}).get(pid, {}).get("approved") == now
+    return bool(now) and _of(state_dir, pid).get("approved") == now
 
 
-def ask(state_dir: Path, pid: str, folder: Path) -> str | None:
-    """What to ask Operator about a proposal that is marked approved and was not approved by them, or None if they have been asked."""
+def ask(state_dir: Path, pid: str, folder: Path, send: Callable[[str], int | None]) -> bool:
+    """Ask Operator about a proposal that is marked approved and was not approved by them: once for each state of its files."""
     now = digest(folder)
-    if store.read_json(state_dir / FILE, {}).get(pid, {}).get("asked") == now:
-        return None
-    _change(state_dir, pid, asked=now, told=now)
-    return (f"[body] Proposal {pid} is marked as approved, but not by a message of yours. It would change the body: {said_of(folder)}. "
-            f"Reply `ok {pid}` to have it applied, or `no {pid}`.")
+    if _of(state_dir, pid).get("asked") == now or not tell(
+            state_dir, pid, folder, send, f"[body] Proposal {pid} is marked as approved, but not by an `ok {pid}` of yours.",
+            f"Reply `ok {pid}` to have it applied, or `no {pid}`."):
+        return False
+    _change(state_dir, pid, asked=now)
+    return True

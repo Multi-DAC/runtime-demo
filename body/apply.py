@@ -25,7 +25,7 @@ from typing import Callable
 
 from . import approvals
 from .machine import git
-from .proposals import PID, _dir, _set_status, status_of
+from .proposals import ID_SHAPE, _dir, _set_status, status_of
 from .secrets import GateFailed, keyless, refuse_staged
 from .sync import AUTHOR, may_not_push
 from .workshop import moved_on
@@ -40,7 +40,7 @@ def _pending(home: Path) -> list[tuple[str, Path, Path]]:
     d = _dir(home)
     out = []
     for p in sorted(d.glob("*.md")):
-        if p.name.lower() == "readme.md" or not PID.fullmatch(p.stem) or status_of(p) != "approved":
+        if not ID_SHAPE.match(p.stem) or status_of(p) != "approved":
             continue
         folder = d / p.stem
         if folder.is_dir() and not (folder / ".attempted").exists():
@@ -54,8 +54,10 @@ def _files(folder: Path) -> list[Path]:
 
 def _out_of_bounds(runtime: Path, rel: Path) -> str | None:
     """Why a proposal may not write there. Many disks take .ENV for .env, and Windows takes `state.` or STATE~1 for state too."""
-    if any(p in ("..", ".") or re.search(r"[:\x00-\x1f]|~\d|[. ]$", p) for p in rel.parts):
+    if any(p in ("..", ".") or not p.isprintable() or re.search(r"[:\\]|~\d|[. ]$", p) for p in rel.parts):
         return "has a name that not every system reads the same way"
+    if approvals.shadows(rel.as_posix()) and not (runtime / rel).exists():
+        return "would be read in place of one of Python's own modules"
     if rel.parts[0].casefold() in FORBIDDEN_TOP:
         return "is outside what a proposal may change"
     at = runtime
@@ -130,9 +132,26 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
         shutil.rmtree(backup, ignore_errors=True)
 
 
-def apply_approved(cfg, notify: Callable[[str], object] | None = None,
-                   test_cmd: list[str] | None = None) -> list[tuple[str, bool, str, bool]]:
-    """Apply every approved proposal that has files. Returns [(pid, ok, detail, needs_restart)]."""
+def _commit(runtime: Path, pid: str, title: str, changed: list[str]) -> str:
+    """Commit what this proposal changed and nothing else: what differs besides was not approved with it. Returns what the gate had to say."""
+    def run(*args: str) -> None:
+        subprocess.run(git(runtime, *args), capture_output=True, timeout=300, stdin=subprocess.DEVNULL, env=keyless())
+    run("reset", "-q")                                     # something staged by hand stays as it is, but unstaged
+    run("--literal-pathspecs", "add", "-f", "--", *changed)
+    try:
+        _, gate = refuse_staged(runtime)
+        run(*AUTHOR, "commit", "-q", "-m", f"Agent proposal {pid}, approved by Operator\n\n{title}")
+        if not may_not_push(runtime):                      # a clone of the public repository: this change is nobody else's
+            run("push", "-q")
+    except GateFailed as e:
+        return f"NOT COMMITTED: {e}"
+    return gate
+
+
+def apply_approved(cfg, notify: Callable[[str], object] | None = None, test_cmd: list[str] | None = None,
+                   tell: Callable[[str], int | None] | None = None) -> list[tuple[str, bool, str, bool]]:
+    """Apply every approved proposal that has files. Returns [(pid, ok, detail, needs_restart)]. `tell` sends a question to Operator and says
+    under which number it arrived."""
     results = []
     for pid, mdpath, folder in _pending(cfg.home):
         # a copy where the agent does not write: what is looked at is then what goes in
@@ -142,11 +161,8 @@ def apply_approved(cfg, notify: Callable[[str], object] | None = None,
         try:
             shutil.copytree(folder, held, symlinks=True)
             if not approvals.given(cfg.state_dir, pid, held):
-                question = approvals.ask(cfg.state_dir, pid, held)
-                if question:
-                    log.warning("proposal %s is marked approved without a message of Operator's; asking", pid)
-                    if notify:
-                        notify(question)
+                if tell and approvals.ask(cfg.state_dir, pid, held, tell):
+                    log.warning("proposal %s is marked approved without a message of Operator's; asked", pid)
                 continue
             approvals.withdraw(cfg.state_dir, pid)            # one yes, one attempt
             (folder / approvals.ATTEMPTED).write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
@@ -156,17 +172,7 @@ def apply_approved(cfg, notify: Callable[[str], object] | None = None,
         needs_restart = False
         if ok:
             title = mdpath.read_text(encoding="utf-8", errors="replace").splitlines()[0].lstrip("# ").strip()
-            def run(*args: str) -> None:
-                subprocess.run(git(cfg.runtime, *args), capture_output=True, timeout=300, stdin=subprocess.DEVNULL, env=keyless())
-            run("add", "-A")
-            try:
-                _, gate = refuse_staged(cfg.runtime)
-                run(*AUTHOR, "commit", "-q", "-m", f"Agent proposal {pid}, approved by Operator\n\n{title}")
-                if not may_not_push(cfg.runtime):        # a clone of the public repository: this change is nobody else's
-                    run("push", "-q")
-            except GateFailed as e:
-                gate = f"NOT COMMITTED: {e}"
-            if gate:
+            if gate := _commit(cfg.runtime, pid, title, changed):
                 detail = f"{detail} . {gate}"
             _set_status(mdpath, "applied", f"applied by the body: {detail}")
             applied_dir = _dir(cfg.home) / "applied"

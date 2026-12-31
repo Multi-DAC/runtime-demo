@@ -6,12 +6,14 @@ said ok; the body applies it at its next gap between breaths, or Agent/Operator 
 
 What the poller settles by itself, without waking Agent (bookkeeping): `ok <id>`, `no <id>`,
 `later <id>`, `applied <id>`, and the same verbs with the word proposal(s) ("yes to both proposals").
-What it settles AND still hands to Agent as conversation: approve/decline/later with all/both/them
-("approve both"; `ok both` and `yes all` are answers to whatever was asked), a bare `approved`/
-`declined`, and prose whose first sentence carries the verdict and which names a proposal
-("I approve the proposals. Now, my weekend…"; "decline 0907-x, not yet"). Everything else is
+What it settles AND still hands to Agent as conversation: decline/later with all/both/them, a bare
+`declined`, and prose whose first sentence says no or later and which names a proposal
+("decline 0907-x, I think"). Everything else is
 conversation: `ok cool`, `yes please`, `no worries` never touch a proposal. Doubtful cases are left
 to Agent, who has settle_proposal for them.
+
+A sentence can take a yes back, but never give one: "I like the proposal for the landlord, go ahead" is about
+something else. A yes names the proposal by its id, or is nothing but a yes to "the proposals".
 """
 from __future__ import annotations
 
@@ -29,15 +31,11 @@ VERDICT_RE = re.compile(rf"^\s*({_VERB})[,:]?\s+([\w][\w-]{{2,40}}){_TAIL}$", re
 GROUP_RE = re.compile(rf"^\s*({_VERB})[,:]?\s+(?:to\s+|on\s+)?{_GROUP}{_TAIL}$", re.I)
 BARE_RE = re.compile(rf"^\s*(approve|approved|decline|declined){_TAIL}$", re.I)
 ID_RE = re.compile(r"\b(?!\d{4}-\d{2}-\d{2}\b)(\d{4}-[a-z0-9][a-z0-9-]{2,40})\b", re.I)
-ID_SHAPE = re.compile(r"^\d{4}-[\w-]{3,}$")
+ID_SHAPE = re.compile(r"^(?!\d{4}-\d{2}-\d{2}$)\d{4}-[\w-]{3,}$")      # as create() makes them; no word is one
 PID = re.compile(r"\w[\w-]*")                # nothing that is more than a name to a file system
 STATUS_RE = re.compile(r"^status:\s*(\w+)", re.M)
 _PROPOSAL_WORD = re.compile(r"\bproposals?\b", re.I)
-_APPROVE = re.compile(r"\b(?:approve[ds]?|accept(?:ed|s)?|apply|implement|ship|go\s+ahead|green[- ]?light(?:ed)?|"
-                      r"looks?\s+good|lgtm|do\s+it|make\s+it\s+so)\b", re.I)
 _TARGET = re.compile(r"\b(?:proposals?|both|all|them|it|those|these|that)\b", re.I)
-_NEG = re.compile(r"\b(?:not|never|later|wait|hold|tomorrow|before|unless|but|if|no|nope|nah|don'?t|do\s+not|"
-                  r"can'?t|cannot|won'?t|shouldn'?t|haven'?t|didn'?t|isn'?t|aren'?t)\b|n'?t\b", re.I)
 _DECLINE = re.compile(r"\b(?:decline[ds]?|reject(?:ed|s)?|veto(?:ed)?|"
                       r"(?:don'?t|do\s+not|not|won'?t|can'?t|cannot|shouldn'?t)\s+(?:approve|apply|implement|accept|want)|"
                       r"not\s+approved|no\s+go)\b", re.I)
@@ -68,7 +66,7 @@ def create(home: Path, title: str, body: str, needs: str = "operator") -> tuple[
     now = datetime.now()
     base = f"{now.strftime('%m%d')}-{_slug(title)}"
     pid, n = base, 2
-    while (d / f"{pid}.md").exists() or (d / "applied" / f"{pid}.md").exists() or (d / "declined" / f"{pid}.md").exists():
+    while (d / pid).exists() or any((f / f"{pid}.md").exists() for f in (d, d / "applied", d / "declined")):       # a folder too: its files are not of this one
         pid = f"{base}-{n}"
         n += 1
     text = (f"# {title.strip()}\n\nid: {pid}\ncreated: {now.isoformat(timespec='minutes')}\nstatus: open\n"
@@ -130,7 +128,7 @@ def _candidates(home: Path, outcome: str, state_dir: Path | None = None) -> list
     those that Operator has been sent. One that merely lies there can't be what they meant."""
     d = _dir(home)
     want = _CANDIDATES[outcome]
-    return [p for p in sorted(d.glob("*.md")) if p.name.lower() != "readme.md" and status_of(p) in want
+    return [p for p in sorted(d.glob("*.md")) if ID_SHAPE.match(p.stem) and status_of(p) in want
             and (outcome != "approved" or state_dir is None or approvals.was_told(state_dir, p.stem))]
 
 
@@ -139,9 +137,9 @@ def _first_sentence(text: str) -> str:
 
 
 def _prose_verdict(text: str) -> str | None:
-    """approved / declined / later from a sentence in Operator's words, or None. Deliberately narrow: the
-    message must name a proposal (the word, or an id), the first sentence must carry the verdict, and an
-    approval must be unqualified. Anything doubtful stays conversation; Agent reads it and can settle it."""
+    """declined / later from a sentence in Operator's words, or None. Deliberately narrow: the message must name a
+    proposal (the word, or an id), and the first sentence must carry the verdict. Anything else stays conversation;
+    Agent reads it and can settle it."""
     if not (_PROPOSAL_WORD.search(text) or ID_RE.search(text)):
         return None
     first = _first_sentence(text)
@@ -150,28 +148,27 @@ def _prose_verdict(text: str) -> str | None:
         return "later"
     if _DECLINE.search(first) and names_one:
         return "declined"
-    if _APPROVE.search(first) and _TARGET.search(first) and not _NEG.search(first):
-        return "approved"
     return None
 
 
-def _settled(home: Path, pid: str, outcome: str, note: str, state_dir: Path | None) -> tuple[str, str]:
+def _settled(home: Path, pid: str, outcome: str, note: str, state_dir: Path | None, heard: int | None) -> tuple[str, str]:
     """`state_dir`: the message is Operator's own, so an approval in it goes on record there (body/approvals.py)."""
     path = find(home, pid)
     if state_dir and path and outcome != "approved":
         approvals.withdraw(state_dir, path.stem)
     if outcome == "approved" and state_dir and path and path.parent.name != "applied":
-        why = approvals.give(state_dir, path.stem, _dir(home) / path.stem)
+        why = approvals.give(state_dir, path.stem, _dir(home) / path.stem, heard)
         if why:
             return pid, why
     return record_verdict(home, pid, outcome, note)
 
 
-def settle_all(home: Path, message: str, state_dir: Path | None = None) -> tuple[list[tuple[str, str]], bool]:
+def settle_all(home: Path, message: str, state_dir: Path | None = None, heard: int | None = None) -> tuple[list[tuple[str, str]], bool]:
     """Every verdict in `message`, applied. Returns ([(pid, outcome), ...], bookkeeping_only).
     An empty list means the message holds no verdict. bookkeeping_only is True when the message is
     nothing but a verdict with an id or the word proposal (`ok 0907-x`, `yes to both proposals`):
-    the body records it and Agent is not woken. Otherwise Agent should still see it as conversation."""
+    the body records it and Agent is not woken. Otherwise Agent should still see it as conversation.
+    `heard` is the number of the message in the chat."""
     text = (message or "").strip()
     if not text:
         return [], False
@@ -179,20 +176,18 @@ def settle_all(home: Path, message: str, state_dir: Path | None = None) -> tuple
     if m:
         verb, token = m.group(1).lower(), m.group(2)
         outcome = _OUTCOME[verb]
-        if find(home, token):
-            return [_settled(home, token, outcome, _NOTE[outcome], state_dir)], True
         if ID_SHAPE.match(token):
-            return [(token, "no such proposal")], True
+            return [_settled(home, token, outcome, _NOTE[outcome], state_dir, heard) if find(home, token) else (token, "no such proposal")], True
         # `ok cool`, `yes please`, `no worries`: conversation, handled below
     m = GROUP_RE.match(text) or BARE_RE.match(text)
     if m:
         verb, named = m.group(1).lower(), bool(_PROPOSAL_WORD.search(text))
-        if named or verb in ("approve", "approved", "decline", "declined", "later", "applied"):
+        if named or verb in ("decline", "declined", "later"):
             outcome = _OUTCOME[verb]
             targets = _candidates(home, outcome, state_dir)
             if not targets:
                 return [], False
-            return [_settled(home, t.stem, outcome, _NOTE[outcome], state_dir) for t in targets], named
+            return [_settled(home, t.stem, outcome, _NOTE[outcome], state_dir, heard) for t in targets], named
         # `ok both`, `yes all`, `no both`: a plain answer to whatever was asked; conversation
     outcome = _prose_verdict(text)
     if not outcome:
@@ -200,11 +195,11 @@ def settle_all(home: Path, message: str, state_dir: Path | None = None) -> tuple
     note = f"Operator: {' '.join(text.split())[:140]}"
     ids = [i for i in dict.fromkeys(ID_RE.findall(text)) if find(home, i)]
     if ids:
-        return [_settled(home, i, outcome, note, state_dir) for i in ids], False
+        return [_settled(home, i, outcome, note, state_dir, heard) for i in ids], False
     targets = _candidates(home, outcome, state_dir)
     if not targets:
         return [], False
-    return [_settled(home, t.stem, outcome, note, state_dir) for t in targets], False
+    return [_settled(home, t.stem, outcome, note, state_dir, heard) for t in targets], False
 
 
 def settle(home: Path, message: str, state_dir: Path | None = None) -> tuple[str, str] | None:
@@ -274,5 +269,5 @@ def digest_text(home: Path) -> str | None:
     if not waiting:
         return None
     return ("[proposals] Waiting on you:\n" + "\n".join(f"• {w}" for w in waiting)
-            + "\nReply `ok <id>`, `no <id>`, `later <id>`, or `applied <id>` (or in your own words, naming the "
+            + "\nReply `ok <id>`, `no <id>`, `later <id>`, or `applied <id>` (a no or a later also in your own words, naming the "
             "proposal). Files: proposals/runtime/ in the agent's home.")

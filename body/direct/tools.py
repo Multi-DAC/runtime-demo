@@ -23,6 +23,7 @@ SAYS = 30_000                    # characters of a command's output that are pas
 READS = 100_000                  # and of a file, at once
 LINES = 2000
 FOUND = 200
+PAGE_S = 60                      # for one page, with all that it leads on to
 SKIPPED = {".git", ".venv", "node_modules", "__pycache__", ".agent-keys"}
 KEYS = paths.with_keys()
 WAIT_S, WAIT_MOST_S = 600, 7200
@@ -206,12 +207,14 @@ class Tools:
         import httpx
         if not re.match(r"https?://", url):
             raise Refused("the address has to begin with https:// or http://")
-        raw, at = bytearray(), httpx.URL(url)
+        raw, at, until = bytearray(), httpx.URL(url), time.monotonic() + PAGE_S
         with httpx.Client(timeout=30, headers={"User-Agent": "Mozilla/5.0 (compatible; agent)"}) as c:
             for _ in range(10):
                 r = _ask(c, at)
-                if not r.is_redirect:
+                if not r.has_redirect_location:
                     break
+                if time.monotonic() > until:
+                    raise Refused(f"it leads from one address to the next, and that took more than {PAGE_S} seconds")
                 r.close()
                 at = at.join(r.headers["location"])
                 if at.scheme not in ("http", "https"):
@@ -225,7 +228,7 @@ class Tools:
                 raise Refused(f"that is {kind}, not text; download it with a shell command if you need it")
             for part in r.iter_bytes():
                 raw += part
-                if len(raw) > 5_000_000:
+                if len(raw) > 5_000_000 or time.monotonic() > until:          # one that comes a letter at a time would never end
                     break
             text = raw.decode(r.encoding or "utf-8", "replace")
             r.close()
@@ -270,13 +273,24 @@ def _ask(c, url):
     raise failed
 
 
+def _far(a) -> bool:
+    """Whether an address is on the open internet. Several kinds of IPv6 address have an IPv4 one inside, and lead there."""
+    if a.version == 6:
+        n = int(a)
+        inside = [x for x in (a.ipv4_mapped, a.sixtofour, *(a.teredo or ())) if x]
+        if a in ipaddress.ip_network("64:ff9b::/96"):
+            return _far(ipaddress.ip_address(n & 0xFFFFFFFF))
+        return a.is_global and not a.is_multicast and a in ipaddress.ip_network("2000::/3") and all(map(_far, inside)) or bool(a.ipv4_mapped) and _far(a.ipv4_mapped)
+    return a.is_global and not a.is_multicast
+
+
 def _not_at_home(host: str) -> list[str]:
     """Its addresses. A page must not be able to send the mind to this computer, its network, or the address where a cloud hands out keys."""
     try:
         found = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)}
     except OSError as e:
         raise Refused(f"{host} is not found ({e})") from e
-    if near := [a for a in found if not a.is_global or a.is_multicast]:
+    if near := [a for a in found if not _far(a)]:
         raise Refused(f"{host} is on this computer or its network ({near[0]}); WebFetch is for the web. If Operator has asked for this, use a shell command")
     return [str(a) for a in sorted(found, key=lambda a: a.version)]
 

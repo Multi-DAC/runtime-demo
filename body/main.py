@@ -31,7 +31,7 @@ _BODY = Path(__file__).resolve().parent
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != _BODY]
 sys.path.insert(0, str(RUNTIME))
 
-from body import daylog, housekeeping, paths, procs, proposals, store, sync  # noqa: E402
+from body import approvals, daylog, housekeeping, paths, procs, proposals, store, sync  # noqa: E402
 from body.config import Config, load  # noqa: E402
 from body.machine import only_mine  # noqa: E402
 from body.midbreath import Mail  # noqa: E402
@@ -303,7 +303,7 @@ class Body:
         now = None if paths.ruled("AGENT_WATCH_RUNTIME", "1") == "0" else sync.uncommitted(self.cfg.runtime)
         if now is None or now == self.changed.data:
             return
-        new = sorted(f for f, held in now.items() if self.changed.data.get(f) != held)
+        new = sorted(f for f, held in now.items() if self.changed.data.get(f) != held and (f != ".env" or f in self.changed.data))
         self.changed.data = now
         self.changed.save()
         if new:
@@ -447,7 +447,7 @@ class Body:
         if text.strip() and not msg["media"] and not forwarded and self.settled[0] != uid:
             self.settled = (uid, [], False)
             with may_fail("settling a proposal"):
-                self.settled = (uid, *proposals.settle_all(self.cfg.home, text, self.cfg.state_dir))
+                self.settled = (uid, *proposals.settle_all(self.cfg.home, text, self.cfg.state_dir, msg.get("message_id")))
         verdicts, bookkeeping = self.settled[1:] if self.settled[0] == uid else ([], False)
         new = False
         if text.strip() and not bookkeeping:
@@ -463,8 +463,12 @@ class Body:
             for pid, outcome in verdicts:
                 log.info("proposal %s: %s", pid, outcome)
                 daylog.append("body", f"proposal {pid} {outcome}")
-        if verdicts:
-            self.tg.send("[body] " + "; ".join(f"proposal {pid}: {outcome}" for pid, outcome in verdicts) + ".")
+        if done := [f"proposal {pid}: {outcome}" for pid, outcome in verdicts if not outcome.startswith(approvals.NOT_YET)]:
+            self.tg.send("[body] " + "; ".join(done) + ".")
+        for pid, outcome in verdicts:
+            if outcome.startswith(approvals.NOT_YET):
+                approvals.tell(self.cfg.state_dir, pid, self.cfg.home / "proposals" / "runtime" / pid, self.tg.tell,
+                               f"[body] Proposal {pid} is {outcome}.", f"Say `ok {pid}` again if you want that.")
         if new:
             log.info("inbound from %s (%d chars)", msg["sender"], len(text))
             if (mail := self.mail) is not None:
@@ -1010,7 +1014,7 @@ class Body:
         """Approved proposals that carry replacement files get applied, tested, committed; restart if code changed."""
         try:
             from body import apply
-            results = apply.apply_approved(self.cfg, notify=(self.tg.send if self.tg else None))
+            results = apply.apply_approved(self.cfg, notify=(self.tg.send if self.tg else None), tell=(self.tg.tell if self.tg else None))
         except Exception:  # noqa: BLE001
             log.exception("applying proposals crashed")
             return

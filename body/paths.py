@@ -11,6 +11,7 @@ from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parent.parent
 ENV_FILE = Path(os.environ.get("AGENT_ENV_FILE") or RUNTIME / ".env")      # the tests name one that isn't there
+KEYS = {"TELEGRAM_BOT_TOKEN", "AGENT_API_KEY"}                              # all that the file with the keys may set
 _LINE = re.compile(r"""\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(?:(["'])(.*?)\2\s*(?:\#.*)?|(.*?)(?:\s+\#.*)?|\#.*)\s*""")
 
 
@@ -31,8 +32,8 @@ def _read(file: Path) -> dict[str, str]:
 def _dotenv() -> dict[str, str]:
     """The .env, and the file it names for the keys. That one lies apart from the runtime, which the agent may read and search."""
     out = _read(ENV_FILE)
-    at = os.environ.get("AGENT_KEYS_FILE") or out.get("AGENT_KEYS_FILE")
-    return {**out, **{k: v for k, v in _read(Path(os.path.expanduser(at))).items() if v}} if at else out
+    at = out.get("AGENT_KEYS_FILE") if ENV_FILE.is_file() else os.environ.get("AGENT_KEYS_FILE")      # see ruled()
+    return {**out, **{k: v for k, v in _read(Path(os.path.expanduser(at))).items() if v and k in KEYS}} if at else out
 
 
 def from_file() -> dict[str, str]:
@@ -42,8 +43,7 @@ def from_file() -> dict[str, str]:
 
 def with_keys() -> list[Path]:
     """The files that hold the body's keys, or may."""
-    at = get("AGENT_KEYS_FILE")
-    return [ENV_FILE, *([Path(os.path.expanduser(at))] if at else [])]
+    return [ENV_FILE, *(Path(os.path.expanduser(at)) for at in dict.fromkeys((_dotenv().get("AGENT_KEYS_FILE"), os.environ.get("AGENT_KEYS_FILE"))) if at)]
 
 
 def ruled(name: str, default: str = "") -> str:

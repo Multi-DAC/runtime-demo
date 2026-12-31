@@ -253,12 +253,21 @@ class Telegram:
             log.warning("voice rendering failed: %s", e)
             return f" (voice failed: {e})"
 
+    def tell(self, text: str) -> int | None:
+        """Send Operator something that counts only if it has arrived: the number of the message in the chat, or None."""
+        ok, _, number = self._deliver(text, self.chat_id)
+        return number if ok else None
+
     def _send_text(self, text: str, chat_id: str | None = None) -> tuple[bool, str]:
+        return self._deliver(text, chat_id)[:2]
+
+    def _deliver(self, text: str, chat_id: str | None = None) -> tuple[bool, str, int | None]:
+        """(whether it went, what to say of that, the number of its last piece when Telegram has confirmed them all)."""
         chat_id = chat_id or self.chat_id
         text = (text or "").strip()
         if not text:
-            return False, "empty message"
-        sent = 0
+            return False, "empty message", None
+        sent, number, sure = 0, None, True
         for piece in _chunks(text):
             for attempt in range(4):
                 try:
@@ -272,26 +281,26 @@ class Telegram:
                     # Count it as sent rather than risk a duplicate.
                     log.warning("sendMessage attempt %d: reply timed out after the request was sent (%s); "
                                 "counted as delivered, not retried", attempt + 1, e)
-                    sent += 1
+                    sent, sure = sent + 1, False
                     break
                 except (httpx.HTTPError, ValueError) as e:
                     log.warning("sendMessage attempt %d failed: %s", attempt + 1, e)
                     time.sleep(2 * (attempt + 1))
                     continue
                 if data.get("ok"):
-                    sent += 1
+                    sent, number = sent + 1, (data.get("result") or {}).get("message_id")
                     break
                 if data.get("error_code") == 429:
                     time.sleep(int(data.get("parameters", {}).get("retry_after", 3)) + 1)
                     continue
                 log.warning("NOT sent to %s: %s (after %d chunk(s))", chat_id, data.get("description"), sent)
-                return False, f"{data.get('description')} (after {sent} chunk(s))"
+                return False, f"{data.get('description')} (after {sent} chunk(s))", None
             else:
                 log.warning("NOT sent to %s: gave up after retries (after %d chunk(s))", chat_id, sent)
-                return False, f"gave up after retries (after {sent} chunk(s))"
+                return False, f"gave up after retries (after {sent} chunk(s))", None
         # The record of what the body said to Operator lives here and nowhere else.
         log.info("sent to %s: %d chunk(s): %s", chat_id, sent, text[:120].replace("\n", " "))
-        return True, f"{sent} message(s)"
+        return True, f"{sent} message(s)", number if sure else None
 
 
 def _file_name(sent: str | None) -> str:

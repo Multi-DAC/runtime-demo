@@ -108,7 +108,8 @@ def _real_host(name: str) -> str:
 
 
 def uncommitted(repo: Path) -> dict[str, str] | None:
-    """{file: what it holds, as a short sum} for all that is not as it was committed; None when git can't say."""
+    """{file: what it holds, as a short sum} for all that is not as it was committed, and for the .env, which git is told to pass over. None when
+    git can't say."""
     try:
         p = subprocess.run(git(repo, "status", "--porcelain", "-z", "--no-renames", "-uall"), capture_output=True, timeout=60,
                            stdin=subprocess.DEVNULL, env={**keyless(), **GIT_ENV})
@@ -117,7 +118,7 @@ def uncommitted(repo: Path) -> dict[str, str] | None:
     if p.returncode:
         return None
     found = {}
-    for name in (e[3:] for e in p.stdout.decode("utf-8", "replace").split("\0") if e):
+    for name in [*(e[3:] for e in p.stdout.decode("utf-8", "replace").split("\0") if e), *([".env"] if (repo / ".env").exists() else [])]:
         try:
             found[name] = hashlib.sha256((repo / name).read_bytes()).hexdigest()[:16]
         except OSError:
@@ -232,7 +233,7 @@ def add_all(repo: Path, tries: int = BUSY_TRIES, wait_s: float = BUSY_WAIT_S, sl
     return code, out, busy
 
 
-def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, progress=None, patient: bool = False) -> str:
+def commit_and_push(repo: Path, message: str, progress=None, patient: bool = False) -> str:
     """Stage everything, commit if dirty, push if a remote exists. Returns a one-line summary.
     `progress(step)` is called before each git step (add, credentials, size, status, commit, remote, push).
     `patient`: after pushes that failed, the next ones wait longer and longer. A push that can't get through (a commit
@@ -264,7 +265,7 @@ def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, prog
     tail = "".join(f" . {x}" for x in (gate, cleared, big) if x)      # the size skip last: note_sync reads to the end
     if dirty:
         step("commit")
-        args = (AUTHOR if author_as_agent else []) + ["commit", "-q", "-m", message]
+        args = [*AUTHOR, "commit", "-q", "-m", message]
         code, out = _git(repo, *args)
         if code != 0:
             return f"commit failed: {out[-200:]}" + tail
@@ -299,6 +300,8 @@ def push_if_ahead(repo: Path) -> str:
     ahead = int(out.strip() or 0)
     if ahead == 0:
         return "in sync"
+    if why := may_not_push(repo):
+        return f"{ahead} commit(s) not pushed, because {why}"
     code, out = _git(repo, "push", "-q", timeout=600)
     return f"pushed {ahead} commit(s)" if code == 0 else f"PUSH FAILED: {out[-200:]}"
 
@@ -358,7 +361,7 @@ def nightly(home: Path, runtime: Path, repos: Path) -> str:
     except Exception as e:  # noqa: BLE001
         mirrored = f"failed: {e}"
     lines = [f"self: {commit_and_push(home, f'self: nightly {datetime.now():%Y-%m-%d}')} (auto-memory {mirrored})"]
-    lines.append(f"runtime: {commit_and_push(runtime, f'runtime: nightly sync {datetime.now():%Y-%m-%d}', author_as_agent=False)}")
+    lines.append(f"runtime: {push_if_ahead(runtime)}")       # never committed from here: that would sign for changes nobody has looked at
     if repos.exists():
         for r in sorted(p for p in repos.iterdir() if p.is_dir()):
             lines.append(f"{r.name}: {push_if_ahead(r)}")

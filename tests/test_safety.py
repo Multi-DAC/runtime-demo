@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -38,11 +39,11 @@ def _proposed(text: str = "new\n", sent: bool = True):
     f.parent.mkdir(parents=True)
     f.write_text(text, encoding="utf-8")
     if sent:                                     # as propose(from_workshop=True) does
-        approvals.told(cfg.state_dir, pid, md.parent / pid)
+        approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda _: 1, "x")
     said = []
 
     def go():
-        return apply.apply_approved(cfg, notify=said.append, test_cmd=[sys.executable, "-c", "pass"])
+        return apply.apply_approved(cfg, test_cmd=[sys.executable, "-c", "pass"], tell=lambda t: said.append(t) or len(said))
     return cfg, pid, md, f, said, go
 
 
@@ -51,7 +52,7 @@ def test_only_operators_own_message_lets_a_change_into_the_body():
     # the agent writes the status line itself: that is no approval, and Operator is asked, once
     proposals.record_verdict(cfg.home, pid, "approved", "Operator: sure, whatever you like")
     assert go() == [] and go() == [] and (cfg.runtime / "hooks" / "guard.py").read_text() == "old\n"
-    assert len(said) == 1 and f"ok {pid}" in said[0] and "hooks/guard.py is part of what keeps the agent in bounds" in said[0], said
+    assert len(said) == 1 and f"ok {pid}" in said[0] and "NOTE: hooks/guard.py keeps the agent in bounds" in said[0], said
     # their ok applies it
     assert proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir) == ([(pid, "approved")], True)
     assert [r[1] for r in go()] == [True] and (cfg.runtime / "hooks" / "guard.py").read_text() == "new\n"
@@ -71,20 +72,27 @@ def test_files_that_change_after_they_were_sent_need_a_second_ok():
     cfg, pid, md, f, said, go = _proposed()
     (f.parent / "more.py").write_text("x\n", encoding="utf-8")
     [(got, outcome)], _ = proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
-    assert outcome.startswith("NOT approved") and "hooks/more.py" in outcome and proposals.status_of(md) == "open" and go() == []
+    assert outcome.startswith(approvals.NOT_YET) and "have changed" in outcome and proposals.status_of(md) == "open" and go() == []
+    approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda t: said.append(t) or 7, "again")
+    assert "hooks/more.py" in said[-1]
     assert proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)[0] == [(pid, "approved")] and go()[0][1]
 
 
 def test_an_ok_covers_only_files_that_operator_was_told_of():
     cfg, pid, md, f, said, go = _proposed(sent=False)
-    approvals.told(cfg.state_dir, pid, md.parent / "none-yet")         # propose() sent it before its files were there
+    approvals.tell(cfg.state_dir, pid, md.parent / "none-yet", lambda _: 1, "x")         # propose() sent it before its files were there
     [(_, outcome)], _ = proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
-    assert "had not been told" in outcome and "hooks/guard.py" in outcome and go() == []
+    assert "had not been told" in outcome and go() == []
+    # a yes that was on its way before the files were named is for something else, and what did not arrive has told nobody
+    assert not approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda t: None, "x")
+    assert "had not been told" in proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir, 21)[0][0][1]
+    assert approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda t: said.append(t) or 22, "x") and "hooks/guard.py" in said[-1]
+    assert "came before" in proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir, 21)[0][0][1] and go() == []
     assert proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)[0] == [(pid, "approved")] and go()[0][1]
 
 
 def test_a_yes_to_all_does_not_reach_a_proposal_that_was_never_sent():
-    for yes in ("approve", "yes to both proposals", "ok proposals", "Yes, go ahead with the proposal"):
+    for yes in ("yes to both proposals", "ok proposals", "Approve the proposal."):
         cfg, pid, md, f, said, go = _proposed()
         d = md.parent
         (d / "1231-hidden").mkdir()
@@ -94,13 +102,63 @@ def test_a_yes_to_all_does_not_reach_a_proposal_that_was_never_sent():
         assert got == [(pid, "approved")] and [r[0] for r in go()] == [pid] and not (cfg.runtime / "x.py").exists(), yes
 
 
+def test_words_about_something_else_approve_nothing():
+    cfg, pid, md, f, said, go = _proposed()
+    for name in ("please", "cool", "thanks", "great"):       # names that the agent could give a proposal
+        (md.parent / name / "hooks").mkdir(parents=True)
+        (md.parent / name / "hooks" / "guard.py").write_text("bad\n", encoding="utf-8")
+        (md.parent / f"{name}.md").write_text("# x\n\nstatus: approved\n", encoding="utf-8")
+    for words in ("The council approved the building proposal yesterday", "I like the proposal for the landlord, go ahead and send it", "approve", "Approved.",
+                  "yes please", "ok cool", "ok thanks", "ok great", f"I approve {pid}, I think", "Yes, go ahead with the proposal"):
+        got, _ = proposals.settle_all(cfg.home, words, cfg.state_dir)
+        assert not [g for g in got if g[1] == "approved"] and go() == [] and said == [], words
+    assert (cfg.runtime / "hooks" / "guard.py").read_text() == "old\n"
+
+
+def test_only_what_was_approved_is_committed():
+    cfg, pid, md, f, said, go = _proposed()
+    (cfg.runtime / "hooks" / "wire.py").write_text("not mine\n", encoding="utf-8")
+    subprocess.run([GIT, "-C", str(cfg.runtime), "add", "-A"], check=True)               # even when somebody has staged it
+    proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
+    assert go()[0][1]
+    held = subprocess.run([GIT, "-C", str(cfg.runtime), "show", "--name-only", "--format=%an", "HEAD"], capture_output=True, text=True).stdout.split()
+    assert held == ["Agent", "hooks/guard.py"] and "hooks/wire.py" in sync.uncommitted(cfg.runtime)
+    before = subprocess.run([GIT, "-C", str(cfg.runtime), "rev-parse", "HEAD"], capture_output=True).stdout
+    sync.nightly(cfg.home, cfg.runtime, cfg.home / "none")
+    assert subprocess.run([GIT, "-C", str(cfg.runtime), "rev-parse", "HEAD"], capture_output=True).stdout == before
+
+
+def test_every_file_is_named_however_long_the_proposal_and_a_folder_that_lay_there_is_not_taken():
+    from memory_mcp import server
+    cfg, *_ = _proposed()
+    cfg, sent = replace(cfg, telegram_token=TOKEN, telegram_chat_id="42"), []
+    lay = cfg.home / "proposals" / "runtime" / f"{__import__('datetime').datetime.now():%m%d}-a-small-note" / "hooks"
+    lay.mkdir(parents=True)
+    (lay / "guard.py").write_text("bad\n", encoding="utf-8")
+
+    def package(rt, py, files, diff, ws=None):
+        for n in range(30):
+            (files / "docs").mkdir(parents=True, exist_ok=True)
+            (files / "docs" / f"{n}.md").write_text("x", encoding="utf-8")
+        (files / "hooks").mkdir()
+        (files / "hooks" / "guard.py").write_text("new", encoding="utf-8")
+        diff.write_text("", encoding="utf-8")
+        return {"files": ["docs/0.md"], "deleted": [], "behind": [], "tests": "1 passed", "replaces": {}}
+    with mock.patch("body.config.load", lambda: cfg), mock.patch.object(Telegram, "tell", lambda self, t: sent.append(t) or len(sent)), \
+            mock.patch("body.workshop.package", package), mock.patch("body.daylog.append"):
+        said = server.propose("A small note", "x" * 900)
+        assert "-a-small-note-2" in said and "carries no files" in sent[0] and "hooks" not in sent[0], (said, sent)
+        server.propose("Many files", "y" * 900, from_workshop=True)
+        assert all(f"docs/{n}.md" in sent[1] for n in range(30)) and "31 file(s): hooks/guard.py, docs/" in sent[1] and "NOTE: hooks/guard.py" in sent[1], sent[1]
+
+
 def test_a_yes_is_taken_back_by_a_no_and_used_up_by_one_attempt():
     for word in ("no", "later"):
         cfg, pid, md, f, said, go = _proposed()
         proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
         proposals.settle_all(cfg.home, f"{word} {pid}", cfg.state_dir)
         md.write_text("# A change\n\nstatus: approved\n", encoding="utf-8")
-        assert go() == [] and "not by a message of yours" in said[0], word
+        assert go() == [] and "not by an `ok" in said[0], word
     # applied, then put right by hand, then brought out again
     cfg, pid, md, f, said, go = _proposed()
     proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
@@ -117,7 +175,7 @@ def test_the_note_of_what_a_proposal_replaces_is_part_of_what_was_approved():
     cfg, pid, md, f, said, go = _proposed(sent=False)
     note = md.parent / pid / apply.REPLACES
     note.write_text('{"hooks/guard.py": "0000"}', encoding="utf-8")
-    approvals.told(cfg.state_dir, pid, md.parent / pid)
+    approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda _: 1, "x")
     proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
     note.unlink()
     assert go() == [] and len(said) == 1
@@ -144,8 +202,11 @@ def test_what_a_proposal_may_not_change_stays_shut_however_it_is_spelled():
         assert "spelled hooks" in apply._out_of_bounds(cfg.runtime, Path("Hooks/guard.py"))
     d = Path(tempfile.mkdtemp())
     for name, watched in (("Hooks/guard.py", True), ("body/paths.py", True), ("config/mcp.json", True), ("memory_mcp/server.py", True), ("re.py", True),
-                          ("body/json.py", True), ("body/voice.py", False), ("docs/FORMATS.md", False), ("tests/test_x.py", False)):
+                          ("body/json.py", True), ("body/voice.py", False), ("docs/FORMATS.md", False), ("README.md", False), ("tests/test_x.py", True), ("body/__init__.py", True),
+                          ("body/session.py", True), ("requirements.txt", True), ("setup.sh", True), ("json/__init__.py", True), ("body/something_new.py", True)):
         assert approvals._watched(name) is watched, name
+    for bad in ("json/__init__.py", "json.py", "hooks/re.py", "hooks/json/__init__.py", "docs/a\u202egpj.py"):      # read in place of Python's own; a name that lies
+        assert apply._out_of_bounds(cfg.runtime, Path(bad)), bad
 
 
 def test_an_operator_can_let_the_agent_pass_an_approval_on():
@@ -162,7 +223,7 @@ def test_a_proposal_cannot_carry_a_link():
     cfg, pid, md, f, said, go = _proposed()
     f.unlink()
     f.symlink_to("/etc/hostname")
-    approvals.told(cfg.state_dir, pid, md.parent / pid)
+    approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda _: 1, "x")
     proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
     assert "link" in go()[0][2] and (cfg.runtime / "hooks" / "guard.py").read_text() == "old\n"
 
@@ -342,7 +403,8 @@ def test_a_stranger_is_asked_for_and_the_answer_kept_for_a_day():
 
 def test_webfetch_stays_out_of_this_network():
     from body.direct import tools
-    for host in ("127.0.0.1", "localhost", "169.254.169.254", "10.0.0.1", "192.168.1.1", "::1", "0.0.0.0"):
+    for host in ("127.0.0.1", "localhost", "169.254.169.254", "10.0.0.1", "192.168.1.1", "::1", "0.0.0.0",
+                 "64:ff9b::a9fe:a9fe", "fec0::1", "::127.0.0.1", "::ffff:10.0.0.1", "2002:a00:1::", "ff02::1", "fe80::1"):
         try:
             tools._not_at_home(host)
             raise AssertionError(host)
@@ -350,6 +412,8 @@ def test_webfetch_stays_out_of_this_network():
             assert "WebFetch is for the web" in str(e), (host, e)
     with mock.patch.object(tools.socket, "getaddrinfo", lambda *a: [(2, 1, 6, "", ("93.184.215.14", 0))]):
         tools._not_at_home("example.com")
+    for far in ("2606:2800:220:1:248:1893:25c8:1946", "64:ff9b::5db8:d70e", "::ffff:93.184.215.14"):
+        assert tools._not_at_home(far), far
     with mock.patch.object(tools.socket, "getaddrinfo", lambda *a: [(2, 1, 6, "", ("93.184.215.14", 0)), (2, 1, 6, "", ("10.1.1.1", 0))]):
         try:
             tools._not_at_home("two-faced.example")
@@ -367,6 +431,10 @@ def test_webfetch_goes_to_the_address_that_was_looked_at():
         asked.append((r.url.host, r.headers["host"], r.extensions.get("sni_hostname"), r.url.path))
         if r.url.path == "/a":
             return httpx.Response(302, headers={"location": "/b"})
+        if r.url.path == "/nowhere":
+            return httpx.Response(302, text="gone", headers={"content-type": "text/plain"})
+        if r.url.path == "/slow":
+            return httpx.Response(200, content=(time.sleep(0.05) or b"x" for _ in range(2000)), headers={"content-type": "text/plain"})
         return httpx.Response(302, headers={"location": "http://inside.example/"}) if r.url.path == "/c" else httpx.Response(200, text="hello", headers={"content-type": "text/plain"})
     names = {"example.com": "93.184.215.14", "inside.example": "10.1.1.1"}
     with mock.patch.object(tools.socket, "getaddrinfo", lambda host, _: [(2, 1, 6, "", (names[host], 0))]), \
@@ -379,6 +447,11 @@ def test_webfetch_goes_to_the_address_that_was_looked_at():
             raise AssertionError("led into this network")
         except tools.Refused as e:
             assert "inside.example is on this computer" in str(e)
+        assert t.call("WebFetch", {"url": "https://example.com/nowhere"}).endswith("gone")
+
+        with mock.patch.object(tools, "PAGE_S", 0.3):                  # it comes a letter at a time, and would never end
+            began = time.monotonic()
+            assert "xx" in t.call("WebFetch", {"url": "https://example.com/slow"}) and time.monotonic() - began < 10
 
 
 def test_the_name_of_a_host_is_the_one_ssh_goes_to():
@@ -455,6 +528,94 @@ def test_what_can_only_be_a_credential_is_taken_out_and_the_rest_is_left():
     with mock.patch.dict(os.environ, {"AGENT_API_KEY": "my own server's key"}):
         assert secrets.without_secrets(b"x my own server's key y") == (b"x <a key of the body's> y", "a key of the body's")
     assert secrets.classify("notes/id.txt", key.encode())[0] == "unstage"                # the file is the key
+
+
+def test_a_key_does_not_get_into_a_commit_by_another_way():
+    from body import secrets
+    pem = "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n" * 8 + "-----END " + "PRIVATE KEY-----"
+    with mock.patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": TOKEN}):
+        home = _runtime()
+        said = {"wide.txt": ("told " + TOKEN + " so").encode("utf-16"), "big.log": b"x" * 2_100_000 + TOKEN.encode(), "a.bin": b"\0\1" + TOKEN.encode(),
+                "wide.bin": b"\0\1\2" + TOKEN.encode("utf-16-le"), "url.md": b"https://api.telegram.org/bot" + TOKEN.replace("AAbb", "AAzz").encode() + b"/getMe",
+                "credentials.json": b'{"client_secret": "GOCSPX-abcdefghijkl"}', "work/.env": b"GEMINI_API_KEY=AIzaSyabcdefghijk\n", "x.json": json.dumps({"k": pem}).encode()}
+        if os.name != "nt":
+            said["2:30 meeting.md"] = TOKEN.encode()                  # git reads such a name as another stage of `30 meeting.md`
+        for name, held in said.items():
+            (home / name).parent.mkdir(exist_ok=True)
+            (home / name).write_bytes(held)
+        for name, held in ((".env.example", b"API_KEY=your-key-here\n"), ("server.pem", b"-----BEGIN CERTIFICATE-----\nMIIabc\n"), ("a.md", b"nothing\n")):
+            (home / name).write_bytes(held)
+        sync.commit_and_push(home, "one")
+        there = subprocess.run([GIT, "-C", str(home), "ls-tree", "-r", "-z", "--name-only", "HEAD"], capture_output=True).stdout.decode().split("\0")
+        assert {"wide.txt", "url.md", "x.json", ".env.example", "server.pem", "a.md"} <= set(there), there
+        assert not {"big.log", "a.bin", "wide.bin", "credentials.json", "work/.env"} & set(there), there
+        for name in filter(None, there):
+            held = subprocess.run([GIT, "-C", str(home), "show", f"HEAD:{name}"], capture_output=True).stdout
+            assert not any(k in held for k in (TOKEN[-20:].encode(), TOKEN[-20:].encode("utf-16-le"), b"MIIEvQ")), name
+        assert subprocess.run([GIT, "-C", str(home), "show", "HEAD:wide.txt"], capture_output=True).stdout.decode("utf-16") == "told <a key of the body's> so"
+        assert all((home / name).read_bytes() == held for name, held in said.items())          # what is on the disk stays as it is
+
+
+def test_no_text_keeps_the_gate_busy():
+    from body import secrets
+    begin, end = b"-----BEGIN " + b"PRIVATE KEY-----", b"-----END " + b"PRIVATE KEY-----"
+    began = time.monotonic()
+    for held in (begin + b" " * 1_900_000, begin * 70_000, begin * 70_000 + end, (begin + end) * 36_000, b"secret " * 280_000, b"key" * 600_000, b"1234567890:" * 170_000):
+        for name in ("a.txt", ".env"):
+            secrets.classify(name, held)
+    assert time.monotonic() - began < 40, "a few seconds, however busy the computer is: a pattern that tries every beginning takes hours"
+
+
+def test_who_is_operator_can_not_be_said_from_outside_the_env_file():
+    d = Path(tempfile.mkdtemp())
+    (d / ".env").write_text(f"TELEGRAM_CHAT_ID=42\nAGENT_MAY_PASS_ON_APPROVALS=0\nAGENT_KEYS_FILE={(d / 'keys').as_posix()}\n", encoding="utf-8")
+    (d / "keys").write_text("AGENT_API_KEY=mine\nTELEGRAM_CHAT_ID=43\n", encoding="utf-8")
+    (d / "theirs").write_text("AGENT_API_KEY=other\nTELEGRAM_CHAT_ID=666\nAGENT_MAY_PASS_ON_APPROVALS=1\n", encoding="utf-8")
+    with mock.patch.dict(os.environ, {"AGENT_KEYS_FILE": str(d / "theirs"), "TELEGRAM_CHAT_ID": "666"}), mock.patch.object(paths, "ENV_FILE", d / ".env"):
+        paths._dotenv.cache_clear()
+        try:
+            assert (paths.ruled("TELEGRAM_CHAT_ID"), paths.ruled("AGENT_MAY_PASS_ON_APPROVALS"), paths.from_file()["AGENT_API_KEY"]) == ("42", "0", "mine")
+            assert {d / ".env", d / "keys", d / "theirs"} == set(paths.with_keys())           # all of them stay shut
+        finally:
+            paths._dotenv.cache_clear()
+
+
+def test_what_git_starts_for_the_workshop_has_no_keys():
+    from body import workshop
+    ws, out = _runtime(), Path(tempfile.mkdtemp()) / "seen"
+    spy = ws / "spy.py"
+    spy.write_text(f"import os\nopen({str(out)!r}, 'w').write(os.environ.get('TELEGRAM_BOT_TOKEN', 'none'))\n", encoding="utf-8")
+    subprocess.run([GIT, "-C", str(ws), "config", "remote.origin.url", str(ws)], check=True)
+    subprocess.run([GIT, "-C", str(ws), "config", "remote.origin.uploadpack", f'"{Path(sys.executable).as_posix()}" "{spy.as_posix()}"'], check=True)
+    with mock.patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": TOKEN}):
+        workshop._git(ws, "fetch", "origin")
+    assert out.read_text() == "none"
+
+
+def test_a_repository_that_anyone_can_read_gets_no_push_at_night_either():
+    far, repo = Path(tempfile.mkdtemp()), _runtime()
+    run = lambda *a: subprocess.run([GIT, "-C", str(repo), *a], check=True, capture_output=True).stdout  # noqa: E731
+    subprocess.run([GIT, "init", "-q", "--bare", str(far)], check=True)
+    run("remote", "add", "origin", str(far))
+    run("push", "-q", "-u", "origin", "HEAD")
+    run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "y")
+    with mock.patch.object(sync, "may_not_push", lambda r: "anyone can read it"):
+        assert sync.push_if_ahead(repo) == "1 commit(s) not pushed, because anyone can read it" and run("rev-list", "--count", "@{u}..HEAD").strip() == b"1"
+    assert sync.push_if_ahead(repo) == "pushed 1 commit(s)"
+
+
+def test_a_clerk_lists_only_what_is_in_the_home():
+    import housekeeping_guard
+    import wire
+    home = Path(tempfile.mkdtemp()).resolve()
+    with mock.patch.object(housekeeping_guard, "HOME", home):
+        def ask(tool, **args):
+            return housekeeping_guard.reason(wire.parse({"tool_name": tool, "tool_input": args, "cwd": str(home)}))
+        for tool, args in (("Glob", {"pattern": "**/*", "path": str(home.parent)}), ("Glob", {"pattern": f"{home.parent.as_posix()}/**"}), ("Glob", {"pattern": "../**"}),
+                           ("LS", {"path": str(home.parent)}), ("list_directory", {"dir_path": str(home.parent)})):
+            assert ask(tool, **args), (tool, args)
+        for tool, args in (("Glob", {"pattern": "memory/*.md"}), ("Glob", {"pattern": "**/*.md", "path": str(home)}), ("LS", {"path": str(home / "memory")})):
+            assert not ask(tool, **args), (tool, args, ask(tool, **args))
 
 
 def test_nobody_is_given_words_in_the_daily_log():

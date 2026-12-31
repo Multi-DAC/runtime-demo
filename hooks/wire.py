@@ -34,6 +34,7 @@ WRITERS = {"Edit", "Write", "MultiEdit", "NotebookEdit",
            "write_file", "edit_file", "sed_file", "multi_replace_file_content", "notebook_edit", "write_to_file",
            "replace_file_content", "apply_patch", "search_replace", "edit", "create"}
 READERS = {"Read", "NotebookRead", "Grep", "read_file", "view_file", "view", "read_many_files", "grep_search", "grep"}
+LISTERS = {"Glob", "LS", "glob", "list_dir", "list_directory", "find_by_name"}             # names, not what is in them
 PROGRAMS = {"exec", "run_program", "use_tool"}           # they run a program that calls other tools: nothing in the call says which
 TWICE = {"codex", "copilot"}                             # they call their shell Bash, whichever it is
 WRITES = re.compile(r"write|edit|creat|delet|remov|renam|move|replac|patch", re.I)       # a file tool this list doesn't know
@@ -49,7 +50,7 @@ class Call:
     dialect: str = "snake"
     event: str = ""
     tool: str = ""                                       # as the CLI names it
-    kind: str = "other"                                  # shell, write, read, or other
+    kind: str = "other"                                  # shell, write, read, list, or other
     command: str = ""
     shells: tuple[str, ...] = ()                         # what will read the command; both where that isn't known
     paths: list[str] = field(default_factory=list)       # the files a write or a read names
@@ -163,6 +164,8 @@ def parse(p: dict) -> Call:
         c.paths = PATCHED.findall(str(args.get("command") or args.get("input") or args.get("patch") or "")) or _strings(args, "path", "file")
     elif c.tool in READERS:
         c.kind, c.paths = "read", _strings(args, "path", "file")
+    elif c.tool in LISTERS:
+        c.kind, c.paths = "list", _strings(args, "path", "file", "dir", "pattern")
     elif not c.server and WRITES.search(c.tool) and (named := _strings(args, "path", "file")):
         c.kind, c.paths = "write", named
     return c

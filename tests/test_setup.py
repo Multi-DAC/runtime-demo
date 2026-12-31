@@ -151,7 +151,7 @@ def test_an_install_script_is_run_whole_or_not_at_all():
 
     def get(body, url="https://x.example/install.sh"):
         return lambda *a, **k: httpx.Response(200, text=body, request=httpx.Request("GET", url))
-    with _machine(), mock.patch.object(S.subprocess, "call", lambda a: seen.append((a[0], Path(a[1]).read_text())) or 0):
+    with _machine(), mock.patch.object(S.subprocess, "call", lambda a, env=None: seen.append((a[0], Path(a[1]).read_text())) or 0):
         with mock.patch.object(httpx, "get", get("<html>sorry</html>")):
             assert "not a script" in _stops(S.run_installer, ["script", "https://x.example/install.sh"]) and not seen
         with mock.patch.object(httpx, "get", get("#!/bin/sh\necho hi\n", "http://x.example/install.sh")):
