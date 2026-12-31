@@ -393,6 +393,7 @@ def propose(title: str, body: str, needs: str = "operator", from_workshop: bool 
     named after the proposal id, at their runtime-relative paths: e.g. proposals/runtime/<id>/body/scheduler.py.
     After `ok`, the body copies them in, runs its tests, commits as you, and restarts; if the tests fail it
     restores the originals and tells you both. `needs` is 'operator' (default) or a short note of who else.
+    If you add files to the folder after this call, Operator is told of them when they say `ok`, and has to say it again.
     `from_workshop=True` takes the change from your workshop instead (AGENT_WORKSHOP,
     a clone of the runtime that is yours to edit and test): every file you changed there is copied into the
     folder, a diff goes beside the proposal as <id>.diff, and the workshop's tests run first; if they fail,
@@ -613,7 +614,7 @@ async def publish(repo: str, message: str) -> str:
     from body.sync import commit_and_push
     cfg = load()
     target = cfg.repos / repo
-    if not target.is_dir() or not (target / ".git").exists():
+    if target.resolve().parent != cfg.repos.resolve() or not (target / ".git").exists():
         return f"No repository named {repo!r} in {cfg.repos} (have: {', '.join(p.name for p in cfg.repos.iterdir() if p.is_dir())})."
     state = {"step": "starting", "result": None}
     done = threading.Event()

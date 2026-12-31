@@ -10,10 +10,14 @@ leaking" from "a document that quotes one", and a working tree is mostly the sec
 exports, saved web pages, PDFs whose compressed bytes match by chance, documentation carrying
 example keys.
 
-So the verdict splits on the one signal that does separate them -- whether holding a credential is
-the FILE'S PURPOSE:
+So the verdict splits on the signals that do separate them -- whether holding a credential is the FILE'S
+PURPOSE, and whether the match can be anything else:
 
-    UNSTAGE   the path is credential-carrier shaped: .env*, *.pem, id_rsa, secrets.json, ...
+    UNSTAGE   the path is credential-carrier shaped (.env*, *.pem, id_rsa, secrets.json, ...), or the file begins as
+              a private key does.
+    redact    a text with something in it that can only be a credential (SURE): one of the body's own keys, a private
+              key, a token in its maker's exact form. What is committed is a copy with it taken out; the file on disk
+              stays as it is, and the match reaches the log.
     report    anything else that matches. It still commits, and the match reaches the log.
 
 That keeps the detector's reach total while reserving the destructive action for the class where it
@@ -22,7 +26,8 @@ re-stages the file and the gate unstages it again. A memory file caught by a fal
 never commit, ever, leaving one log line as the only evidence. That is a worse failure than the one
 this prevents.
 
-Nothing here blocks a commit. The offending path leaves the index; everything else proceeds.
+Only a gate that can't run blocks a commit (GateFailed). Otherwise the offending path leaves the index, or its key
+leaves the copy in it, and everything else proceeds.
 
 Known blind spots, stated rather than hidden: blobs over MAX_BYTES are not scanned at all; a
 credential in a shape none of PATTERNS describes is not seen; and a carrier-shaped path whose
@@ -37,10 +42,11 @@ import subprocess
 from pathlib import Path
 
 from . import paths
-from .machine import GIT
+from .machine import git
 
 log = logging.getLogger("body.secrets")
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never", "GIT_ASKPASS": "", "SSH_ASKPASS": ""}
+KEYS = {"TELEGRAM_BOT_TOKEN", "AGENT_API_KEY"}        # the body's own; nothing that the agent can write is run with them
 MAX_BYTES = 2_000_000
 _NAMED_SECRET = re.compile(r"(TOKEN|KEY|SECRET|PASSWORD)$")
 _IN_ADDRESS = re.compile(r"\bbot\d{6,}:[A-Za-z0-9_-]{20,}")
@@ -53,6 +59,43 @@ PATTERNS = [
     (re.compile(rb"(?i)\b(?:secret|api[_-]?key|password|access[_-]?token)\b\s*[=:]\s*['\"]?[A-Za-z0-9_\-./+]{24,}"),
      "assigned secret"),
 ]
+
+
+def _shape(rx: bytes) -> re.Pattern:
+    return re.compile(rb"(?<![A-Za-z0-9_-])(?:" + rx + rb")(?![A-Za-z0-9_-])")
+
+
+# What can be nothing else. A long word with hyphens is not in here, nor the key that a web page shows to everyone
+SURE = [
+    (re.compile(rb"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\\nr]+[A-Za-z0-9+/=\s\\:,-]{100,}?-----END (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----"),
+     "private key"),
+    (_shape(rb"[0-9]{8,10}:AA[A-Za-z0-9_-]{33}"), "telegram bot token"),
+    (_shape(rb"gh[pousr]_[A-Za-z0-9]{36,251}|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}"), "github token"),
+    (_shape(rb"sk-ant-[a-z]+[0-9]{2}-[A-Za-z0-9_-]{80,}|sk-(?:proj|svcacct|or-v1)-[A-Za-z0-9_-]{40,}"), "api key"),
+    (_shape(rb"(?:AKIA|ASIA)(?![A-Z0-9]{9}EXAMPLE)[A-Z0-9]{16}"), "aws key id"),
+    (_shape(rb"xox[abeoprs]-[0-9]{8,}-[A-Za-z0-9-]{16,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}"), "access token"),
+]
+
+
+class GateFailed(RuntimeError):
+    """What is staged could not be looked through, so it must not be committed."""
+
+
+def _own() -> list[bytes]:
+    return [v.encode() for name, v in {**os.environ, **paths.from_file()}.items() if len(v) >= 12 and _NAMED_SECRET.search(name)]
+
+
+def without_secrets(blob: bytes) -> tuple[bytes, str]:
+    """(the text with whatever is surely a credential taken out, what kinds those were)."""
+    kinds = []
+    for v in _own():
+        if v in blob:
+            blob = blob.replace(v, b"<a key of the body's>")
+            kinds.append("a key of the body's")
+    for rx, kind in SURE:
+        blob, n = rx.subn(f"<{kind}>".encode(), blob)
+        kinds += [kind] * bool(n)
+    return blob, ", ".join(dict.fromkeys(kinds))
 
 # A path whose PURPOSE is to hold a credential. Deliberately shape-only: no wildcards on directories,
 # no "looks secret-ish" guesswork, nothing that a document about credentials could satisfy.
@@ -69,6 +112,11 @@ CARRIER = re.compile(r"""(?ix)
 # disarm itself. A module with a hard-coded token should be reported and fixed, not silently
 # dropped from the index.
 NEVER_CARRIER = (".py", ".md", ".rst", ".ipynb")
+
+
+def keyless() -> dict[str, str]:
+    """This process's environment without the body's own keys: for git, tests and the like."""
+    return {k: v for k, v in os.environ.items() if k not in KEYS}
 
 
 def redacted(text: str) -> str:
@@ -98,25 +146,31 @@ def is_carrier(path: str) -> bool:
 
 
 def classify(path: str, blob: bytes) -> tuple[str, str] | None:
-    """("unstage"|"report", kind), or None when the blob carries nothing."""
-    kind = looks_like_secret(blob)
-    if not kind:
+    """("unstage"|"redact"|"report", kind), or None when the blob carries nothing."""
+    if not blob or len(blob) > MAX_BYTES:
         return None
-    return ("unstage" if is_carrier(path) else "report"), kind
+    sure, kind = without_secrets(blob)[1], looks_like_secret(blob)
+    if not (sure or kind):
+        return None
+    if is_carrier(path) or re.match(rb"\s*-----BEGIN (?:[A-Z]+ )*PRIVATE KEY", blob):
+        return "unstage", sure or kind
+    return ("redact", sure) if sure and b"\0" not in blob else ("report", sure or kind)
 
 
-def _git(repo: Path, *args: str, timeout: int = 120) -> tuple[int, bytes]:
+def _git(repo: Path, *args: str, timeout: int = 120, input: bytes | None = None) -> tuple[int, bytes]:
     # stdin=DEVNULL is load-bearing. Inside the MCP tool server stdin is the stdio pipe, and a thread
     # always has a read pending on it; a git child that inherits that handle blocks at startup until
     # the next MCP message arrives, and `timeout` cannot fire meanwhile.
-    p = subprocess.run([GIT, "-C", str(repo), *args], capture_output=True, timeout=timeout,
-                       stdin=subprocess.DEVNULL, env={**os.environ, **GIT_ENV})
+    fed = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
+    p = subprocess.run(git(repo, *args), capture_output=True, timeout=timeout, env={**keyless(), **GIT_ENV}, **fed)
     return p.returncode, p.stdout
 
 
 def _names(repo: Path, *args: str) -> list[str]:
     code, out = _git(repo, *args)
     if code != 0:
+        if args[0] == "diff":
+            raise OSError("git can't say what is staged")
         return []
     return [n for n in out.decode("utf-8", "replace").split("\0") if n]
 
@@ -134,7 +188,7 @@ def scan_staged(repo: Path) -> list[tuple[str, str, str]]:
     for path in staged_paths(repo):
         code, blob = _git(repo, "show", ":" + path)
         if code != 0 or not blob:
-            continue                      # a path git cannot show
+            continue                      # a path git cannot show: a repository in this one, or nothing in it
         v = classify(path, blob)
         if v:
             found.append((v[0], path, v[1]))
@@ -146,6 +200,16 @@ def _unstage(repo: Path, path: str) -> bool:
     if code != 0:                         # unborn HEAD, or an older git
         code, _ = _git(repo, "rm", "--cached", "-q", "--", path)
     return code == 0
+
+
+def _redact(repo: Path, path: str) -> bool:
+    """Stage a copy of what is staged there, without the credential. The file itself is left alone."""
+    code, blob = _git(repo, "show", ":" + path)
+    kept, row = _git(repo, "ls-files", "-s", "-z", "--", f":(literal){path}")
+    if code or kept or not row:
+        return False
+    code, made = _git(repo, "hash-object", "-w", "--stdin", input=without_secrets(blob)[0])
+    return code == 0 and _git(repo, "update-index", "--cacheinfo", f"{row.split()[0].decode()},{made.strip().decode()},{path}")[0] == 0
 
 
 def _is_ignored(repo: Path, path: str) -> bool:
@@ -201,8 +265,7 @@ def refuse_staged(repo: Path) -> tuple[list[tuple[str, str, str]], str]:
     try:
         found = sweep_tracked_carriers(repo) + scan_staged(repo)
     except (OSError, subprocess.SubprocessError) as e:
-        log.error("credential gate could not run in %s: %s", repo, e)
-        return [], ""
+        raise GateFailed(f"what is staged in {repo} could not be looked through for credentials ({e})") from e
     acted, reported = [], []
     for action, path, kind in found:
         if action == "untrack":
@@ -213,8 +276,13 @@ def refuse_staged(repo: Path) -> tuple[list[tuple[str, str, str]], str]:
                 acted.append((path, kind))
                 log.warning("credential gate: unstaged %s (%s)", path, kind)
             else:
-                reported.append((path, kind))
-                log.error("credential gate: COULD NOT unstage %s (%s)", path, kind)
+                raise GateFailed(f"{path} holds a credential ({kind}), and could not be unstaged")
+        elif action == "redact":
+            if _redact(repo, path) or _unstage(repo, path):
+                acted.append((path, kind))
+                log.warning("credential gate: %s holds a credential (%s); it is not in what is committed", path, kind)
+            else:
+                raise GateFailed(f"{path} holds a credential ({kind}), which could not be taken out")
         else:
             reported.append((path, kind))
             log.warning("credential gate: %s matches (%s); committing it anyway", path, kind)

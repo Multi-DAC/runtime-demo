@@ -23,7 +23,8 @@ import subprocess
 from pathlib import Path
 
 from . import paths
-from .machine import GIT
+from .machine import git
+from .secrets import keyless
 
 WORKSHOP = paths.workshop()
 SKIP_TOP = {".env", "state", ".venv", ".git"}
@@ -37,7 +38,7 @@ class WorkshopError(Exception):
 
 def _git(repo: Path, *args: str, timeout: int = 120) -> tuple[int, bytes]:
     # stdin closed: inside the MCP tool server an inherited stdin blocks git (see body/secrets.py)
-    p = subprocess.run([GIT, "-C", str(repo), *args], capture_output=True, timeout=timeout,
+    p = subprocess.run(git(repo, *args), capture_output=True, timeout=timeout,
                        stdin=subprocess.DEVNULL, env={**os.environ, **GIT_ENV})
     return p.returncode, p.stdout
 
@@ -103,7 +104,7 @@ def _diff(runtime: Path, ws: Path, rels: list[str]) -> str:
 
 def run_tests(ws: Path, python_bin: str) -> tuple[bool, str]:
     p = subprocess.run([python_bin, str(ws / "tests" / "run.py"), "-v"], cwd=str(ws), capture_output=True,
-                       timeout=900, stdin=subprocess.DEVNULL, env={**os.environ, "AGENT_RUNTIME": str(ws)})
+                       timeout=900, stdin=subprocess.DEVNULL, env={**keyless(), "AGENT_RUNTIME": str(ws)})
     out = p.stdout.decode("utf-8", "replace") + p.stderr.decode("utf-8", "replace")
     passed = sum(1 for l in out.splitlines() if l.startswith("PASS "))
     failed = [l.split()[-1] for l in out.splitlines() if l.startswith("FAIL ")]

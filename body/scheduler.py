@@ -104,12 +104,20 @@ class Scheduler:
                     except (KeyError, ValueError, TypeError) as e:
                         log.warning("bad drive in %s skipped: %s", f.name, e)
                         continue
+                    if drive.kind == "script" and f != self.drives_files[0] and not self._bodys_own(drive):
+                        self.missed.append(f"{drive.name} in {f}: only the body's own scripts can be drives of the kind script, since the body "
+                                           "runs them where no guard looks. Give it the kind self and a prompt that says what to run")
+                        continue
                     merged[drive.name] = drive
             except (OSError, ValueError) as e:
                 log.warning("could not read %s: %s", f, e)
         self.drives = list(merged.values())
         self._mtimes = mtimes
         log.info("loaded %d drives from %s", len(self.drives), ", ".join(f.name for f in self.drives_files if mtimes.get(f)))
+
+    def _bodys_own(self, drive: Drive) -> bool:
+        scripts = (paths.runtime() / "scripts").resolve()
+        return (paths.runtime() / (drive.script or "")).resolve().is_relative_to(scripts)
 
     def snoozed(self, now: datetime) -> bool:
         with State(self.state_dir) as db:

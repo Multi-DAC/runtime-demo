@@ -545,7 +545,7 @@ def test_a_clerk_may_write_its_summaries_and_nothing_else_on_any_cli():
     env = {"AGENT_HOME": str(home), "AGENT_STATE_DIR": str(home)}
     for call, ok in ((_agy_call("write_file", Path=str(home / "memory" / "daily-summaries" / "x.md")), True),
                      (_agy_call("write_file", Path=str(home / "memory" / "handoff.md")), False),
-                     (_agy_call("run_command", CommandLine="dir"), False), (_agy_call("read_file", Path="x"), True),
+                     (_agy_call("run_command", CommandLine="dir"), False), (_agy_call("read_file", Path=str(home / "x")), True), (_agy_call("read_file", Path="/x"), False),
                      (_agy_call("invoke_subagent"), False)):
         got = json.loads(_hook("housekeeping_guard.py", call, **env).stdout)
         assert (got["decision"] == "allow") == ok, (call["toolCall"], got)
@@ -748,7 +748,7 @@ def test_what_the_guard_once_let_through():
         for call in ({"tool_name": "mcp__fs__write_file", "tool_input": {"path": "x"}}, {"tool_name": "Agent", "tool_input": {}},
                      {"tool_name": "Monitor", "tool_input": {"command": "ls"}}):
             assert clerk.reason(wire.parse(call)), call
-        assert not clerk.reason(wire.parse({"tool_name": "Read", "tool_input": {"file_path": "x"}}))
+        assert not clerk.reason(wire.parse({"tool_name": "Read", "tool_input": {"file_path": str(clerk.HOME / "x")}}))
 
 
 def test_a_change_of_engine_closes_the_session_before_anyone_judges_it():

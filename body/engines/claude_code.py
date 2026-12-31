@@ -91,7 +91,8 @@ class ClaudeCode(Engine):
         own = {"AGENT_HOME": str(self.cfg.home), "AGENT_ENGINE": self.name}
         out = {
             self._local / "claude-settings.json": {
-                "includeCoAuthoredBy": False, "enableAllProjectMcpServers": True, "permissions": {"deny": [f"Read({_rule_path(paths.ENV_FILE)})"]},
+                "includeCoAuthoredBy": False, "disableAllHooks": False, "enableAllProjectMcpServers": False,
+                 "permissions": {"deny": [f"Read({_rule_path(f)})" for f in paths.with_keys()]},
                 "env": {**utf8, **own, "CLAUDE_CODE_SUBAGENT_MODEL": self.cfg.self_model or OPUS},
                 "hooks": {"SessionStart": on("session_start.py", 60), "PreCompact": on("pre_compact.py"),
                           "UserPromptSubmit": on("prompt_log.py"), "Stop": on("stop_log.py"),

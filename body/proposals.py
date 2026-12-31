@@ -30,6 +30,7 @@ GROUP_RE = re.compile(rf"^\s*({_VERB})[,:]?\s+(?:to\s+|on\s+)?{_GROUP}{_TAIL}$",
 BARE_RE = re.compile(rf"^\s*(approve|approved|decline|declined){_TAIL}$", re.I)
 ID_RE = re.compile(r"\b(?!\d{4}-\d{2}-\d{2}\b)(\d{4}-[a-z0-9][a-z0-9-]{2,40})\b", re.I)
 ID_SHAPE = re.compile(r"^\d{4}-[\w-]{3,}$")
+PID = re.compile(r"\w[\w-]*")                # nothing that is more than a name to a file system
 STATUS_RE = re.compile(r"^status:\s*(\w+)", re.M)
 _PROPOSAL_WORD = re.compile(r"\bproposals?\b", re.I)
 _APPROVE = re.compile(r"\b(?:approve[ds]?|accept(?:ed|s)?|apply|implement|ship|go\s+ahead|green[- ]?light(?:ed)?|"
@@ -78,6 +79,8 @@ def create(home: Path, title: str, body: str, needs: str = "operator") -> tuple[
 
 
 def find(home: Path, pid: str) -> Path | None:
+    if not PID.fullmatch(pid):
+        return None
     d = _dir(home)
     for folder in (d, d / "applied", d / "declined"):
         p = folder / f"{pid}.md"
@@ -122,11 +125,13 @@ def record_verdict(home: Path, pid: str, outcome: str, note: str) -> tuple[str, 
     return pid, outcome
 
 
-def _candidates(home: Path, outcome: str) -> list[Path]:
-    """The proposals a verdict without an id applies to: those a change to `outcome` makes sense for."""
+def _candidates(home: Path, outcome: str, state_dir: Path | None = None) -> list[Path]:
+    """The proposals a verdict without an id applies to: those a change to `outcome` makes sense for, and for a yes only
+    those that Operator has been sent. One that merely lies there can't be what they meant."""
     d = _dir(home)
     want = _CANDIDATES[outcome]
-    return [p for p in sorted(d.glob("*.md")) if p.name.lower() != "readme.md" and status_of(p) in want]
+    return [p for p in sorted(d.glob("*.md")) if p.name.lower() != "readme.md" and status_of(p) in want
+            and (outcome != "approved" or state_dir is None or approvals.was_told(state_dir, p.stem))]
 
 
 def _first_sentence(text: str) -> str:
@@ -153,8 +158,10 @@ def _prose_verdict(text: str) -> str | None:
 def _settled(home: Path, pid: str, outcome: str, note: str, state_dir: Path | None) -> tuple[str, str]:
     """`state_dir`: the message is Operator's own, so an approval in it goes on record there (body/approvals.py)."""
     path = find(home, pid)
+    if state_dir and path and outcome != "approved":
+        approvals.withdraw(state_dir, path.stem)
     if outcome == "approved" and state_dir and path and path.parent.name != "applied":
-        why = approvals.give(state_dir, pid, _dir(home) / pid)
+        why = approvals.give(state_dir, path.stem, _dir(home) / path.stem)
         if why:
             return pid, why
     return record_verdict(home, pid, outcome, note)
@@ -182,7 +189,7 @@ def settle_all(home: Path, message: str, state_dir: Path | None = None) -> tuple
         verb, named = m.group(1).lower(), bool(_PROPOSAL_WORD.search(text))
         if named or verb in ("approve", "approved", "decline", "declined", "later", "applied"):
             outcome = _OUTCOME[verb]
-            targets = _candidates(home, outcome)
+            targets = _candidates(home, outcome, state_dir)
             if not targets:
                 return [], False
             return [_settled(home, t.stem, outcome, _NOTE[outcome], state_dir) for t in targets], named
@@ -194,7 +201,7 @@ def settle_all(home: Path, message: str, state_dir: Path | None = None) -> tuple
     ids = [i for i in dict.fromkeys(ID_RE.findall(text)) if find(home, i)]
     if ids:
         return [_settled(home, i, outcome, note, state_dir) for i in ids], False
-    targets = _candidates(home, outcome)
+    targets = _candidates(home, outcome, state_dir)
     if not targets:
         return [], False
     return [_settled(home, t.stem, outcome, note, state_dir) for t in targets], False

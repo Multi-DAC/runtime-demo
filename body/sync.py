@@ -1,6 +1,7 @@
 """Git sync: the self tree after every breath; everything else nightly. A script's job, never a breath's."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -12,8 +13,8 @@ from pathlib import Path
 
 from . import paths, procs
 from .engines import active
-from .machine import GIT, bare
-from .secrets import refuse_staged, staged_paths
+from .machine import GIT, bare, git, which
+from .secrets import GateFailed, keyless, refuse_staged, staged_paths
 
 log = logging.getLogger("body.sync")
 AUTHOR = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com"]
@@ -67,8 +68,8 @@ def _git(repo: Path, *args: str, timeout: int = 300, input: bytes | None = None)
     """Run git with no way to wait on a human: stdin closed (or fed `input`), terminal and GUI credential
     prompts off. On timeout the whole process tree is ended before the pipes are drained, so a stuck
     helper cannot hold the call open; the result then says so (code TIMED_OUT)."""
-    p = subprocess.Popen([GIT, "-C", str(repo), *args], stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, **GIT_ENV})
+    p = subprocess.Popen(git(repo, *args), stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**keyless(), **GIT_ENV})
     try:
         out, err = p.communicate(input=input, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -88,10 +89,40 @@ def has_remote(repo: Path) -> bool:
 
 def _for_anyone(url: str) -> str:
     """The address under which a stranger would try this repository, or "" when it is a folder or the like."""
-    if m := re.fullmatch(r"(?:ssh://)?(?:[\w.-]+@)?([\w.-]+\.[a-z]+)(?::\d+(?=/))?[:/]/?(.+)", url.strip(), re.I):
-        return f"https://{m[1]}/{m[2]}"
-    m = re.fullmatch(r"https?://(?:[^@/]*@)?(.+)", url.strip(), re.I)
-    return f"https://{m[1]}" if m else ""
+    url = url.strip()
+    if m := re.fullmatch(r"(?:https?|git)://(?:[^@/]*@)?(.+)", url, re.I):
+        return f"https://{m[1]}"
+    m = re.fullmatch(r"(?:git\+)?ssh://(?:[^@/]*@)?([\w.-]+)(?::\d+)?/(.+)", url, re.I) or re.fullmatch(r"(?:[\w.-]+@)?([\w.-]{2,}):/?([^\\].*)", url)
+    return f"https://{_real_host(m[1])}/{m[2]}" if m else ""
+
+
+def _real_host(name: str) -> str:
+    """The host that ssh would go to: a person's settings can give one a name of their own. This asks ssh, not the network."""
+    if ssh := which("ssh"):
+        try:
+            p = subprocess.run([ssh, "-G", name], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL, env=keyless())
+            name = next((ln.split()[1] for ln in p.stdout.splitlines() if ln.startswith("hostname ")), name)
+        except (OSError, subprocess.TimeoutExpired, IndexError):
+            pass
+    return re.sub(r"^(?:alt)?ssh\.", "", name)
+
+
+def uncommitted(repo: Path) -> dict[str, str] | None:
+    """{file: what it holds, as a short sum} for all that is not as it was committed; None when git can't say."""
+    try:
+        p = subprocess.run(git(repo, "status", "--porcelain", "-z", "--no-renames", "-uall"), capture_output=True, timeout=60,
+                           stdin=subprocess.DEVNULL, env={**keyless(), **GIT_ENV})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode:
+        return None
+    found = {}
+    for name in (e[3:] for e in p.stdout.decode("utf-8", "replace").split("\0") if e):
+        try:
+            found[name] = hashlib.sha256((repo / name).read_bytes()).hexdigest()[:16]
+        except OSError:
+            found[name] = "gone"
+    return found
 
 
 def open_to_all(repo: Path) -> str:
@@ -99,20 +130,39 @@ def open_to_all(repo: Path) -> str:
     without this user's sign-in or settings. The answer holds for a day, since a repository can be opened up later."""
     code, url = _git(repo, "remote", "get-url", "--push", "origin")
     at = _for_anyone(url) if code == 0 else ""
-    if not at:
+    return at if at and _open(repo, at) else ""
+
+
+def may_not_push(repo: Path) -> str:
+    """Why this repository isn't pushed now, or ""."""
+    if _allowed_in_public():
         return ""
+    if at := open_to_all(repo):
+        return f"anyone can read {at}. Make it private, or set AGENT_PUSH_IN_PUBLIC=1"
+    at = _for_anyone(_git(repo, "remote", "get-url", "--push", "origin")[1])
+    if re.match(r"https://(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/", at, re.I) and at not in _OPEN:
+        return f"{at} did not say whether anyone can read it; asked again the next time"
+    return ""
+
+
+def _open(repo: Path, at: str) -> bool:
     when, is_open = _OPEN.get(at, (0.0, False))
     if time.time() - when > 86400:
+        _OPEN.pop(at, None)
+        answered = False
+        _, proxy = _git(repo, "config", "--get", "http.proxy")
         with tempfile.TemporaryDirectory(prefix="agent-ask-", ignore_cleanup_errors=True) as d:
-            env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, **GIT_ENV, "GIT_CONFIG_GLOBAL": os.devnull, "HOME": d, "USERPROFILE": d}
+            env = {**{k: v for k, v in keyless().items() if not k.startswith("GIT_")}, **GIT_ENV, "GIT_CONFIG_GLOBAL": os.devnull, "HOME": d, "USERPROFILE": d}
             try:
-                p = subprocess.run([GIT, "-c", "credential.helper=", "ls-remote", "-q", at, "HEAD"], cwd=d, env=env, stdin=subprocess.DEVNULL,
+                p = subprocess.run([GIT, "-c", "credential.helper=", *(["-c", f"http.proxy={proxy}"] if proxy else []), "ls-remote", "-q", at, "HEAD"], cwd=d, env=env, stdin=subprocess.DEVNULL,
                                    capture_output=True, timeout=60)
                 is_open = p.returncode == 0
+                answered = is_open or not re.search(rb"(?i)resolve host|failed to connect|timed out|connection|network", p.stderr)
             except (OSError, subprocess.TimeoutExpired):
                 is_open = False
-        _OPEN[at] = time.time(), is_open
-    return at if is_open else ""
+        if answered:                                 # else it is asked again the next time
+            _OPEN[at] = time.time(), is_open
+    return is_open
 
 
 def skip_oversized(repo: Path, limit: int | None = None) -> str:
@@ -196,7 +246,10 @@ def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, prog
     if code != 0:                          # a stale index.lock once hid four days behind "nothing new"
         return f"ADD FAILED: {out[-200:]}" + (f" ({cleared})" if cleared else "")
     step("credentials")
-    _, gate = refuse_staged(repo)          # between add and status: what it pulls must not be counted dirty
+    try:
+        _, gate = refuse_staged(repo)      # between add and status: what it pulls must not be counted dirty
+    except GateFailed as e:
+        return f"commit failed: {e}"
     step("size")
     try:
         big = skip_oversized(repo)
@@ -222,8 +275,8 @@ def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, prog
     if patient and time.time() < again:
         return ("committed, " if dirty else "") + f"{WAITS} until {time.strftime('%H:%M', time.localtime(again))} (failed {fails} times: {why})" + tail
     step("push")
-    if (at := open_to_all(repo)) and not _allowed_in_public():
-        return ("committed, " if dirty else "") + f"PUSH FAILED: not tried, because anyone can read {at}. Make it private, or set AGENT_PUSH_IN_PUBLIC=1" + tail
+    if why := may_not_push(repo):
+        return ("committed, " if dirty else "") + f"PUSH FAILED: not tried, because {why}" + tail
     code, out = _git(repo, "push", "-q", timeout=600)
     if code != 0:
         _failed_pushes[repo] = (fails + 1, time.time() + 60 * PUSH_AGAIN_MIN[min(fails, len(PUSH_AGAIN_MIN) - 1)], out[-100:])
@@ -233,7 +286,7 @@ def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, prog
 
 
 def _allowed_in_public() -> bool:
-    return paths.get("AGENT_PUSH_IN_PUBLIC", "0").strip().lower() in ("1", "true", "yes", "on")
+    return paths.ruled("AGENT_PUSH_IN_PUBLIC", "0").strip().lower() in ("1", "true", "yes", "on")
 
 
 def push_if_ahead(repo: Path) -> str:

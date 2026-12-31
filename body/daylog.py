@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import time
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -19,9 +20,14 @@ def _home() -> Path:
     return paths.home()
 
 
+def said(text: str) -> str:
+    """A line in what somebody said that looks like the head of an entry would be taken for one, in anybody's name."""
+    return re.sub(r"\n(\s*)(?=\*\*\d{1,2}:\d{2})", r"\n\1> ", text)
+
+
 def append(speaker: str, text: str, when: datetime | None = None) -> Path:
     when = when or datetime.now()
-    text = redacted((text or "").strip())      # this file is committed, and pushed
+    text = said(redacted((text or "").strip()))      # this file is committed, and pushed
     if len(text) > CAP:
         text = text[:CAP] + f" … [{len(text) - CAP} more chars not logged]"
     path = _home() / "memory" / f"{when.date().isoformat()}.md"

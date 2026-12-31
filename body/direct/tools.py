@@ -15,6 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .. import paths
 from ..machine import BASH, LINUX, QUIET, WINDOWS
 from ..procs import end_tree
 
@@ -22,7 +23,8 @@ SAYS = 30_000                    # characters of a command's output that are pas
 READS = 100_000                  # and of a file, at once
 LINES = 2000
 FOUND = 200
-SKIPPED = {".git", ".venv", "node_modules", "__pycache__"}
+SKIPPED = {".git", ".venv", "node_modules", "__pycache__", ".agent-keys"}
+KEYS = paths.with_keys()
 WAIT_S, WAIT_MOST_S = 600, 7200
 
 
@@ -165,7 +167,8 @@ class Tools:
         for d, dirs, names in os.walk(root):
             dirs[:] = [x for x in dirs if x not in SKIPPED]
             for n in names:
-                yield Path(d) / n
+                if Path(d) / n not in KEYS:
+                    yield Path(d) / n
 
     def _glob(self, pattern: str, path: str = "") -> str:
         root = self._at(path) if path else self.cwd
@@ -203,22 +206,29 @@ class Tools:
         import httpx
         if not re.match(r"https?://", url):
             raise Refused("the address has to begin with https:// or http://")
-        raw = bytearray()
-
-        def outside(request: httpx.Request) -> None:          # asked before each request, those a redirect leads to as well
-            _not_at_home(request.url.host)
-        with httpx.Client(follow_redirects=True, timeout=30, event_hooks={"request": [outside]}, headers={
-                "User-Agent": "Mozilla/5.0 (compatible; agent)"}) as c, c.stream("GET", url) as r:
+        raw, at = bytearray(), httpx.URL(url)
+        with httpx.Client(timeout=30, headers={"User-Agent": "Mozilla/5.0 (compatible; agent)"}) as c:
+            for _ in range(10):
+                r = _ask(c, at)
+                if not r.is_redirect:
+                    break
+                r.close()
+                at = at.join(r.headers["location"])
+                if at.scheme not in ("http", "https"):
+                    raise Refused(f"it leads on to {at}")
+            else:
+                raise Refused("it leads from one address to the next without end")
             kind = r.headers.get("content-type", "")
             if r.status_code >= 400:
-                raise Refused(f"{r.status_code} from {r.url}")
+                raise Refused(f"{r.status_code} from {at}")
             if kind and not re.search(r"text|json|xml|javascript|csv", kind):
                 raise Refused(f"that is {kind}, not text; download it with a shell command if you need it")
             for part in r.iter_bytes():
                 raw += part
                 if len(raw) > 5_000_000:
                     break
-            text, at = raw.decode(r.encoding or "utf-8", "replace"), r.url
+            text = raw.decode(r.encoding or "utf-8", "replace")
+            r.close()
         if "html" in kind or text.lstrip()[:200].lower().startswith(("<!doctype html", "<html")):
             from bs4 import BeautifulSoup
             page = BeautifulSoup(text, "html.parser")
@@ -247,14 +257,28 @@ class Tools:
         return f"(from {f}; paths in it start from its folder)\n\n{f.read_text(encoding='utf-8', errors='replace')}"
 
 
-def _not_at_home(host: str) -> None:
-    """A page must not be able to send the mind to this computer, its network, or the address where a cloud hands out keys."""
+def _ask(c, url):
+    """The request goes to the address that was looked at, not to the name: asked again, the name could mean another."""
+    import httpx
+    where, failed = _not_at_home(url.host), None
+    for ip in where:
+        try:
+            return c.send(c.build_request("GET", url.copy_with(host=ip), headers={"Host": url.netloc.decode("ascii")},
+                                          extensions={"sni_hostname": url.host}), stream=True)
+        except httpx.ConnectError as e:
+            failed = e
+    raise failed
+
+
+def _not_at_home(host: str) -> list[str]:
+    """Its addresses. A page must not be able to send the mind to this computer, its network, or the address where a cloud hands out keys."""
     try:
         found = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)}
     except OSError as e:
         raise Refused(f"{host} is not found ({e})") from e
     if near := [a for a in found if not a.is_global or a.is_multicast]:
         raise Refused(f"{host} is on this computer or its network ({near[0]}); WebFetch is for the web. If Operator has asked for this, use a shell command")
+    return [str(a) for a in sorted(found, key=lambda a: a.version)]
 
 
 def shortened(text: str, most: int) -> str:

@@ -16,7 +16,7 @@ from pathlib import Path
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from body import engines, paths  # noqa: E402
+from body import daylog, engines, paths  # noqa: E402
 
 HOME = paths.home()
 TEXT_CAP = 2000
@@ -65,7 +65,7 @@ def entries_for_day(day: date, found: list[tuple[type, Path]] | None = None) -> 
 def digest_lines(entries: list[tuple[datetime, str, str]]) -> str:
     """The entries as the digest writes them. A search before the night reads the same text, so a row made by day and
     the one the night makes are the same row."""
-    return "\n".join(f"**{ts.strftime('%H:%M:%S')}** — {who}: " + re.sub(r"\n{3,}", "\n\n", text) + "\n"
+    return "\n".join(f"**{ts.strftime('%H:%M:%S')}** — {who}: " + daylog.said(re.sub(r"\n{3,}", "\n\n", text)) + "\n"
                      for ts, who, text in entries)
 
 

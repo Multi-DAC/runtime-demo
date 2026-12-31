@@ -69,7 +69,7 @@ def load() -> Config:
         effort_conversation=e("EFFORT_CONVERSATION", "xhigh"),
         effort_drive=e("EFFORT_DRIVE", "high"),
         telegram_token=e("TELEGRAM_BOT_TOKEN", "").strip(),
-        telegram_chat_id=e("TELEGRAM_CHAT_ID", "").strip(),
+        telegram_chat_id=(paths.from_file().get("TELEGRAM_CHAT_ID") or e("TELEGRAM_CHAT_ID", "")).strip(),      # whose word counts
         quiet_start=int(e("QUIET_START_HOUR", "23")),
         quiet_end=int(e("QUIET_END_HOUR", "8")),
         breath_timeout_conversation=int(e("BREATH_TIMEOUT_CONVERSATION", "0")),  # 0 = no limit
