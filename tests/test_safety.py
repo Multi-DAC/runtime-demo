@@ -440,8 +440,12 @@ def test_a_key_in_a_message_or_a_name_is_not_pushed_either():
         run("commit", "-q", *how)
         said = sync.push_if_ahead(home)
         assert "not pushed" in said and named in said and key not in said, said
-        run("config", sync.PASSED, "HEAD")                                    # a person says that it is all right
+        run("config", sync.PASSED, "HEAD")                                    # would let through all that is to come, and so counts for nothing
+        assert "not pushed" in sync.push_if_ahead(home)
+        run("config", sync.PASSED, run("rev-parse", "HEAD").strip())          # a person says that this is all right
         assert sync.push_if_ahead(home) == "pushed 1 commit(s)"
+        run("commit", "-q", "--allow-empty", "-m", f"later {key}")
+        assert "not pushed" in sync.push_if_ahead(home)
     home, away = _with_remote()
     run("tag", "-a", "v1", "-m", key, at=home)
     run("config", "push.followTags", "true", at=home)
@@ -465,9 +469,29 @@ def test_a_branch_is_not_pushed_into_one_of_another_name():
     run("commit", "-q", "--allow-empty", "-m", "y")
     sync.push_if_ahead(home)
     assert run("rev-parse", main) == was == there(main)
-    run("checkout", "-q", "fix--track")
-    run("config", "push.default", "upstream")                                 # they want it so
+    run("checkout", "-q", main)
+    run("commit", "-q", "--allow-empty", "-m", "z")
+    for key, value in (("push.default", "nothing"), ("remote.origin.push", "refs/heads/*:refs/for/*")):
+        run("config", key, value)                                             # rules of their own, which the body doesn't know how to keep
+        assert "no telling where to" in sync.push_if_ahead(home) and there(main) == was
+        run("config", "--unset", key)
+    run("remote", "add", "fork", str(_with_remote()[1]))
+    run("config", "remote.pushDefault", "fork")
+    run("config", "push.default", "upstream")
+    assert "no telling where to" in sync.push_if_ahead(home)                  # git refuses that, too
+    run("config", "--unset", "remote.pushDefault")
+    run("checkout", "-q", "fix--track")                                       # they want it so
     assert sync.push_if_ahead(home) == "pushed 1 commit(s)" and there(main) == run("rev-parse", "HEAD")
+
+
+def test_a_tag_of_the_same_name_does_not_mislead_a_push():
+    home, away = _with_remote()
+    run = lambda *a, at=home: subprocess.run([GIT, "-C", str(at), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True).stdout.decode().strip()  # noqa: E731
+    main = run("symbolic-ref", "--short", "HEAD")
+    run("tag", main)
+    run("commit", "-q", "--allow-empty", "-m", "x")
+    assert sync.push_if_ahead(home) == "pushed 1 commit(s)"
+    assert run("for-each-ref", "--format=%(refname) %(objectname)", at=away) == f"refs/heads/{main} {run('rev-parse', 'HEAD')}"
 
 
 def test_only_the_commit_that_was_looked_at_is_pushed():
@@ -680,6 +704,16 @@ def test_what_was_tested_is_told_of_even_when_the_body_ends_after_the_commit():
     assert [r[:2] for r in go()] == [(pid, True)] and proposals.find(cfg.home, pid).parent.name == "applied" and len(told) == 1
     log = subprocess.run([GIT, "-C", str(cfg.runtime), "log", "--format=%s"], capture_output=True, text=True).stdout
     assert log.count(pid) == 1 and go() == [] and not list((cfg.state_dir / "applying").iterdir())
+    # a person who went on from there keeps what they did
+    cfg, pid, told, go = _approved("pass")
+    with mock.patch.object(apply, "_finish", mock.Mock(side_effect=Dead)):
+        try:
+            go()
+        except Dead:
+            pass
+    (cfg.runtime / "hooks" / "guard.py").write_text("newer\n", encoding="utf-8")
+    subprocess.run([GIT, "-C", str(cfg.runtime), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "by hand"], check=True)
+    assert [r[:2] for r in go()] == [(pid, True)] and (cfg.runtime / "hooks" / "guard.py").read_text() == "newer\n"
 
 
 def test_a_note_that_can_not_be_read_loses_no_original():

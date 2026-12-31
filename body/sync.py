@@ -31,7 +31,7 @@ PUSH_AGAIN_MIN = (0, 5, 15, 60, 240)   # minutes after the first, second, ... fa
 _OPEN: dict[str, tuple[float, bool]] = {}      # address -> (when it was asked, whether anyone can read it)
 _failed_pushes: dict[Path, tuple[int, float, str]] = {}      # repository -> (in a row, when to try again, why)
 _looked: dict[Path, str] = {}                  # repository -> the last commit that was looked through, with all before it
-PASSED = "agent.passed"           # a repository's own setting: the commit up to which a person has looked at what the gate found
+PASSED = "agent.passed"           # a repository's own setting: the id of the commit up to which a person has looked at what the gate found
 
 
 def git_running() -> bool | None:
@@ -131,16 +131,17 @@ def uncommitted(repo: Path) -> dict[str, str] | None:
 def _goes_to(repo: Path) -> tuple[str, str, str, bool]:
     """(the remote that this branch is pushed to, the branch, its full name there, whether that is written down). The body names them all when it pushes,
     so that what was looked at is what git does. The remote is "" when there is none, or no telling which: a plain `git push` would refuse, too."""
-    branch = _git(repo, "symbolic-ref", "-q", "--short", "HEAD")[1]
+    branch = _git(repo, "symbolic-ref", "-q", "HEAD")[1].removeprefix("refs/heads/")          # --short says heads/main when a tag is called main, too
     code, out = _git(repo, "for-each-ref", "--format=%(push:remotename)|%(upstream:remotename)|%(upstream:remoteref)", f"refs/heads/{branch}") if branch else (1, "")
     push, follows, ref = (out.split("|") + ["", "", ""])[:3] if code == 0 else ("", "", "")
     names = _git(repo, "remote")[1].split()
     remote = push or follows or ("origin" if "origin" in names else names[0] if len(names) == 1 else "")
     same = f"refs/heads/{branch}"
-    if not branch or remote == ".":
-        return "", branch, same, bool(follows)
+    how = _git(repo, "config", "--get", "push.default")[1] or "simple"
+    if not branch or remote == "." or how == "nothing" or how in ("upstream", "tracking") and follows and remote != follows \
+            or remote and _git(repo, "config", "--get-all", f"remote.{remote}.push")[1]:
+        return "", branch, same, False                               # or its owner has rules of their own for it
     if ref and remote == follows and ref != same:                    # git checkout -b fix origin/main: `fix` follows main, and is not to become it
-        how = _git(repo, "config", "--get", "push.default")[1] or "simple"
         return remote if how in ("upstream", "tracking", "current") else "", branch, same if how == "current" else ref, True
     return remote, branch, same, bool(follows)
 
@@ -176,13 +177,13 @@ def push(repo: Path) -> tuple[bool, str]:
     if not remote:
         if known:
             return False, f"not tried: {branch} follows a branch of another name. Push it once by hand (git push -u <remote> {branch})"
-        return False, "not tried: there is no telling where to. Check out a branch, and name its remote (git push -u <remote> <branch>)"
+        return False, "not tried: there is no telling where to. Check out a branch, and name its remote (git push -u <remote> <branch>), or push it by hand"
     if why := may_not_push(repo):
         return False, f"not tried, because {why}"
     try:
         tip = _git(repo, "rev-parse", "HEAD")[1]
         seen = [_looked[repo]] if repo in _looked else []
-        if passed := _git(repo, "config", "--get", PASSED)[1]:
+        if re.fullmatch(r"[0-9a-f]{7,64}", passed := _git(repo, "config", "--local", "--get", PASSED)[1]):         # not HEAD, which would let through all to come
             seen += [_git(repo, "rev-parse", "-q", "--verify", f"{passed}^{{commit}}")[1]]
         seen = [*filter(None, seen)]
         found = in_outgoing(repo, tip, [remote], seen)

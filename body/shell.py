@@ -365,8 +365,8 @@ class _Scanner:
             elif c == "&":
                 self.end_stmt()
                 self.i += 1
-            elif c == "(" and bash and self.buf and self.buf[-1] in tuple("!?*+@") and any(w.text not in PREFIXES for w in self.words):
-                k = self._matching(self.i + 1)               # rm -rf !(this|that)
+            elif c == "(" and bash and self.buf and self.buf[-1] in tuple("!?*+@") and any(w.text not in PREFIXES and w.text not in ("time", "-p", "coproc") for w in self.words):
+                k = self._matching(self.i + 1)               # rm -rf !(this|that). But time !(this) runs it
                 self._literal_or_nested(s[self.i + 1:k]) if "$(" in s[self.i:k] or "`" in s[self.i:k] else self._add(s[self.i:k + 1])
                 self.i = k + 1
             elif c == "(" and ps and (self.started or self.words):

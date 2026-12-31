@@ -62,7 +62,7 @@ A proposal that touches the guard, the approvals, the engines or the tests says 
 - The body's own keys are in a file outside both trees. Nothing the body runs is given them: no program, git, test or script.
 - Clerical sessions have a separate guard: no shell at all, reads only in the home, and writes only into their output folders.
 - A credential gate runs between `git add` and `git commit` on both automatic commit paths. It unstages a file whose purpose is to hold a credential, or that holds one of the body's keys and can't be cleaned, takes out of the committed copy what can only be one, and reports what looks like one. If it can't run, there is no commit. Most of what looks like a credential in an agent's notes is not one, and a gate that dropped every such file would lose the agent's memory.
-- Before each push the same look goes through every commit that the remote doesn't have yet, since the agent commits too. The runtime names the remote and the branch itself, so that what was looked at is what is pushed.
+- Before each push the same look goes through every commit that the remote doesn't have yet, since the agent commits too. The runtime names the commit, the remote and the branch itself, so that what was looked at is what is pushed. It goes where a plain `git push` would, or nowhere; only a new branch is published under its own name without being asked, since a home's first push is one.
 - A size gate leaves oversized files out of commits, so one large download cannot block every later push.
 
 ## Resilience
