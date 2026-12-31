@@ -18,6 +18,7 @@ all free to delete; their parents are not. A path is judged twice, as written an
 from __future__ import annotations
 
 import fnmatch
+import glob
 import os
 import re
 import unicodedata
@@ -82,7 +83,30 @@ def under(p: str, root: str) -> bool:
     return p == root or p.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def elsewhere(path: str) -> bool:
+    """Whether the path names another computer. The guard never looks there: asking is a sign-in, to a name that may only be a piece of
+    some text (grep "\\\\title"), and it takes seconds."""
+    if not WINDOWS or not (at := unmasked(str(path)).replace("/", "\\")).startswith("\\\\"):
+        return False
+    ours = (os.environ.get(n, "").replace("/", "\\") for n in ("AGENT_HOME", "AGENT_RUNTIME", "AGENT_STATE_DIR", "USERPROFILE"))
+    return at.split("\\")[2].lower() not in {p.split("\\")[2].lower() for p in ours if p.startswith("\\\\")}
+
+
+def there(path: str) -> bool:
+    return not elsewhere(path) and os.path.exists(path)
+
+
+def is_folder(path: str) -> bool:
+    return not elsewhere(path) and os.path.isdir(path)
+
+
+def matches(pattern: str) -> list[str]:
+    return [] if elsewhere(pattern) else glob.glob(pattern, include_hidden=True)
+
+
 def _children(d: str) -> list[str]:
+    if elsewhere(d):
+        return []
     try:
         return [os.path.join(d, n) for n in os.listdir(d)]
     except OSError:
@@ -114,7 +138,7 @@ def kept(path: str, home: str) -> str | None:
 def kept_inside(path: str, home: str, source: str | None = None) -> str | None:
     """What of those a folder put at `path` would replace: all it holds, or only what `source`, which goes there, has."""
     for k, what in _kept(home):
-        if under(k, path) and k != path and (source is None or os.path.exists(os.path.join(source, k[len(path):].lstrip(os.sep)))):
+        if under(k, path) and k != path and (source is None or there(os.path.join(source, k[len(path):].lstrip(os.sep)))):
             return what
     return None
 
@@ -173,6 +197,8 @@ def real(path: str, through_last: bool) -> str:
     """Where `path` really is. A path ending in a separator goes through its last component too, as
     `rm -rf link/` does; otherwise a link at the end is the link itself, which deletes remove harmlessly."""
     path = unmasked(path)
+    if elsewhere(path):
+        return os.path.normpath(path)
     if through_last:
         return os.path.realpath(path)
     parent, name = os.path.split(path.rstrip("\\/" if WINDOWS else "/"))
