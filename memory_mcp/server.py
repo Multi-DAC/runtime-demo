@@ -1,8 +1,8 @@
-"""Agent's own tools, served over MCP (stdio) into each Claude Code session.
+"""Agent's own tools, served over MCP (stdio) into each session, whichever CLI runs it.
 
 Tools: search_memory, recall_day, timeline, remember, send_telegram, body_status, wake_me, wake_on,
 calibrate_usage, propose (from the workshop too), and the rest below.
-Started by Claude Code from config/mcp.json; one process per session.
+Started by the CLI from what Engine.files() makes of config/mcp.json; one process per session.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import re
 import sys
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parent.parent
@@ -21,11 +21,12 @@ sys.path.insert(0, str(RUNTIME))
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
-from body.config import FABLE, OPUS  # noqa: E402
+from body import engines, paths  # noqa: E402
 from body.store import read_json, write_json  # noqa: E402
 from memory_mcp import embed, index  # noqa: E402
 
 mcp = FastMCP("agent")
+NEAR = 4                   # memories shown after a correction, to be looked at again
 PUBLISH_DEADLINE_S = 240   # publish() answers by then even if git has not; the daily log records how git ends
 
 
@@ -129,9 +130,24 @@ def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "
     qs = [q.strip() for q in questions.splitlines() if q.strip()]
     item_id = index.remember(text, kind=kind, keywords=kws, supersedes=olds, feeling=feeling, questions=qs,
                              learned_from=who)
+    near = _still_true(text, item_id, olds) if olds else ""
     return (f"Remembered as {item_id} (memory/items/{item_id}.json), learned from {who}"
             + (f", superseding {', '.join(olds)}" if olds else "")
-            + (f", with {len(qs)} questions" if qs else "") + ".")
+            + (f", with {len(qs)} questions" if qs else "") + "." + near)
+
+
+def _still_true(text: str, item_id: str, olds: list[str]) -> str:
+    """A correction seldom reaches only the item it names: others were written from the old fact. These are the nearest
+    ones, so that whoever makes the correction, and knows why, can look at them now rather than meet them as true later."""
+    try:
+        rows = [r for r in index.search(text, k=12, sources=["item"])
+                if r["ref"] not in (item_id, *olds) and not r.get("superseded_by")][:NEAR]
+    except Exception:  # noqa: BLE001 — the memory is written; this is a courtesy
+        return ""
+    if not rows:
+        return ""
+    return ("\nThe memories nearest to it, which may rest on what you just corrected. Read them; supersede or forget those that no "
+            "longer hold:\n" + "\n".join(f"- {r['ref']} ({r['date']}): {' '.join(r['text'].split())[:240]}" for r in rows))
 
 
 @mcp.tool()
@@ -145,7 +161,7 @@ def forget(item_id: str, reason: str = "") -> str:
 @mcp.tool()
 def screenshot() -> str:
     """Look at the screen: captures every monitor to a PNG under the body's state folder and returns the
-    path, which you can open with the Read tool. Ephemeral; copy it into your home if you want to keep it.
+    path, which you can open with your file reader. Ephemeral; copy it into your home if you want to keep it.
     If the desktop is locked, the capture is the lock screen."""
     from body.config import load
     cfg = load()
@@ -161,14 +177,14 @@ def screenshot() -> str:
     return f"{path} ({img.width}x{img.height}, {path.stat().st_size // 1024} KB)"
 
 
-MINDS = {"fable": FABLE, "opus": OPUS}
+ENGINE = engines.active()
+MINDS = ENGINE.minds
 
 
-@mcp.tool()
-def set_model(mind: str) -> str:
-    """Choose which mind your own breaths use from the next breath on: 'opus' (Opus 5.6, the default) or 'fable',
+@mcp.tool(description=f"""Choose which mind your own breaths use from the next breath on: {", ".join(f"'{k}' ({v})" for k, v in MINDS.items()) or "a model's full name"},
     or 'default' to return to the body's setting. Subagents are unaffected (you name their model when you
-    spawn them). Housekeeping processes are not you and are not affected."""
+    spawn them). Housekeeping processes are not you and are not affected.""")
+def set_model(mind: str) -> str:
     from body.config import load
     cfg = load()
     p = cfg.state_dir / "model.json"
@@ -176,10 +192,11 @@ def set_model(mind: str) -> str:
     if m in ("default", "", "auto"):
         p.unlink(missing_ok=True)
         return f"Back to the body's default ({cfg.self_model})."
-    if m not in MINDS:
-        return f"Unknown mind {mind!r}; choose fable, opus, or default."
-    p.write_text(json.dumps({"model": MINDS[m], "set_at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
-    return f"Your breaths use {MINDS[m]} from the next one on."
+    if MINDS and m not in MINDS:
+        return f"Unknown mind {mind!r}; choose {', '.join(MINDS)}, or default."
+    name = MINDS.get(m, mind.strip())
+    p.write_text(json.dumps({"model": name, "engine": ENGINE.name, "set_at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
+    return f"Your breaths use {name} from the next one on."
 
 
 def _speech(text: str) -> str:
@@ -376,7 +393,7 @@ def propose(title: str, body: str, needs: str = "operator", from_workshop: bool 
     named after the proposal id, at their runtime-relative paths: e.g. proposals/runtime/<id>/body/scheduler.py.
     After `ok`, the body copies them in, runs its tests, commits as you, and restarts; if the tests fail it
     restores the originals and tells you both. `needs` is 'operator' (default) or a short note of who else.
-    `from_workshop=True` takes the change from your workshop instead (C:\\Users\\user\\agent-scratch\\runtime-workshop,
+    `from_workshop=True` takes the change from your workshop instead (AGENT_WORKSHOP,
     a clone of the runtime that is yours to edit and test): every file you changed there is copied into the
     folder, a diff goes beside the proposal as <id>.diff, and the workshop's tests run first; if they fail,
     or the live body changed a file you changed too, nothing is proposed and you are told why."""
@@ -655,7 +672,7 @@ def body_status() -> str:
     bp = breath_pid()
     lines.append("YOUR PROCESSES (never kill these): "
                  f"body python pid {body_pid} ({'alive' if body_pid and _pid_alive(body_pid) else 'NOT RUNNING'}) · "
-                 f"this breath claude.exe pid {bp if bp else 'not found (terminal session?)'} · "
+                 f"this breath ({ENGINE.cli}) pid {bp if bp else 'not found (terminal session?)'} · "
                  f"this tool server pid {os.getpid()}. Restart via restart_body; rotate via rotate_session.")
     hb = cfg.state_dir / "heartbeat.json"
     if hb.exists():
@@ -683,7 +700,9 @@ def body_status() -> str:
             per_turn = int(row[0] or 0) // max(1, int(row[4] or 1))
             lines.append(f"context: the last breath ({row[3]}, {row[2][11:16]}) read ≈{per_turn:,} cached tokens per turn "
                          f"over {row[4] or 1} turn(s); "
-                         f"auto-compaction at {cfg.autocompact} tokens. Rotate when it feels heavy; compaction happens on its own.")
+                         + (f"this session is closed, after a handoff, at {cfg.rotate_at_tokens:,} tokens. " if cfg.rotate_at_tokens else
+                            f"auto-compaction at {cfg.autocompact} tokens. " if ENGINE.name == "claude_code" else "")
+                         + "Rotate when it feels heavy; compaction happens on its own.")
     except Exception:  # noqa: BLE001
         pass
     for flag in ("rotate_requested.json", "restart_requested.json"):
@@ -713,7 +732,7 @@ def body_status() -> str:
     if drafts.exists():
         n = len([p for p in drafts.iterdir() if p.is_dir() and (p / "SKILL.md").exists()])
         if n:
-            lines.append(f"skill drafts awaiting your review: {n} in tools/skill-drafts/ (move the ones you want into .claude/skills/)")
+            lines.append(f"skill drafts awaiting your review: {n} in tools/skill-drafts/ (move the ones you want into {ENGINE.skills_dir}/)")
     ep = cfg.state_dir / "effort.json"
     if ep.exists():
         try:
@@ -762,9 +781,9 @@ if __name__ == "__main__":
     # starts its worker threads deadlocks on Windows, and the server then never answers `initialize`.
     # Loading on the first search hangs too. Once mcp.run() starts, the stdio reader thread sits in ucrt read() on
     # stdin, and a DLL loading meanwhile (OpenBLAS's init, inside numpy's import) waits on a ucrt lock that the
-    # reader holds until the next byte arrives; Claude Code sends nothing while it awaits the answer.
+    # reader holds until the next byte arrives; the CLI sends nothing while it awaits the answer.
     # Loading before run(), on the main thread, cures the hang but puts the load in front of `initialize`, which
-    # on a cold start is long enough to hit Claude Code's connect timeout.
+    # on a cold start is long enough to hit the CLI's connect timeout.
     # So this process loads none of it. The dense model lives in a worker process (dense_worker.py), spawned here
     # before run() in a kill-on-close job, with the threads that talk to it; search waits for it to be ready, at most
     # dense_client.READY_WAIT_S, and is lexical otherwise, saying so in search_memory's header.
@@ -774,5 +793,9 @@ if __name__ == "__main__":
     except Exception:  # noqa: BLE001
         pass
     from memory_mcp import dense_client
-    embed.REMOTE = dense_client.start(index.DB.parent, index.DB, RUNTIME / "state" / "dense-worker.log")
+    embed.REMOTE = dense_client.start(index.DB.parent, index.DB, paths.state() / "dense-worker.log")
+    try:           # the body looks for this after each breath (Body.tools_were_there)
+        write_json(paths.state() / "tool_server.json", {"pid": os.getpid(), "at": datetime.now().isoformat(timespec="seconds")})
+    except OSError:
+        pass
     mcp.run()

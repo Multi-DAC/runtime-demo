@@ -1,0 +1,71 @@
+"""Where things are. Hooks and tools read this in processes of their own, so it needs only the standard library.
+
+A value comes from the environment, then from the runtime's .env, then from the default. The body hands every breath
+its paths in the environment; a session opened at the terminal has only the .env."""
+from __future__ import annotations
+
+import os
+import re
+from functools import lru_cache
+from pathlib import Path
+
+RUNTIME = Path(__file__).resolve().parent.parent
+ENV_FILE = Path(os.environ.get("AGENT_ENV_FILE") or RUNTIME / ".env")      # the tests name one that isn't there
+_LINE = re.compile(r"""\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(?:(["'])(.*?)\2\s*(?:\#.*)?|(.*?)(?:\s+\#.*)?|\#.*)\s*""")
+
+
+@lru_cache(maxsize=1)
+def _dotenv() -> dict[str, str]:
+    out = {}
+    try:
+        lines = ENV_FILE.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return out
+    for ln in lines:
+        m = _LINE.fullmatch(ln)
+        if m:
+            out[m.group(1)] = (m.group(3) if m.group(2) else m.group(4) or "").strip()        # a backslash is a backslash
+    return out
+
+
+def load_env() -> None:
+    """Put the .env into this process's environment. What is there already wins, even when it is empty."""
+    for k, v in _dotenv().items():
+        os.environ.setdefault(k, v)
+
+
+def get(name: str, default: str = "") -> str:
+    return os.environ.get(name) or _dotenv().get(name) or default
+
+
+def _at(name: str, *parts: str) -> Path:
+    return Path(get(name, str(Path.home().joinpath(*parts))))
+
+
+def home() -> Path:
+    """The self tree."""
+    return _at("AGENT_HOME", "agent")
+
+
+def runtime() -> Path:
+    return Path(get("AGENT_RUNTIME", str(RUNTIME)))
+
+
+def state() -> Path:
+    return Path(get("AGENT_STATE_DIR", str(runtime() / "state")))
+
+
+def repos() -> Path:
+    return _at("AGENT_REPOS", "agent-repos")
+
+
+def archive() -> Path:
+    return _at("AGENT_ARCHIVE", "old-runtime")
+
+
+def postbox() -> Path:
+    return _at("AGENT_POSTBOX", "Inbox", "Agent")
+
+
+def workshop() -> Path:
+    return _at("AGENT_WORKSHOP", "agent-scratch", "runtime-workshop")

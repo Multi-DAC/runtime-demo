@@ -1,11 +1,11 @@
 """How much of the week's limit is used, and what the work cost.
 
-The meter  Claude Code prints Anthropic's own figure for the account into every breath's stream, once at the start
-           and again when it moves ({"type": "rate_limit_event", ...}). It is what Operator's usage screen shows: the
+The meter  Where the CLI prints the provider's own figure for the account into a breath's stream, as Claude Code does,
+           once at the start and again when it moves, the engine passes it on (note_meter). It is what Operator's usage screen shows: the
            whole account, his own use included, against the limit as it is now, so a doubled week or a reset he
            presses is in it. The body keeps the last one and a log of the changes in state/usage_now.json.
            An estimate from the costs alone can be far out; this figure can't.
-The costs   Claude Code's own API-price figures (total_cost_usd): a measure of which work is dear, not a bill.
+The costs   the CLI's own API-price figures, where it gives any: a measure of which work is dear, not a bill.
   breaths  body.db. Its cost_usd is the SESSION'S running total (it climbs breath by breath and starts
            again with each session), so one breath's cost is the rise over the breath before it.
   lanes    each detached lane's result line, dated by when it was written. A lane that was stopped, or is
@@ -35,19 +35,13 @@ KEEP = timedelta(days=15)
 JITTER = 3      # points: processes side by side each print the figure they last heard, so it can step back a little
 
 
-def note_meter(state_dir: Path, ev: dict, at: datetime | None = None) -> None:
-    """Keep what a `rate_limit_event` says about the week. An event without the week's share changes nothing."""
-    info = ev.get("rate_limit_info") or {}
-    week = (info.get("unifiedWindows") or {}).get("seven_day") or {}
-    if not isinstance(week.get("utilization"), (int, float)):
-        return
+def note_meter(state_dir: Path, pct: float, resets: float | None = None, status: str | None = None, at: datetime | None = None) -> None:
+    """Keep what an engine heard about the week: percent used, when it resets (a timestamp), and the account's status."""
     at = (at or datetime.now()).replace(microsecond=0)
-    pct = round(week["utilization"] * 100, 1)
-    resets = week.get("resetsAt") or week.get("resets_at")
     log = [r for r in read_json(state_dir / NOW, {}).get("log", []) if datetime.fromisoformat(r[0]) > at - KEEP]
     if not log or log[-1][1] != pct:
         log.append([at.isoformat(), pct])
-    write_json(state_dir / NOW, {"at": at.isoformat(), "pct": pct, "status": week.get("status") or info.get("status"),
+    write_json(state_dir / NOW, {"at": at.isoformat(), "pct": pct, "status": status,
                                  "resets": datetime.fromtimestamp(resets).isoformat() if resets else None, "log": log})
 
 
@@ -68,7 +62,7 @@ def meter(state_dir: Path, now: datetime) -> str:
         if top is not None and datetime.fromisoformat(t) > since:
             rose += pct if reset else max(0.0, pct - top)
         top = pct if reset or top is None else max(top, pct)
-    line = f"Operator's meter: {m['pct']:g}% of the week used (Anthropic's figure, {at:%a %H:%M}, the whole account)"
+    line = f"Operator's meter: {m['pct']:g}% of the week used (the provider's figure, {at:%a %H:%M}, the whole account)"
     if resets:
         line += f", resets {resets:%a %m-%d %H:%M}"
     line += f"; it rose {rose:g} points in the last 24 hours"

@@ -1,11 +1,10 @@
 """Operator's messages reach a breath that is already running.
 
-A message that arrives mid-breath would otherwise wait for the breath to end, and a breath can last an hour. Claude
-Code reads a second user message between two tool calls when its input is a stream, so the body holds that stream open
-and passes the message in.
+A message that arrives mid-breath would otherwise wait for the breath to end, and a breath can last an hour. Where
+the engine can take a second message between two tool calls (Can.hears), the body passes it in. On the others it waits.
 
 What counts as answered is measured, never assumed:
-  - the CLI echoes each message at the moment the mind reads it (--replay-user-messages); until then it is unread;
+  - the CLI says at which moment the mind reads each message; until then it is unread;
   - in a reply to Operator, the final text is delivered, so it answers everything read before it;
   - in a drive, the final text goes to the log only, so a message is answered when a send_telegram or send_voice
     that came after the reading reports it was sent.
@@ -14,7 +13,6 @@ message can therefore be answered late, but not lost.
 """
 from __future__ import annotations
 
-import json
 import re
 import threading
 import uuid
@@ -28,12 +26,6 @@ IN_A_DRIVE = ("(This reached you mid-breath. Your final text in this breath goes
               "you send nothing, the message comes back as its own breath when this one ends.)")
 IN_A_REPLY = ("(This reached you while you were answering him. Your final text goes to him and is the answer to this "
               "message too. If the work still has long to run, send him a short word with send_telegram first.)")
-
-
-def user_line(text: str, uid: str) -> bytes:
-    """One message in the CLI's stream-json input. json.dumps keeps it on one line whatever the text holds."""
-    return (json.dumps({"type": "user", "uuid": uid,
-                        "message": {"role": "user", "content": [{"type": "text", "text": text}]}}) + "\n").encode("utf-8")
 
 
 @dataclass

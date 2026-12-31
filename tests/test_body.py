@@ -158,7 +158,7 @@ def _judge(tool: str, cmd: str):
     import guard
     home = _stage() / "agent"
     with mock.patch.dict(os.environ, _stage_env()), mock.patch.object(guard, "HOME", home):
-        return guard.shell_reason(_staged(cmd), tool, str(home))
+        return guard.shell_reason(_staged(cmd), "ps" if tool == "PowerShell" else "bash", str(home))
 
 
 def test_guard_reads_the_other_ways_of_deleting():
@@ -469,7 +469,9 @@ def _fake_body():
                   telegram_token="", telegram_chat_id="", conversation_grace_s=2,
                   postbox=d / "postbox")          # not made here: a test that wants the post box makes the folder
     (d / "state").mkdir(exist_ok=True)
-    return Body(cfg)
+    b = Body(cfg)
+    b.install_guard()          # as the body does when it starts
+    return b
 
 
 class _FakeTg:
@@ -1269,7 +1271,7 @@ def test_settle_proposal_tool():
 
 
 class _FakeClaude:
-    """Stands in for subprocess.run: replies in order, recording how the session was addressed."""
+    """Stands in for base.run_once: replies in order, recording how the session was addressed."""
 
     def __init__(self, *replies):
         self.replies, self.calls, self.sids = list(replies), [], []
@@ -1305,20 +1307,21 @@ def test_the_hit_your_limit_wording_is_a_cap():
     """The CLI says "You've hit your Fable limit · resets 6pm (…)" in a JSON result with is_error and subtype "success".
     Read as an ordinary failure, it would get no try on the fallback mind."""
     from body import session as S
+    from body.engines.claude_code import ClaudeCode
     seen = ("You've hit your Fable limit · resets 6pm (UTC). Switch to another model, or manage usage "
             "credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.")
     for text in (seen, "You've hit your limit · resets 3am (UTC)",
                  "You've hit your weekly limit", "Claude usage limit reached. Your limit will reset at 11am."):
-        assert S.CAP_RE.search(text), text
+        assert ClaudeCode.CAP.search(text), text
     for text in ("Error: ENOENT: no such file or directory", "Tool failed with exit code 1",
                  "No conversation found with session ID x", "the hit list is limited to five"):
-        assert not S.CAP_RE.search(text), text
+        assert not ClaudeCode.CAP.search(text), text
     with tempfile.TemporaryDirectory() as tmp:
-        s, real = _session(tmp), S.subprocess.run
+        s, real = _session(tmp), S.engines.base.run_once
         capped = (1, json.dumps({"result": seen, "is_error": True, "subtype": "success", "session_id": "x"}), "")
         failed = (1, json.dumps({"result": "Tool failed with exit code 1", "is_error": True,
                                  "subtype": "error_during_execution", "session_id": "x"}), "")
-        S.subprocess.run = _FakeClaude(capped, failed)
+        S.engines.base.run_once = _FakeClaude(capped, failed)
         try:
             try:
                 s.breathe("hello", kind="telegram", label="m1")
@@ -1333,14 +1336,14 @@ def test_the_hit_your_limit_wording_is_a_cap():
             except S.BreathError:
                 pass
         finally:
-            S.subprocess.run = real
+            S.engines.base.run_once = real
 
 
 def test_a_cap_on_a_new_sessions_first_breath_does_not_wedge_it():
     from body import session as S
     with tempfile.TemporaryDirectory() as tmp:
-        s, real = _session(tmp), S.subprocess.run
-        S.subprocess.run = fake = _FakeClaude(_FakeClaude.CAP, _FakeClaude.ok())
+        s, real = _session(tmp), S.engines.base.run_once
+        S.engines.base.run_once = fake = _FakeClaude(_FakeClaude.CAP, _FakeClaude.ok())
         try:
             try:
                 s.breathe("hello", kind="telegram", label="m1")
@@ -1357,7 +1360,7 @@ def test_a_cap_on_a_new_sessions_first_breath_does_not_wedge_it():
             assert fake.sids[0] != fake.sids[1], "the retry must not re-use the refused session"
             assert s.state["breaths"] == 1
         finally:
-            S.subprocess.run = real
+            S.engines.base.run_once = real
 
 
 def test_b_a_session_stranded_before_its_first_breath_heals_itself():
@@ -1366,29 +1369,29 @@ def test_b_a_session_stranded_before_its_first_breath_heals_itself():
     from body import session as S
     with tempfile.TemporaryDirectory() as tmp:
         s = _session(tmp, id="9b764e71-17a8-46ae-b314-dfcad28ee591", created=False, breaths=0)
-        real = S.subprocess.run
-        S.subprocess.run = fake = _FakeClaude(_FakeClaude.IN_USE, _FakeClaude.ok())
+        real = S.engines.base.run_once
+        S.engines.base.run_once = fake = _FakeClaude(_FakeClaude.IN_USE, _FakeClaude.ok())
         try:
             assert s.breathe("hello", kind="telegram", label="m2").ok
             assert fake.calls == ["--session-id", "--session-id"]
             assert s.state["id"] != "9b764e71-17a8-46ae-b314-dfcad28ee591"
             assert s.state["created"] is True and s.state["breaths"] == 1
         finally:
-            S.subprocess.run = real
+            S.engines.base.run_once = real
 
 
 def test_c_a_session_with_breaths_behind_it_is_resumed_not_discarded():
     from body import session as S
     with tempfile.TemporaryDirectory() as tmp:
         s = _session(tmp, id="abc", created=False, breaths=9)
-        real = S.subprocess.run
-        S.subprocess.run = fake = _FakeClaude(_FakeClaude.IN_USE, _FakeClaude.ok())
+        real = S.engines.base.run_once
+        S.engines.base.run_once = fake = _FakeClaude(_FakeClaude.IN_USE, _FakeClaude.ok())
         try:
             assert s.breathe("hello", kind="telegram", label="m3").ok
             assert fake.calls == ["--session-id", "--resume"]
             assert s.state["id"] == "abc" and s.state["breaths"] == 10
         finally:
-            S.subprocess.run = real
+            S.engines.base.run_once = real
 
 
 def test_body_secrets_does_not_shadow_the_stdlib_when_main_runs_as_a_script():
@@ -1561,8 +1564,9 @@ def test_orientation_after_compaction_points_at_the_handoff_instead_of_repeating
 
 
 def test_auto_memory_is_mirrored_into_the_self_tree():
-    from body.sync import auto_memory_dir, mirror_auto_memory
-    assert auto_memory_dir(Path(r"C:\Users\user\agent")).parts[-3:] == ("projects", "C--Users-user-agent", "memory")
+    from body.engines.claude_code import ClaudeCode
+    from body.sync import mirror_auto_memory
+    assert ClaudeCode.memory_dir(Path(r"C:\Users\user\agent")).parts[-3:] == ("projects", "C--Users-user-agent", "memory")
     src, home = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
     (src / "MEMORY.md").write_text("- [a](a.md)\n", encoding="utf-8")
     (src / "a.md").write_text("lesson a", encoding="utf-8")
@@ -1581,8 +1585,8 @@ def test_auto_memory_is_mirrored_into_the_self_tree():
 def test_prune_removes_only_transcripts_no_model_answered():
     import os
     from dataclasses import replace
-    from body import housekeeping
     from body.config import load
+    from body.engines.claude_code import ClaudeCode
     home, projects, state = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
     folder = projects / __import__("re").sub(r"[^A-Za-z0-9]", "-", str(home))
     folder.mkdir()
@@ -1602,7 +1606,7 @@ def test_prune_removes_only_transcripts_no_model_answered():
             t = now.timestamp() - 2 * 3600
             os.utime(folder / f"{name}.jsonl", (t, t))
     cfg = replace(load(), home=home, state_dir=state)
-    assert housekeeping.prune_cap_transcripts(cfg, projects, now) == "removed 1 refused-session transcript(s)"
+    assert ClaudeCode(cfg).prune(now, projects) == "removed 1 refused-session transcript(s)"
     assert sorted(p.stem for p in folder.glob("*.jsonl")) == ["fresh", "nothing", "open", "real"]
     assert not (folder / "capped").exists()
 
@@ -1993,7 +1997,8 @@ def test_guard_protects_the_body_its_supervisor_and_the_tool_servers():
     procs.created = lambda pid: None                 # start times unknown: every python child is protected
     guard.RUNTIME = d
     try:
-        roles = guard._own_pids()
+        with __import__("unittest.mock").mock.patch.dict(__import__("os").environ, {"AGENT_STATE_DIR": str(d / "state")}):
+            roles = guard._own_pids()
     finally:
         procs.snapshot, procs.ancestors, procs.created, guard.RUNTIME = real_snap, real_anc, real_born, real_rt
     assert roles[300] == "the body" and roles[200] == "the body's supervisor" and 100 not in roles
@@ -2024,7 +2029,8 @@ def test_guard_does_not_read_an_older_orphan_as_a_tool_server():
     procs.created = lambda pid: born.get(pid)
     guard.RUNTIME = d
     try:
-        roles = guard._own_pids()
+        with __import__("unittest.mock").mock.patch.dict(__import__("os").environ, {"AGENT_STATE_DIR": str(d / "state")}):
+            roles = guard._own_pids()
     finally:
         procs.snapshot, procs.ancestors, procs.created, guard.RUNTIME = real_snap, real_anc, real_born, real_rt
     assert roles[500] == roles[501] == "a tool server of this breath"
@@ -2183,7 +2189,15 @@ def _week_event(share, resets=datetime(2026, 12, 29, 18, 0), **window):
         "seven_day": {"utilization": share, "resetsAt": resets.timestamp(), "status": "allowed", **window}}}}
 
 
-def test_the_meter_is_anthropics_own_figure_and_a_reset_is_in_it():
+def _hear_week(state, event, at):
+    """What the engine does with the event: read it, and pass on the numbers."""
+    from body import usage
+    from body.engines.claude_code import _week
+    if week := _week(event):
+        usage.note_meter(state, *week, at=at)
+
+
+def test_the_meter_is_the_providers_own_figure_and_a_reset_is_in_it():
     from body import usage
     d = Path(tempfile.mkdtemp())
     home, state = d / "home", d / "state"
@@ -2192,11 +2206,11 @@ def test_the_meter_is_anthropics_own_figure_and_a_reset_is_in_it():
     assert usage.meter(state, at(24, 12)) == ""
     for share, t in ((0.40, at(23, 20)), (0.50, at(24, 5)), (0.50, at(24, 6)), (0.65, at(24, 23)), (0.0, at(25, 1)),
                      (0.02, at(25, 2))):
-        usage.note_meter(state, _week_event(share), t)
+        _hear_week(state, _week_event(share), t)
     log = json.loads((state / usage.NOW).read_text(encoding="utf-8"))["log"]
     assert [p for _, p in log] == [40, 50, 65, 0, 2], log             # a figure seen twice is one change
     line = usage.summary(home, state, at(25, 3))
-    assert "Operator's meter: 2% of the week used (Anthropic's figure, Fri 02:00" in line, line
+    assert "Operator's meter: 2% of the week used (the provider's figure, Fri 02:00" in line, line
     assert "resets Tue 12-29 18:00" in line and "≈" not in line, line
     assert "rose 27 points" in line and "OVER" in line, line           # 10 + 15 before the reset, 2 after: not -23
     calm = usage.meter(state, at(26, 1))                               # only the 2 since the reset are a day old or less
@@ -2205,13 +2219,13 @@ def test_the_meter_is_anthropics_own_figure_and_a_reset_is_in_it():
     assert usage.meter(state, at(29, 18)) == ""                        # last week's figure says nothing about this one
     assert "No breath has seen the meter" in usage.summary(home, state, at(29, 18))
     for share, t in ((0.05, at(25, 4)), (0.04, at(25, 4, 1)), (0.05, at(25, 4, 2)), (0.03, at(25, 4, 3)), (0.06, at(25, 4, 4))):
-        usage.note_meter(state, _week_event(share), t)                 # lanes side by side: a step back is no reset
+        _hear_week(state, _week_event(share), t)                 # lanes side by side: a step back is no reset
     assert "rose 6 points" in usage.meter(state, at(26, 1)), usage.meter(state, at(26, 1))
     before = (state / usage.NOW).read_text(encoding="utf-8")
     for odd in ({}, {"rate_limit_info": None}, {"rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.9}}}}):
-        usage.note_meter(state, odd, at(25, 4))
+        _hear_week(state, odd, at(25, 4))
     assert (state / usage.NOW).read_text(encoding="utf-8") == before
-    usage.note_meter(state, _week_event(0.93, status="allowed_warning"), at(28, 9))
+    _hear_week(state, _week_event(0.93, status="allowed_warning"), at(28, 9))
     assert "status allowed_warning" in usage.meter(state, at(28, 10))
 
 
@@ -2272,26 +2286,27 @@ def test_workshop_packages_only_what_agent_changed():
 def test_claude_version_line_once_per_update():
     import os
     from body import boot
+    from body.engines.claude_code import CHANGELOG_PAGE, ClaudeCode
     d = Path(tempfile.mkdtemp())
     fake = d / "claude.cmd"
-    old_env = os.environ.get("CLAUDE_BIN")
-    real = boot._changelog
-    boot._changelog = lambda a, b: (["Added the Workflow tool to headless runs"], 3)
+    old_env = os.environ.get("AGENT_PROGRAM")
+    real = ClaudeCode.__dict__["changes"]
+    ClaudeCode.changes = classmethod(lambda cls, a, b: (["Added the Workflow tool to headless runs"], 3, CHANGELOG_PAGE))
     try:
-        os.environ["CLAUDE_BIN"] = str(fake)
+        os.environ["AGENT_PROGRAM"] = str(fake)
         fake.write_text("@echo 2.1.303 (Claude Code)\n", encoding="utf-8")
-        assert "Claude Code here is 2.1.303" in "\n".join(boot.claude_version_lines(d))
-        assert boot.claude_version_lines(d) == []
+        assert "Claude Code here is 2.1.303" in "\n".join(boot.version_lines(d))
+        assert boot.version_lines(d) == []
         fake.write_text("@echo 2.1.304 (Claude Code)\n", encoding="utf-8")
-        text = "\n".join(boot.claude_version_lines(d))
+        text = "\n".join(boot.version_lines(d))
         assert "2.1.303 → 2.1.304" in text and "Workflow tool" in text and "3 fixes" in text
-        assert boot.claude_version_lines(d) == []
+        assert boot.version_lines(d) == []
     finally:
-        boot._changelog = real
+        ClaudeCode.changes = real
         if old_env is None:
-            os.environ.pop("CLAUDE_BIN", None)
+            os.environ.pop("AGENT_PROGRAM", None)
         else:
-            os.environ["CLAUDE_BIN"] = old_env
+            os.environ["AGENT_PROGRAM"] = old_env
 
 
 _STUB_WORKER = '''import json, sys
@@ -2819,13 +2834,14 @@ def test_every_opus_in_the_body_is_the_same_opus():
     still hold cannot outvote it."""
     import os
     from unittest import mock
-    from body.config import OPUS, RUNTIME, load
+    from body.config import load
+    from body.engines.claude_code import OPUS, ClaudeCode
     from memory_mcp import server
     stale = {"SELF_MODEL": "claude-fable-5-2", "HOUSEKEEPING_MODEL": "claude-opus-5-5"}
     with mock.patch.dict(os.environ, stale):
         os.environ.pop("FALLBACK_MODEL", None)       # a breath's shell inherits it, and would hide the default
         cfg = load()
-    settings = json.loads((RUNTIME / "config" / "claude-settings.json").read_text(encoding="utf-8"))
+    settings = next(v for k, v in ClaudeCode(cfg).files().items() if k.name == "claude-settings.json")
     named = {"breaths": cfg.self_model, "housekeeping": cfg.housekeeping_model, "set_model": server.MINDS["opus"],
              "subagents": settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"]}
     assert set(named.values()) == {OPUS}, named
@@ -2847,12 +2863,14 @@ class _Streaming:
 
     def __enter__(self):
         import threading
-        self.real = (self.S.subprocess.Popen, self.S.subprocess.run, self.M.INBOX_SETTLE_S, self.M.sync.sync_self)
+        self.real = (self.S.engines.base.subprocess.Popen, self.S.engines.base.run_once, self.M.INBOX_SETTLE_S, self.M.sync.sync_self)
         popen = self.real[0]
 
         def fake_popen(args, **kw):
-            if not args or args[0] != self.b.cfg.claude_bin:
+            if not args or args[0] != self.b.session.engine.exe:
                 return popen(args, **kw)
+            if "--version" in args:          # the orientation asks; it is not a breath
+                raise FileNotFoundError(2, "no such program")
             self.args.append(args)
             scenario = self.scenarios.pop(0)
             if self.says:
@@ -2861,13 +2879,13 @@ class _Streaming:
             # not the venv's python.exe: that one is a launcher, and holds the pipes open until its child is gone
             return popen([sys._base_executable, str(RUNTIME / "tests" / "fake_claude.py"), scenario, *args[1:]], **kw)
 
-        self.S.subprocess.Popen = fake_popen
+        self.S.engines.base.subprocess.Popen = fake_popen
         self.M.INBOX_SETTLE_S = 1
         self.M.sync.sync_self = lambda home, label="": "committed and pushed"
         return self
 
     def __exit__(self, *exc):
-        self.S.subprocess.Popen, self.S.subprocess.run, self.M.INBOX_SETTLE_S, self.M.sync.sync_self = self.real
+        self.S.engines.base.subprocess.Popen, self.S.engines.base.run_once, self.M.INBOX_SETTLE_S, self.M.sync.sync_self = self.real
 
     def message(self, uid, text):
         from body.state import State
@@ -3002,7 +3020,7 @@ def test_a_background_jobs_end_does_not_replace_the_reply_on_either_path():
     with _Streaming(says=None) as t:
         from dataclasses import replace
         t.b.cfg = t.b.session.cfg = replace(t.b.cfg, stream=False)
-        t.S.subprocess.run = _FakeClaude((0, json.dumps({
+        t.S.engines.base.run_once = _FakeClaude((0, json.dumps({
             "result": "the job ended", "earlier_results": ["the reply", "  "], "subtype": "success", "session_id": "x",
             "modelUsage": {"claude-haiku-5-5": {}, "claude-opus-5-6": {}}}), ""))
         r = t.b._breathe("work", kind="drive", label="making")
@@ -3022,10 +3040,10 @@ def test_the_mind_that_wrote_the_breath_is_recorded():
 
 def test_a_stream_that_cannot_start_falls_back_and_one_that_began_does_not():
     with _Streaming("badflag", says=None) as t:
-        t.S.subprocess.run = fake = _FakeClaude(_FakeClaude.ok("the old way"))
+        t.S.engines.base.run_once = fake = _FakeClaude(_FakeClaude.ok("the old way"))
         assert t.drive().text == "the old way" and len(fake.calls) == 1
     with _Streaming("dies", says=None) as t:
-        t.S.subprocess.run = fake = _FakeClaude(_FakeClaude.ok("the old way"))
+        t.S.engines.base.run_once = fake = _FakeClaude(_FakeClaude.ok("the old way"))
         try:
             t.drive()
             raise AssertionError("a breath that had begun must not be run again")
@@ -3216,11 +3234,11 @@ def _raises(*a, **k):
 
 def test_the_clis_own_words_say_which_failure_it_was():
     from body import session as S
-    from body.outage import kind_of
+    from body.engines.claude_code import ClaudeCode
     for kind, texts in FAILURES.items():
         for text in texts:
-            assert kind_of(text) == kind, (kind, text, kind_of(text))
-            why = S._why(text, "the whole of it")
+            assert ClaudeCode.kind_of(text) == kind, (kind, text, ClaudeCode.kind_of(text))
+            why = ClaudeCode.failure(text, "the whole of it")
             want = S.OutageError if kind else S.CapError if "limit" in text else S.BreathError
             assert type(why) is want and getattr(why, "kind", None) == kind, (text, why)
 
@@ -3229,8 +3247,8 @@ def test_an_outage_is_told_from_a_failure_on_both_paths():
     from body import session as S
     said = FAILURES["network"][0]
     with tempfile.TemporaryDirectory() as tmp:
-        s, real = _session(tmp), S.subprocess.run
-        S.subprocess.run = _FakeClaude((1, json.dumps({"result": said, "is_error": True, "subtype": "success",
+        s, real = _session(tmp), S.engines.base.run_once
+        S.engines.base.run_once = _FakeClaude((1, json.dumps({"result": said, "is_error": True, "subtype": "success",
                                                        "session_id": "x"}), ""), (1, "", FAILURES["signin"][0]))
         try:
             for kind in ("network", "signin"):
@@ -3240,7 +3258,7 @@ def test_an_outage_is_told_from_a_failure_on_both_paths():
                 except S.OutageError as e:
                     assert e.kind == kind, e.kind
         finally:
-            S.subprocess.run = real
+            S.engines.base.run_once = real
     with _Streaming("offline", says=None) as st:
         try:
             st.drive()
@@ -4167,8 +4185,8 @@ def test_claude_code_missing_for_a_while_is_an_outage():
         raise FileNotFoundError(2, "The system cannot find the file specified")
     with _Failing() as f:
         f.b.session.breathe = type(f.b.session).breathe.__get__(f.b.session)
-        real = S.subprocess.Popen, S.subprocess.run
-        S.subprocess.Popen = S.subprocess.run = missing
+        real = S.engines.base.subprocess.Popen
+        S.engines.base.subprocess.Popen = missing
         try:
             for call in (lambda: f.b.session.breathe("x", kind="drive", label="x"), lambda: S.housekeeping(f.b.cfg, "x", "y")):
                 try:
@@ -4179,9 +4197,9 @@ def test_claude_code_missing_for_a_while_is_an_outage():
             f.message()
             for _ in range(6):
                 f.tick(later=11)
-            assert f.waiting() == [1] and f.b.tg.sent == ["[body] " + O.TELL["program"]], f.b.tg.sent
+            assert f.waiting() == [1] and f.b.tg.sent == ["[body] " + O.tell("program")], f.b.tg.sent
         finally:
-            S.subprocess.Popen, S.subprocess.run = real
+            S.engines.base.subprocess.Popen = real
         f.b.session.breathe, f.how = f.breathe, lambda prompt, mind: "here I am"
         f.tick(later=11)
         assert f.waiting() == [] and f.b.tg.sent[-1] == "here I am"
@@ -4353,25 +4371,25 @@ def test_a_file_another_process_has_open():
 def test_the_mind_is_asked_in_a_session_of_its_own():
     from body import session as S
     b = _fake_body()
-    real = S.subprocess.run
+    real = S.engines.base.run_once
     try:
         asked = []
-        S.subprocess.run = lambda args, **k: asked.append((args, k)) or __import__("subprocess").CompletedProcess(
+        S.engines.base.run_once = lambda args, **k: asked.append((args, k)) or __import__("subprocess").CompletedProcess(
             args, *(x if isinstance(x, int) else x.encode() for x in _FakeClaude.ok("here")))
         assert S.answers(b.cfg, "claude-the-breaths-own") is True
         args, kw = asked[0]
         assert "--resume" not in args and args[args.index("--model") + 1] == "claude-the-breaths-own"
         assert kw["cwd"] != str(b.cfg.home) and kw["timeout"] <= 300
         for said in (FAILURES["service"][0], FAILURES[None][0], ""):
-            S.subprocess.run = lambda *a, **k: __import__("subprocess").CompletedProcess(
+            S.engines.base.run_once = lambda *a, **k: __import__("subprocess").CompletedProcess(
                 a, 1, json.dumps({"type": "result", "subtype": "success", "is_error": bool(said), "result": said}).encode(), b"")
             assert S.answers(b.cfg, "m") is False, said
         def too_long(args, **k):
             raise __import__("subprocess").TimeoutExpired(args, 180)
-        for S.subprocess.run in (_raises, too_long):
+        for S.engines.base.run_once in (_raises, too_long):
             assert S.answers(b.cfg, "m") is False
     finally:
-        S.subprocess.run = real
+        S.engines.base.run_once = real
 
 
 def test_work_that_had_begun_is_named_before_it_is_done_again():
@@ -4426,11 +4444,12 @@ def test_a_stream_says_whether_a_mind_had_written_and_keeps_what_it_said():
         except t.S.BreathError as e:
             assert type(e) is t.S.BreathError and "too long" in str(e), repr(e)      # not "signed out"
     with _Streaming("lingers", says=None) as t:
-        real, t.S.LAST_WORD_S = t.S.LAST_WORD_S, 1
+        from body.engines import base
+        real, base.LAST_WORD_S = base.LAST_WORD_S, 1
         try:
             assert t.drive().text == "the finished answer"
         finally:
-            t.S.LAST_WORD_S = real
+            base.LAST_WORD_S = real
     with _Streaming("voice_fails") as t:               # the words arrived; only the audio did not
         t.drive()
         assert t.waiting() == []
@@ -4438,15 +4457,15 @@ def test_a_stream_says_whether_a_mind_had_written_and_keeps_what_it_said():
 
 def test_a_housekeeping_run_with_no_json_still_says_what_stopped_it():
     from body import session as S
-    b, real = _fake_body(), S.subprocess.run
-    S.subprocess.run = lambda *a, **k: __import__("subprocess").CompletedProcess(a, 1, b"", FAILURES["network"][0].encode())
+    b, real = _fake_body(), S.engines.base.run_once
+    S.engines.base.run_once = lambda *a, **k: __import__("subprocess").CompletedProcess(a, 1, b"", FAILURES["network"][0].encode())
     try:
         S.housekeeping(b.cfg, "p", "s")
         raise AssertionError("must be raised")
     except S.OutageError as e:
         assert e.kind == "network"
     finally:
-        S.subprocess.run = real
+        S.engines.base.run_once = real
 
 
 def test_a_breath_that_ran_is_not_run_again_because_a_file_was_in_use():
@@ -4618,10 +4637,11 @@ def test_a_proposal_does_not_overwrite_an_edit_nobody_committed():
 
 def test_today_is_searchable_before_its_night():
     from datetime import timedelta, timezone
+    from body.engines.claude_code import ClaudeCode
     from memory_mcp import sessions
     home, ix = _dense_home()
     now = datetime.now()
-    real = sessions.project_dir
+    real = sessions.transcripts
     pdir = Path(tempfile.mkdtemp())
     try:
         assert ix.catch_up(now) == 0                   # nothing written yet, and no transcripts for this home
@@ -4635,7 +4655,8 @@ def test_today_is_searchable_before_its_night():
                                                   "message": {"content": said}}) + "\n", encoding="utf-8")
         assert not ix.search("walrus", mode="lexical")
         asked = []
-        sessions.project_dir = lambda h: asked.append(h) or pdir
+        found = [(ClaudeCode, pdir / "s.jsonl")]
+        sessions.transcripts = lambda h=None: asked.append(h) or found
         assert ix.catch_up(now) >= 3 and ix.catch_up(now) == 0      # twice adds nothing
         assert set(asked) == {ix.HOME}                 # this home's transcripts, never another's
         got = ix.search("walrus", mode="lexical")
@@ -4646,11 +4667,11 @@ def test_today_is_searchable_before_its_night():
         assert ix.catch_up(now) == 1 and ix.search("penguins", mode="lexical")
         built = ix.build()                             # the night: the same rows once, not twice
         assert built["daily"] == 2 and len(ix.search("monocle", mode="lexical")) == 1
-        sessions.digest_day(now.date(), home, pdir)    # as the night does, before it builds
+        sessions.digest_day(now.date(), home, found)    # as the night does, before it builds
         assert ix.build()["sessions"] >= 3
         assert ix.catch_up(now + timedelta(days=1)) == 0, "the morning's first search made the night's rows again"
     finally:
-        sessions.project_dir = real
+        sessions.transcripts = real
         _restore_home()
 
 
@@ -4685,7 +4706,7 @@ def test_the_end_of_the_sign_in_is_said_beforehand():
     noon = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
     ends = noon + timedelta(days=11)                   # so it can end from day 8 on
     stamp = ends.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    b.record(Result(text="", ok=True, session_id="s", model="m", raw={"credential_expires_at": stamp}), "drive", "x", sync_after=False)
+    b.record(Result(text="", ok=True, session_id="s", model="m", signin_ends=stamp), "drive", "x", sync_after=False)
     b.record(Result(text="", ok=True, session_id="s", model="m"), "drive", "x", sync_after=False)     # an older CLI: kept
     told = []
     for days, hour in ((0, 12), (4, 3), (4, 12), (5, 12), (8, 3), (8, 9), (8, 10), (8, 13), (9, 12), (11, 13)):
@@ -4705,14 +4726,14 @@ def test_the_end_of_the_sign_in_is_said_beforehand():
     assert len(b.tg.sent) == 3
     b.watch_signin(noon + timedelta(days=34))
     assert len(b.tg.sent) == 4                         # and the next end is said too
-    old = os.environ.get("AGENT_RUNTIME")
-    os.environ["AGENT_RUNTIME"] = str(b.cfg.home)
+    old = os.environ.get("AGENT_STATE_DIR")
+    os.environ["AGENT_STATE_DIR"] = str(b.cfg.state_dir)
     try:
         says = "only Operator can renew it"              # the notice's own words: before noon the log has what he was sent
         assert says in compose(noon + timedelta(days=35), after_compaction=True)
         assert says not in compose(noon, after_compaction=True)
     finally:
-        os.environ.pop("AGENT_RUNTIME") if old is None else os.environ.update(AGENT_RUNTIME=old)
+        os.environ.pop("AGENT_STATE_DIR") if old is None else os.environ.update(AGENT_RUNTIME=old)
 
 
 def test_an_older_proposal_cannot_undo_a_newer_one():

@@ -1,4 +1,4 @@
-"""Talk to the MCP server over stdio the way Claude Code does: list tools, call two of them."""
+"""Talk to the MCP server over stdio the way a CLI does: list tools, call two of them."""
 from __future__ import annotations
 
 import asyncio
@@ -15,9 +15,9 @@ from mcp.client.stdio import stdio_client  # noqa: E402
 
 async def main() -> int:
     params = StdioServerParameters(
-        command=str(RUNTIME / ".venv" / "Scripts" / "python.exe"),
+        command=sys.executable,
         args=[str(RUNTIME / "memory_mcp" / "server.py")],
-        env={**os.environ, "PYTHONUTF8": "1", "AGENT_HOME": os.environ.get("AGENT_HOME", r"C:\Users\user\agent")},
+        env={**os.environ, "PYTHONUTF8": "1"},
     )
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:

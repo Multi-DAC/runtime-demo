@@ -9,6 +9,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .engines import active
 from .secrets import refuse_staged, staged_paths
 
 log = logging.getLogger("body.sync")
@@ -20,6 +21,11 @@ TIMED_OUT = 124
 STALE_LOCK_S = 600     # an index.lock this old, with no git alive, was left by a git that died
 MAX_FILE_BYTES = 90 * 1024 * 1024      # GitHub refuses a push that holds any file over 100 MB
 OVERSIZED = "oversized: "              # how a size skip is marked in a sync summary; Body.note_sync reads it
+
+
+WAITS = "PUSH WAITS"                    # a push not tried this time, after others failed; Body.note_sync reads it
+PUSH_AGAIN_MIN = (0, 5, 15, 60, 240)   # minutes after the first, second, ... failure in a row; the last repeats
+_failed_pushes: dict[Path, tuple[int, float, str]] = {}      # repository -> (in a row, when to try again, why)
 
 
 def git_running() -> bool | None:
@@ -160,9 +166,11 @@ def add_all(repo: Path, tries: int = BUSY_TRIES, wait_s: float = BUSY_WAIT_S, sl
     return code, out, busy
 
 
-def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, progress=None) -> str:
+def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, progress=None, patient: bool = False) -> str:
     """Stage everything, commit if dirty, push if a remote exists. Returns a one-line summary.
-    `progress(step)` is called before each git step (add, credentials, size, status, commit, remote, push)."""
+    `progress(step)` is called before each git step (add, credentials, size, status, commit, remote, push).
+    `patient`: after pushes that failed, the next ones wait longer and longer. A push that can't get through (a commit
+    grown too large, a dead network) takes its whole timeout, and it would do so after every breath."""
     step = progress or (lambda s: None)
     if not (repo / ".git").exists():
         return "not a git repo"
@@ -194,10 +202,15 @@ def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, prog
     step("remote")
     if not has_remote(repo):
         return ("committed, " if dirty else "clean, ") + "no remote" + tail
+    fails, again, why = _failed_pushes.get(repo, (0, 0.0, ""))
+    if patient and time.time() < again:
+        return ("committed, " if dirty else "") + f"{WAITS} until {time.strftime('%H:%M', time.localtime(again))} (failed {fails} times: {why})" + tail
     step("push")
     code, out = _git(repo, "push", "-q", timeout=600)
     if code != 0:
+        _failed_pushes[repo] = (fails + 1, time.time() + 60 * PUSH_AGAIN_MIN[min(fails, len(PUSH_AGAIN_MIN) - 1)], out[-100:])
         return ("committed, " if dirty else "") + f"PUSH FAILED: {out[-200:]}" + tail
+    _failed_pushes.pop(repo, None)
     return ("committed and pushed" if dirty else "pushed (nothing new)") + tail
 
 
@@ -219,23 +232,18 @@ AUTO_MEMORY_MIRROR = Path("memory") / "auto-memory"
 MIRROR_NOTE = "README.md"
 
 
-def auto_memory_dir(home: Path) -> Path:
-    """Where Claude Code keeps its own memory for sessions run in `home` (project dir = path with every
-    non-alphanumeric character turned into '-')."""
-    return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(home)) / "memory"
-
-
 def mirror_auto_memory(home: Path, source: Path | None = None) -> str:
-    """Copy Claude Code's memory for Agent's sessions into the self tree, so it is committed, pushed and
-    indexed with everything else. One way: the source stays the one Claude Code reads and writes."""
-    src = source or auto_memory_dir(home)
+    """Copy the memory that the CLI itself keeps for Agent's sessions into the self tree, so it is committed, pushed
+    and indexed with everything else. One way: the source stays the one the CLI reads and writes."""
+    engine = active()
+    src = source or engine.memory_dir(home)
     dst = home / AUTO_MEMORY_MIRROR
-    if not src.is_dir():
+    if not src or not src.is_dir():
         return "no auto-memory"
     dst.mkdir(parents=True, exist_ok=True)
     note = dst / MIRROR_NOTE
     if not note.exists():
-        note.write_text(f"# Auto-memory mirror\n\nA copy of `{src}`, which Claude Code loads into every session "
+        note.write_text(f"# Auto-memory mirror\n\nA copy of `{src}`, which {engine.cli} loads into every session "
                         "(MEMORY.md is the index). The body refreshes it after every breath; edits made here are "
                         "overwritten, so change the source. After a rebuild, copy these files back there.\n",
                         encoding="utf-8")
@@ -262,7 +270,7 @@ def sync_self(home: Path, label: str = "") -> str:
     except Exception as e:  # noqa: BLE001
         log.warning("auto-memory mirror failed: %s", e)
     try:
-        result = commit_and_push(home, msg)
+        result = commit_and_push(home, msg, patient=True)
     except Exception as e:  # noqa: BLE001
         result = f"sync error: {e}"
     log.info("self sync: %s", result)

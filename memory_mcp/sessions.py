@@ -1,6 +1,6 @@
-"""Session digests: what Agent thought and did inside each breath, distilled from Claude Code's
-transcripts into memory/sessions/YYYY-MM-DD.md in the daily-log format. The raw JSONL stays where
-Claude Code keeps it; the digest is the part that belongs to memory (committed, indexed, searchable).
+"""Session digests: what Agent thought and did inside each breath, distilled from the CLI's own transcripts into
+memory/sessions/YYYY-MM-DD.md in the daily-log format. The raw transcript stays where the CLI keeps it; the digest is
+the part that belongs to memory (committed, indexed, searchable).
 
     python sessions.py [YYYY-MM-DD]     digest one day (default: today)
     python sessions.py all              digest every day that has transcripts
@@ -8,75 +8,56 @@ Claude Code keeps it; the digest is the part that belongs to memory (committed, 
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from pathlib import Path
 
-HOME = Path(os.environ.get("AGENT_HOME", r"C:\Users\user\agent"))
+if str(Path(__file__).resolve().parent.parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from body import engines, paths  # noqa: E402
+
+HOME = paths.home()
 TEXT_CAP = 2000
-THINK_CAP = 4000   # Claude Code currently stores only a signature for thinking, not the text; kept in case that changes
+THINK_CAP = 4000
 
 
-def project_dir(home: Path = HOME) -> Path:
-    """Claude Code keeps transcripts under ~/.claude/projects/<cwd with separators as '-'>."""
-    name = str(home).replace(":", "-").replace("\\", "-").replace("/", "-")
-    return Path.home() / ".claude" / "projects" / name
-
-
-def _local(ts: str) -> datetime | None:
+def transcripts(home: Path = HOME) -> list[tuple[type, Path]]:
+    """(the engine that wrote it, the file) for every transcript of this home: the folder of each engine that keeps
+    them by folder, and those hooks/session_start.py wrote down. All engines, not just the one in use, so a change of
+    engine loses nothing."""
+    out = []
+    for name in engines.NAMES:
+        d = engines.find(name).transcript_dir(home)
+        if d and d.is_dir():
+            out += [(engines.find(name), f) for f in sorted(d.glob("*.jsonl"))]
     try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone()
-    except (ValueError, AttributeError):
-        return None
+        noted = (paths.state() / "transcripts.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        noted = []
+    for ln in noted:
+        try:
+            row = json.loads(ln)
+            f = Path(row["path"])
+            if f.is_file():
+                out.append((engines.find(row["engine"]), f))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
 
 
-def _tool_summary(name: str, inp: dict) -> str:
-    if not isinstance(inp, dict):
-        return name
-    for key in ("command", "file_path", "notebook_path", "query", "url", "pattern", "prompt", "text", "reason", "repo"):
-        if key in inp and isinstance(inp[key], str):
-            return f"{name}: {inp[key][:200]}".replace("\n", " ")
-    try:
-        return f"{name}: {json.dumps(inp, ensure_ascii=False)[:200]}"
-    except (TypeError, ValueError):
-        return name
-
-
-def entries_for_day(day: date, pdir: Path | None = None) -> list[tuple[datetime, str, str]]:
-    pdir = pdir or project_dir()
+def entries_for_day(day: date, found: list[tuple[type, Path]] | None = None) -> list[tuple[datetime, str, str]]:
     out: list[tuple[datetime, str, str]] = []
-    if not pdir.exists():
-        return out
     day_start = datetime.combine(day, datetime.min.time()).astimezone()
-    for f in sorted(pdir.glob("*.jsonl")):
+    for engine, f in transcripts() if found is None else found:
         try:
             if datetime.fromtimestamp(f.stat().st_mtime).astimezone() < day_start:
                 continue   # last written before the day began: nothing from this day inside
         except OSError:
             continue
-        with f.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if obj.get("type") != "assistant" or obj.get("isSidechain"):
-                    continue
-                ts = _local(obj.get("timestamp", ""))
-                if not ts or ts.date() != day:
-                    continue
-                for block in (obj.get("message") or {}).get("content") or []:
-                    if not isinstance(block, dict):
-                        continue
-                    kind = block.get("type")
-                    if kind == "text" and block.get("text", "").strip():
-                        out.append((ts, "Agent", block["text"].strip()[:TEXT_CAP]))
-                    elif kind == "thinking" and block.get("thinking", "").strip():
-                        out.append((ts, "Agent (thinking)", block["thinking"].strip()[:THINK_CAP]))
-                    elif kind == "tool_use":
-                        out.append((ts, "tool", _tool_summary(block.get("name", "?"), block.get("input") or {})))
+        out += [(ts, who, text[:THINK_CAP if "thinking" in who else TEXT_CAP])
+                for ts, who, text in engine.read_transcript(f) if ts.date() == day]
     out.sort(key=lambda e: e[0])
     return out
 
@@ -88,32 +69,19 @@ def digest_lines(entries: list[tuple[datetime, str, str]]) -> str:
                      for ts, who, text in entries)
 
 
-def digest_day(day: date, home: Path = HOME, pdir: Path | None = None) -> Path | None:
-    entries = entries_for_day(day, pdir)
+def digest_day(day: date, home: Path = HOME, found: list[tuple[type, Path]] | None = None) -> Path | None:
+    entries = entries_for_day(day, transcripts(home) if found is None else found)
     if not entries:
         return None
     dest = home / "memory" / "sessions" / f"{day.isoformat()}.md"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(f"# Session record {day.isoformat()} — what Agent thought and did inside each breath (distilled from "
-                    f"Claude Code transcripts; {len(entries)} entries)\n\n" + digest_lines(entries), encoding="utf-8")
+                    f"the CLI's transcripts; {len(entries)} entries)\n\n" + digest_lines(entries), encoding="utf-8")
     return dest
 
 
-def days_with_transcripts(pdir: Path | None = None) -> list[date]:
-    pdir = pdir or project_dir()
-    seen: set[date] = set()
-    if not pdir.exists():
-        return []
-    for f in pdir.glob("*.jsonl"):
-        with f.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if '"type":"assistant"' not in line and '"type": "assistant"' not in line:
-                    continue
-                m = re.search(r'"timestamp":\s*"([^"]+)"', line)
-                ts = _local(m.group(1)) if m else None
-                if ts:
-                    seen.add(ts.date())
-    return sorted(seen)
+def days_with_transcripts() -> list[date]:
+    return sorted({ts.date() for engine, f in transcripts() for ts, _, _ in engine.read_transcript(f)})
 
 
 if __name__ == "__main__":

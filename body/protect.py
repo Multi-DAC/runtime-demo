@@ -3,8 +3,8 @@
 Two kinds of protection:
 
   sealed   nothing inside may be deleted recursively, and neither may anything that contains it:
-           identity/, memory/, palace/, self/, private/, correspondence/ and .git of the home; the runtime;
-           the old body; Claude Code's transcripts and its own temp; every clone's .git and .lake/packages;
+           identity/, memory/, palace/, self/, private/, correspondence/ and .git of the home; the runtime and its state;
+           the old body; the CLIs' transcripts, sign-ins and settings; every clone's .git and .lake/packages;
            and Operator's own folders: Music, Documents, Pictures, Videos, Desktop, OneDrive.
   roots    the folder itself (or anything that contains it) may not be deleted, but what is inside may:
            drive roots, the profile and each folder directly in it, Temp, the home and each thing directly
@@ -17,10 +17,18 @@ all free to delete; their parents are not. A path is judged twice, as written an
 """
 from __future__ import annotations
 
+import fnmatch
 import ntpath
 import os
 
-SEALED_IN_HOME = ("identity", "memory", "palace", "self", "private", "correspondence", ".git", "CLAUDE.md")
+from . import paths
+
+BOOT_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
+# What tells a CLI that there is a guard, and what could tell it to run without one. Skills, beside some of these, stay free.
+WIRING = (r".agents\hooks.json", r".agents\plugins", ".codex", r".claude\settings.json", r".claude\settings.local.json")
+WIRING_IN_PROFILE = (r".claude\settings.json", r".gemini\config", r".gemini\antigravity-cli\settings.json", r".codex\config.toml",
+                     r".codex\hooks.json")
+SEALED_IN_HOME = ("identity", "memory", "palace", "self", "private", "correspondence", ".git", *BOOT_FILES, *WIRING)
 SEALED_IN_PROFILE = ("Music", "Documents", "Pictures", "Videos", "Desktop", "OneDrive")
 FREE_IN_HOME = ("index",)          # derived, rebuilt nightly; scratch_* is free too
 
@@ -41,16 +49,46 @@ def _children(d: str) -> list[str]:
         return []
 
 
+def _kept(home: str) -> list[tuple[str, str]]:
+    """(normalised path, what it is) of all that only Operator changes: the boot file, and what a CLI reads to know the guard."""
+    profile = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    return [(norm(ntpath.join(home, n)), f"the boot file ({n})") for n in BOOT_FILES] + [
+        (norm(ntpath.join(root, n)), f"the settings that hold this guard ({n})")
+        for root, names in ((home, WIRING), (profile, WIRING_IN_PROFILE)) for n in names]
+
+
+def kept(path: str, home: str) -> str | None:
+    """What this normalised path is, when it is one of those or in one. It may be a pattern."""
+    parts = path.split("\\")
+    for k, what in _kept(home):
+        if under(path, k):
+            return what
+        if any(c in path for c in "*?["):
+            whole = k.split("\\")
+            if len(parts) >= len(whole) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(whole, parts)):
+                return what
+    return None
+
+
+def kept_inside(path: str, home: str, source: str | None = None) -> str | None:
+    """What of those a folder put at `path` would replace: all it holds, or only what `source`, which goes there, has."""
+    for k, what in _kept(home):
+        if under(k, path) and k != path and (source is None or os.path.exists(ntpath.join(source, k[len(path):].lstrip("\\")))):
+            return what
+    return None
+
+
 class Protected:
     def __init__(self, home: str, runtime: str, repos: str, archive: str,
-                 profile: str | None = None, temp: str | None = None):
-        profile = profile or os.environ.get("USERPROFILE", r"C:\Users\user")
+                 profile: str | None = None, temp: str | None = None, state: str | None = None):
+        profile = profile or os.environ.get("USERPROFILE") or os.path.expanduser("~")
         temp = temp or os.environ.get("TEMP") or ntpath.join(profile, r"AppData\Local\Temp")
         if temp.startswith("/"):
             temp = ntpath.join(profile, r"AppData\Local\Temp")
         sealed = [ntpath.join(home, n) for n in SEALED_IN_HOME] + [
             ntpath.join(profile, n) for n in SEALED_IN_PROFILE] + [
-            runtime, archive, ntpath.join(profile, ".claude", "projects"), ntpath.join(profile, ".local"),
+            runtime, state or runtime, archive, ntpath.join(profile, ".claude", "projects"), ntpath.join(profile, ".local"),
+            ntpath.join(profile, ".gemini"), ntpath.join(profile, ".codex"),
             ntpath.join(temp, "claude"),
             r"C:\Windows", r"C:\Program Files", r"C:\Program Files (x86)", r"C:\ProgramData"]
         roots = [ntpath.dirname(profile), profile, ntpath.join(profile, "AppData", "Local"),
@@ -69,9 +107,7 @@ class Protected:
 
     @classmethod
     def from_env(cls) -> "Protected":
-        e = os.environ
-        return cls(e.get("AGENT_HOME", r"C:\Users\user\agent"), e.get("AGENT_RUNTIME", r"C:\Users\user\agent-runtime"),
-                   e.get("AGENT_REPOS", r"C:\Users\user\agent-repos"), e.get("AGENT_ARCHIVE", r"C:\Users\user\old-runtime"))
+        return cls(str(paths.home()), str(paths.runtime()), str(paths.repos()), str(paths.archive()), state=str(paths.state()))
 
     def refusal(self, path: str, glob: bool = False) -> str | None:
         """Why a recursive delete of `path` (or, with glob=True, of whatever a pattern under the directory

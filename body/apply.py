@@ -87,7 +87,7 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
                 written.append((target, None))
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, target)     # with a time of its own: git goes by size and second to see that a file changed
-        cmd = test_cmd or [python_bin, str(runtime / "tests" / "test_body.py")]
+        cmd = test_cmd or [python_bin, str(runtime / "tests" / "run.py")]
         p = subprocess.run(cmd, capture_output=True, timeout=900, cwd=str(runtime))
         out = (p.stdout.decode("utf-8", "replace") + p.stderr.decode("utf-8", "replace"))
         if p.returncode != 0:

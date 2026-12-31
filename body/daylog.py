@@ -4,17 +4,18 @@
 """
 from __future__ import annotations
 
-import os
 import time
 from datetime import datetime
 from pathlib import Path
+
+from . import paths
 
 CAP = 6000
 TRIES, PAUSE_S = 6, 0.1
 
 
 def _home() -> Path:
-    return Path(os.environ.get("AGENT_HOME", r"C:\Users\user\agent"))
+    return paths.home()
 
 
 def append(speaker: str, text: str, when: datetime | None = None) -> Path:

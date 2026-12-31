@@ -1,7 +1,10 @@
 """Run the unit tests in several processes at once.   python tests/run.py [-j N] [word ...]
 
 Each worker takes every Nth test, so the slow ones spread out. Give words to run only the tests whose names hold one.
-Every tests/test_*.py is a plain module of test_* functions; none needs a model or a network."""
+Every tests/test_*.py is a plain module of test_* functions; none needs a model or a network.
+
+Proposals are tested in the live runtime, so a worker sees nothing of the agent's: its home, its state and its .env are
+replaced by a folder that is thrown away. A test that forgets to bring its own home writes there."""
 from __future__ import annotations
 
 import contextlib
@@ -10,9 +13,11 @@ import io
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 
@@ -29,14 +34,22 @@ def worker(k: int, n: int, words: list[str]) -> int:
     failed = 0
     for mod, name in find(words)[k::n]:
         t, said = time.monotonic(), io.StringIO()
-        try:
-            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+        try:            # some tests change the environment and don't put it back
+            with mock.patch.dict(os.environ), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
                 getattr(importlib.import_module(mod), name)()
             print(f"PASS {time.monotonic() - t:6.1f}s {mod}.{name}", flush=True)
         except Exception:  # noqa: BLE001
             failed += 1
             print(f"FAIL {time.monotonic() - t:6.1f}s {mod}.{name}\n{said.getvalue()[-3000:]}\n{traceback.format_exc()}", flush=True)
     return failed
+
+
+def _nowhere(d: Path) -> dict[str, str]:
+    for name in ("home", "state", "repos", "archive", "post", "tmp"):
+        (d / name).mkdir(parents=True)
+    return {"AGENT_HOME": str(d / "home"), "AGENT_STATE_DIR": str(d / "state"), "AGENT_REPOS": str(d / "repos"),
+            "AGENT_ARCHIVE": str(d / "archive"), "AGENT_POSTBOX": str(d / "post"), "AGENT_ENV_FILE": str(d / "none"),
+            "AGENT_PROGRAM": "no-such-program", "TEMP": str(d / "tmp"), "TMP": str(d / "tmp")}
 
 
 def main() -> int:
@@ -49,9 +62,11 @@ def main() -> int:
         n, args = int(args[1]), args[2:]
     t = time.monotonic()
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
-    ps = [subprocess.Popen([sys.executable, __file__, "--worker", str(k), str(n), *args], stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, env=env) for k in range(n)]
-    out = [p.communicate()[0].decode("utf-8", "replace") for p in ps]
+    env = {k: v for k, v in env.items() if not k.startswith(("AGENT_", "TELEGRAM_"))}
+    with tempfile.TemporaryDirectory(prefix="agent-tests-", ignore_cleanup_errors=True) as tmp:
+        ps = [subprocess.Popen([sys.executable, __file__, "--worker", str(k), str(n), *args], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, env=env | _nowhere(Path(tmp) / str(k))) for k in range(n)]
+        out = [p.communicate()[0].decode("utf-8", "replace") for p in ps]
     lines = [ln for o in out for ln in o.splitlines()]
     passed, failed = (sum(ln.startswith(w) for ln in lines) for w in ("PASS ", "FAIL "))
     if "-v" in sys.argv:

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sqlite3
 import sys
@@ -28,8 +27,13 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-HOME = Path(os.environ.get("AGENT_HOME", r"C:\Users\user\agent"))
-REPOS = Path(os.environ.get("AGENT_REPOS", r"C:\Users\user\agent-repos"))
+if str(Path(__file__).resolve().parent.parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from body import paths  # noqa: E402
+
+HOME = paths.home()
+REPOS = paths.repos()
 DB = HOME / "index" / "memory.db"
 SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv", "build", "dist"}
 QUESTIONS = HOME / "memory" / "item-questions"
@@ -41,7 +45,7 @@ FADED_EXPANSION = "faded expansion"
 EXPANSION_KINDS = (EXPANSION, FADED_EXPANSION)
 HIDDEN_KINDS = ("faded", FADED_EXPANSION)      # left out of default search
 DOC_MAX_BYTES = 2_000_000   # a markdown file bigger than this is a generated register, not prose
-EPOCH = date(2026, 1, 31)  # Day-N convention: days since the epoch
+EPOCH = date.fromisoformat(paths.get("AGENT_DAY_ZERO", "2026-01-31"))    # the agent's first day; days are counted from it
 
 ENTRY_RE = re.compile(r"^\*\*(\d{2}:\d{2}:\d{2})\*\*\s+\S+\s+(.*)$")
 DATE_IN_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})")
@@ -65,7 +69,7 @@ DOC_ROOTS = [
     ("summary", HOME / "memory" / "weekly-summaries"),
     ("reflection", HOME / "memory" / "reflections"),
     ("dream", HOME / "memory" / "dreams"),
-    ("lesson", HOME / "memory" / "auto-memory"),     # mirror of Claude Code's memory for Agent's sessions
+    ("lesson", HOME / "memory" / "auto-memory"),     # mirror of the memory a CLI keeps for Agent's sessions
     ("work", HOME / "work"),
     ("letters", HOME / "correspondence"),
 ]
@@ -84,6 +88,8 @@ def connect(path: Path = DB) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='docs'").fetchone():
+        _schema(conn)          # a new home: everything works on an index with nothing in it, until the first night builds it
     return conn
 
 
@@ -481,7 +487,7 @@ def catch_up(now: datetime | None = None) -> int:
         with conn:
             while day <= today:
                 n += _ingest_entry_files(conn, [p for p in [HOME / "memory" / f"{day}.md"] if p.exists()], "daily", "memory")
-                said = [e for e in sessions.entries_for_day(day, sessions.project_dir(HOME)) if e[1] != "tool"]
+                said = [e for e in sessions.entries_for_day(day, sessions.transcripts(HOME)) if e[1] != "tool"]
                 if said:
                     n += _ingest_entries(conn, sessions.digest_lines(said), day.isoformat(), "session",
                                          f"memory/sessions/{day}.md (written tonight)")
@@ -891,6 +897,7 @@ def stats() -> dict:
         out["last_day"] = last
         m = conn.execute("SELECT value FROM meta WHERE key='built_at'").fetchone()
         out["built_at"] = m[0] if m else None
+        out["built"] = bool(m)
         return out
     finally:
         conn.close()

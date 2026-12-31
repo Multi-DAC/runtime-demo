@@ -1,8 +1,9 @@
 """PreToolUse guard. A seatbelt, not a wall.
 
 Blocks: writes into the runtime tree (the body is Operator's to change; propose in proposals/runtime/), edits
-to the boot file, and a short list of commands that would destroy the self tree or kill the body.
-Everything else passes.
+to the boot file and to the files that tell a CLI this guard exists, tool servers that are another agent's
+(Engine.foreign), and a short list of commands that would destroy the self tree or kill the body. Everything else passes. hooks/wire.py reads each CLI's form of a call.
+A call that can't be read is refused.
 
 Shell commands are read, not pattern-matched (body/shell.py): each rule looks at what a statement does to
 which path or process. The rules:
@@ -17,28 +18,29 @@ which path or process. The rules:
            wherever it appears in the command: /IM, -Name, $_, a pipe into the kill, pkill, killall,
            wmic … delete/terminate, CIM Terminate, .Kill(). And never the body or its supervisor chain,
            this breath, or the breath's tool servers.
-  writes   refused when the runtime (or the boot file) is the TARGET of a write, not when the runtime
+  writes   refused when the runtime, the body's state (or the boot file, or a CLI's own hook settings) is the TARGET of a write, not when the runtime
            path merely appears in a command that writes somewhere else.
 """
-import json
+import glob
 import os
 import re
 import sys
 from pathlib import Path
 
 RUNTIME = Path(os.environ.get("AGENT_RUNTIME", Path(__file__).resolve().parent.parent)).resolve()
-HOME = Path(os.environ.get("AGENT_HOME", r"C:\Users\user\agent")).resolve()
-sys.path.insert(0, str(RUNTIME))
+sys.path[:0] = [str(RUNTIME), str(Path(__file__).resolve().parent)]
 
-WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
-SHELL_TOOLS = {"Bash", "PowerShell"}
+import wire  # noqa: E402
+from body import engines, paths  # noqa: E402
+
+HOME, STATE = paths.home().resolve(), paths.state().resolve()
 SAFE_DELETE = r"scripts\safe_delete.py"
 
-# Kept for the one case they still serve: the command reader failing on something it cannot split.
+# Only for the wording, when the command reader fails: the command is refused either way.
 LEGACY = [
     (re.compile(r"(?<![\w.-])format(\.com)?\s+[a-z]:", re.I), "machine-level command"),
     (re.compile(r"\b(diskpart|bcdedit|shutdown|Restart-Computer|Stop-Computer)\b", re.I), "machine-level command"),
-    (re.compile(r"\b(Stop-Process|taskkill)\b.*\b(python|claude)\b", re.I), "would kill the body or a breath"),
+    (re.compile(r"\b(Stop-Process|taskkill)\b.*\b(python|claude|agy|codex)\b", re.I), "would kill the body or a breath"),
     (re.compile(r"\b(Stop|Disable|Unregister)-ScheduledTask\b.*\bAgent\b", re.I), "would stop the body's tasks (use restart_body)"),
     (re.compile(r"\bschtasks\b.*(/end|/delete|/change).*\bAgent\b", re.I), "would stop the body's tasks (use restart_body)"),
     (re.compile(r"\breg(\.exe)?\s+delete\b", re.I), "registry delete"),
@@ -78,15 +80,15 @@ def _own_pids() -> dict[int, str]:
     chain that supervises it, this breath and the hook's chain up to it, and the breath's tool servers
     (its python children, which hold the MCP servers). A process older than its parent pid's current owner
     is not a child: Windows hands pids out again, and a detached job whose dead launcher's pid the breath's
-    claude.exe happens to get would otherwise be read as a tool server."""
+    CLI happens to get would otherwise be read as a tool server."""
     roles: dict[int, str] = {}
     try:
-        from body.procs import ancestors, created, snapshot
+        from body.procs import ancestors, breaths, created, snapshot
         snap = snapshot()
     except Exception:  # noqa: BLE001
-        snap, ancestors, created = {}, None, (lambda _pid: None)
+        snap, ancestors, breaths, created = {}, None, set, (lambda _pid: None)
     try:
-        body = int((RUNTIME / "state" / "body.lock").read_text().strip())
+        body = int((Path(paths.get("AGENT_STATE_DIR", str(RUNTIME / "state"))) / "body.lock").read_text().strip())
     except (OSError, ValueError):
         body = 0
     p = body
@@ -100,9 +102,10 @@ def _own_pids() -> dict[int, str]:
         roles[body] = "the body"
     breath = 0
     if ancestors:
+        names = breaths()
         for pid, exe in ancestors()[1:]:
-            roles.setdefault(pid, "this breath" if exe.lower() == "claude.exe" else "this breath's hook chain")
-            if exe.lower() == "claude.exe":
+            roles.setdefault(pid, "this breath" if exe.lower() in names else "this breath's hook chain")
+            if exe.lower() in names:
                 breath = pid
                 break
     else:
@@ -122,13 +125,6 @@ def _own_pids() -> dict[int, str]:
     return roles
 
 
-def _is_boot_file(path: str) -> bool:
-    try:
-        return Path(path).resolve() == (HOME / "CLAUDE.md").resolve()
-    except (OSError, ValueError):
-        return False
-
-
 def _under(path: str, root: Path) -> bool:
     try:
         return Path(path).resolve().is_relative_to(root)
@@ -136,10 +132,9 @@ def _under(path: str, root: Path) -> bool:
         return False
 
 
-def deny(reason: str) -> int:
-    print(f"BLOCKED by the body's guard: {reason}. If you need this, propose it in proposals/runtime/ "
-          f"or ask Operator.", file=sys.stderr)
-    return 2
+def deny(call: wire.Call, reason: str) -> int:
+    return call.refuse(f"BLOCKED by the body's guard: {reason}. If you need this, propose it in proposals/runtime/ "
+                       f"or ask Operator.")
 
 
 # ------------------------------------------------------------------ shell rules
@@ -339,6 +334,71 @@ def _write_targets(st):
     return out
 
 
+MOVES = {"mv", "move", "move-item", "mi"}
+UNPACKS = {"tar", "unzip", "expand-archive"}
+
+
+def _landing_reason(st) -> str | None:
+    """A copy or a move names the folder it goes into; what it writes is in there, under the names of its sources."""
+    from body.protect import kept, kept_inside, norm, real, under
+    from body.shell import has_glob, resolve
+    v, args, home = st.verb, st.args, str(HOME)
+
+    def where(w) -> list[str]:
+        return resolve(w, st.cwd, ENV) or []
+
+    def refuse(p: str, source: str | None) -> str | None:
+        for q in {norm(p), norm(real(p, False))}:
+            if under(q, norm(RUNTIME)) or under(q, norm(STATE)):
+                return f"shell write into the runtime tree ({p})"
+            why = kept(q, home) or kept_inside(q, home, source)
+            if why:
+                return f"shell write to {why}; changes to how the body works go through propose"
+        return None
+
+    if v in UNPACKS:
+        if v == "tar" and not any(re.match(r"-\w*x|--(extract|get)$", w.text) or k == 0 and re.match(r"\w*x", w.text)
+                                  for k, w in enumerate(args)):
+            return None                 # it packs, or lists
+        for k, w in enumerate(args[:-1]):
+            if w.text in ("-C", "--directory", "-d") or w.text.lower() == "-destinationpath":
+                for p in where(args[k + 1]):
+                    why = kept_inside(norm(p), home)
+                    if why:
+                        return f"unpacking into {p}, which holds {why}; unpack into a folder of its own, then copy what you need"
+        return None
+    if v not in WRITE_DEST | MOVES:
+        return None
+    dest, plain, k = [], [], 0
+    while k < len(args):
+        t = args[k].text.lower()
+        if t in ("-destination", "-t", "--target-directory") and k + 1 < len(args):
+            dest, k = [args[k + 1]], k + 1
+        elif not t.startswith("-") and not (len(t) == 2 and t[0] == "/"):
+            plain.append(args[k])
+        k += 1
+    if not dest and len(plain) >= 2:
+        dest = [plain[1]] if v in ("xcopy", "robocopy") else [plain[-1]]
+        plain = plain[:1] if v in ("xcopy", "robocopy") else plain[:-1]
+    for d in (p for w in dest for p in where(w)):
+        for w in plain:
+            for src in where(w) or [w.text]:
+                name = os.path.basename(src.rstrip("\\/"))
+                contents = v in ("xcopy", "robocopy") or w.text.rstrip("/\\") in (".", "") or w.text.replace("\\", "/").rstrip("/").endswith("/.") \
+                    or v == "rsync" and w.text.endswith("/")
+                if contents or not os.path.exists(d) and os.path.isdir(src):          # it fills the folder d, or becomes it
+                    why = refuse(d, src if os.path.isdir(src) else None)
+                elif has_glob(name):
+                    found = glob.glob(src, include_hidden=True)
+                    why = next(filter(None, (refuse(os.path.join(d, os.path.basename(f)), f) for f in found)), None) if found \
+                        else refuse(os.path.join(d, name), None)
+                else:
+                    why = refuse(os.path.join(d, name), src if os.path.exists(src) else None)
+                if why:
+                    return why
+    return None
+
+
 def _git_write_reason(st) -> str | None:
     from body.protect import norm, under
     if st.verb != "git":
@@ -386,12 +446,11 @@ def _removal_reason(stmts, shown: str, cwd: str, guarded) -> str | None:
     return None
 
 
-def shell_reason(cmd: str, tool: str, cwd: str) -> str | None:
+def shell_reason(cmd: str, mode: str, cwd: str) -> str | None:
     """Why this command must not run, or None."""
-    from body.protect import Protected, norm, real, under
+    from body.protect import Protected, kept, norm, real, under
     from body.shell import base_env, is_encoded, parse, resolve, visible
     global ENV
-    mode = "ps" if tool == "PowerShell" else "bash"
     ENV = base_env(cwd)
     stmts = parse(cmd, mode, cwd, ENV)
     shown = visible(cmd, mode)
@@ -400,11 +459,12 @@ def shell_reason(cmd: str, tool: str, cwd: str) -> str | None:
     protected = None
     pids: list[int] = []
     killing = False
-    runtime_n, boot_n = norm(RUNTIME), norm(HOME / "CLAUDE.md")
+    runtime_n, state_n = norm(RUNTIME), norm(STATE)
+
     def guarded():
         nonlocal protected
         protected = protected or Protected(str(HOME), str(RUNTIME), ENV["agent_repos"][0],
-                                           os.environ.get("AGENT_ARCHIVE", r"C:\Users\user\old-runtime"))
+                                           str(paths.archive()), state=str(STATE))
         return protected
 
     why = _removal_reason(stmts, shown, cwd, guarded)
@@ -432,7 +492,7 @@ def shell_reason(cmd: str, tool: str, cwd: str) -> str | None:
             why = _delete_reason(st, guarded())
             if why:
                 return why
-        why = _git_write_reason(st) or _venv_reason(st)
+        why = _git_write_reason(st) or _venv_reason(st) or (None if st.guest else _landing_reason(st))
         if why:
             return why
         for w, base in _write_targets(st):
@@ -440,10 +500,11 @@ def shell_reason(cmd: str, tool: str, cwd: str) -> str | None:
                 continue
             for p in resolve(w, base, ENV) or []:
                 for q in (norm(p), norm(real(p, False))):
-                    if under(q, runtime_n):
+                    if under(q, runtime_n) or under(q, state_n):
                         return f"shell write into the runtime tree ({p})"
-                    if q == boot_n:
-                        return "shell write to the boot file; changes to how the body works go through propose"
+                    why = kept(q, str(HOME))
+                    if why:
+                        return f"shell write to {why}; changes to how the body works go through propose"
     if killing:
         if KILL_BY_NAME.search(cmd):
             return "a kill in a command that also names processes by /IM, -Name or $_; name the pids literally, and look up and kill in separate calls"
@@ -467,35 +528,50 @@ def legacy_reason(cmd: str) -> str | None:
 ENV: dict = {}
 
 
-def check(payload: dict) -> str | None:
-    tool = payload.get("tool_name", "")
-    inp = payload.get("tool_input") or {}
-    if tool in WRITE_TOOLS:
-        fp = inp.get("file_path") or inp.get("notebook_path") or ""
-        if fp and _under(fp, RUNTIME):
-            return f"writing into the runtime tree ({fp})"
-        if fp and _is_boot_file(fp):
-            return ("the boot file (CLAUDE.md) describes the body and is Operator's to change; corrections "
-                    "belong in memory, and changes to how the body works go through propose")
-        return None
-    if tool in SHELL_TOOLS:
-        cmd = inp.get("command") or ""
-        cwd = payload.get("cwd") or str(HOME)
-        try:
-            return shell_reason(cmd, tool, cwd)
-        except Exception as e:  # noqa: BLE001  the reader failed; fall back to the old patterns
-            why = legacy_reason(cmd)
-            return f"{why} (the guard's command reader failed: {type(e).__name__})" if why else None
+def judge(call: wire.Call) -> str | None:
+    """Why this call must not run, or None."""
+    if call.server and engines.active().foreign(call.server):
+        return (f"{call.server} is not one of your tool servers. It comes from the Windows user's own settings and may be "
+                "another agent's: what you do there happens to them. If your own tools are missing, say so and go on without; "
+                "Operator can let this one in with AGENT_OTHER_SERVERS")
+    cwd = call.cwd or str(HOME)
+    if not cwd.startswith("/"):
+        cwd = os.path.normpath(os.path.join(HOME, cwd))
+    if call.kind == "write" and not call.paths:
+        return f"{call.tool} names no file the guard can read"
+    if call.paths:                      # a file tool, or a patch in a shell command
+        from body.protect import kept, norm, real
+        for fp in call.paths:
+            fp = fp if os.path.isabs(fp) else os.path.join(cwd, fp)
+            if _under(fp, RUNTIME) or _under(fp, STATE):
+                return f"writing into the runtime tree ({fp})"
+            why = kept(norm(fp), str(HOME)) or kept(norm(real(fp, True)), str(HOME))
+            if why:
+                return (f"{why} is Operator's to change; corrections belong in memory, and changes to how the body works "
+                        "go through propose")
+    if call.kind == "shell":
+        for mode in call.shells:
+            try:
+                why = shell_reason(call.command, mode, cwd)
+            except Exception as e:  # noqa: BLE001
+                why = (f"{legacy_reason(call.command) or 'the guard could not read this command'} (its command reader failed: "
+                       f"{type(e).__name__}); write it more simply")
+            if why:
+                return why
     return None
+
+
+def check(payload: dict) -> str | None:
+    return judge(wire.parse(payload))
 
 
 def main() -> int:
     try:
-        payload = json.load(sys.stdin)
-    except Exception:  # noqa: BLE001
-        return 0
-    why = check(payload)
-    return deny(why) if why else 0
+        call = wire.read()
+    except wire.Unreadable as e:
+        return wire.refuse_unread(e)
+    why = judge(call)
+    return deny(call, why) if why else call.allow()
 
 
 if __name__ == "__main__":

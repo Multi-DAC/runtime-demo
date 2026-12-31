@@ -6,7 +6,6 @@ to a file Agent can read. Nothing here is a stamp that can rot.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 from datetime import date, datetime, timedelta
@@ -16,6 +15,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
+from body import engines, paths  # noqa: E402
 from memory_mcp import index  # noqa: E402
 
 HANDOFF_LONG = 20000   # never truncated; above this the orientation just notes the size
@@ -36,12 +36,10 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
     """The orientation. After a compaction the handoff is not repeated (the compaction summary is newer
     than it) and the wake-time sections (resurfacing, timeline, index) are left out."""
     now = now or datetime.now()
-    home = Path(os.environ.get("AGENT_HOME", r"C:\Users\user\agent"))
-    runtime = Path(os.environ.get("AGENT_RUNTIME", str(RUNTIME)))
-    state = runtime / "state"
+    home, state, engine = paths.home(), paths.state(), engines.active()
     dn = index.day_number(now.date())
     title = "Orientation after compaction" if after_compaction else "Orientation"
-    lines = [f"# {title} — measured {now.strftime('%A %Y-%m-%d %H:%M')} · Day {dn} (Day 0 = 2026-01-31)", ""]
+    lines = [f"# {title} — measured {now.strftime('%A %Y-%m-%d %H:%M')} · Day {dn} (Day 0 = {index.EPOCH})", ""]
 
     # session
     sp = state / "session.json"
@@ -83,7 +81,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
             pass
 
     # what changed in the body while you were away (only once there is a "last session" to compare with)
-    changes = _runtime_changes(runtime, last_started) if last_started else []
+    changes = _runtime_changes(RUNTIME, last_started) if last_started else []
     if changes:
         lines.append("")
         lines.append("## The body changed since your last session (commits to agent-runtime; your own proposals are named)")
@@ -110,7 +108,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
         with State(state) as db:
             notice = signin_notice(db.get("signin_ends"), now)
         if notice:
-            lines.append(f"{notice[1]}; only Operator can renew it (claude auth login), and the body tells Operator as it nears.")
+            lines.append(f"{notice[1]}; only Operator can renew it ({engine.SIGN_IN}), and the body tells Operator as it nears.")
     except Exception:  # noqa: BLE001
         pass
 
@@ -185,23 +183,21 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
                      + ", ".join(f"{k} {v}" for k, v in st.items() if k not in ("built", "built_at", "last_day"))
                      + f"; last day indexed {st.get('last_day')}.")
     else:
-        lines.append("Memory index NOT built — search_memory will fail until reindex runs.")
+        lines.append("Memory index not built yet: it holds what was remembered since. The night builds it from the files, or scripts/reindex.ps1 now.")
     try:
         from body import usage
         u = usage.summary(home, state, now)
         lines.append(u[0].upper() + u[1:])
     except Exception:  # noqa: BLE001
         pass
-    lines.append("Tools: search_memory, recall_day, timeline, remember, send_telegram, body_status (MCP) plus native Claude Code tools.")
+    lines.append("Tools: search_memory, recall_day, timeline, remember, send_telegram, body_status (MCP) plus those of " + engine.cli + ".")
     try:
-        lines.extend(claude_version_lines(state))
+        lines.extend(version_lines(state))
     except Exception:  # noqa: BLE001
         pass
     return "\n".join(lines)
 
 
-CHANGELOG_RAW = "https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"
-CHANGELOG_PAGE = "https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md"
 CHANGES_SHOWN = 10
 
 
@@ -210,61 +206,36 @@ def resurfacing_line(r: dict) -> str:
     return f"- {r['when']} ({r['date']}, {r['source']}/{r['kind']}{who}): {r['text']}"
 
 
-def claude_version_lines(state: Path) -> list[str]:
-    """When Claude Code has updated since the last orientation: the versions, and what they added.
-    Claude Code updates itself, and tools that arrive unannounced are tools that go unused."""
-    import subprocess
-    exe = os.environ.get("CLAUDE_BIN", str(Path.home() / ".local" / "bin" / "claude.exe"))
-    p = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
-    m = re.search(r"\d+\.\d+\.\d+", p.stdout or "")
-    if not m:
+def version_lines(state: Path) -> list[str]:
+    """When the CLI has updated since the last orientation: the versions, and what they added.
+    These update themselves, and tools that arrive unannounced are tools that go unused."""
+    engine = engines.active()
+    exe = paths.get("AGENT_PROGRAM") or engine.program
+    ver, path = engine.version(exe) if exe else "", state / "engine_version.json"
+    if not ver:
         return []
-    ver, path = m.group(0), state / "claude_version.json"
     try:
-        last = json.loads(path.read_text(encoding="utf-8")).get("version")
+        last = json.loads(path.read_text(encoding="utf-8"))
+        last = last.get("version") if last.get("engine") == engine.name else None
     except (OSError, ValueError):
         last = None
     if last == ver:
         return []
-    path.write_text(json.dumps({"version": ver, "seen_at": datetime.now().isoformat(timespec="minutes")}), encoding="utf-8")
+    path.write_text(json.dumps({"engine": engine.name, "version": ver, "seen_at": datetime.now().isoformat(timespec="minutes")}),
+                    encoding="utf-8")
+    name = engine.cli[0].upper() + engine.cli[1:]
     if not last:
-        return ["", f"Claude Code here is {ver}. From now on this orientation says when it updates, and what came with it."]
-    added, fixes = _changelog(last, ver)
-    out = ["", f"## Claude Code updated since your last session: {last} → {ver}"]
+        return ["", f"{name} here is {ver}. From now on this orientation says when it updates, and what came with it."]
+    added, fixes, page = engine.changes(last, ver)
+    out = ["", f"## {name} updated since your last session: {last} → {ver}"]
     if added is None:
-        return out + [f"(The changelog could not be fetched: {CHANGELOG_PAGE})"]
+        return out + ([f"(The changelog could not be fetched: {page})"] if page else [])
     out += [f"- {a}" for a in added[:CHANGES_SHOWN]]
     rest = [f"{len(added) - CHANGES_SHOWN} more additions"] if len(added) > CHANGES_SHOWN else []
     rest += [f"{fixes} fixes"] if fixes else []
     if rest or not added:
-        out.append(f"({', '.join(rest) or 'only fixes'}: {CHANGELOG_PAGE})")
+        out.append(f"({', '.join(rest) or 'only fixes'}: {page})")
     return out
-
-
-def _changelog(old: str, new: str) -> tuple[list[str] | None, int]:
-    """The changelog's bullets for versions after `old` up to `new`: additions and changes, and a count of fixes."""
-    try:
-        import httpx
-        text = httpx.get(CHANGELOG_RAW, timeout=8, follow_redirects=True).text
-    except Exception:  # noqa: BLE001
-        return None, 0
-
-    def key(v: str) -> tuple:
-        return tuple(int(x) for x in v.split("."))
-
-    added, fixes, current = [], 0, None
-    for line in text.splitlines():
-        m = re.match(r"^##\s+(\d+\.\d+\.\d+)", line)
-        if m:
-            current = m.group(1)
-            continue
-        if current and key(old) < key(current) <= key(new) and line.startswith("- "):
-            item = line[2:].strip()
-            if item.lower().startswith("fixed"):
-                fixes += 1
-            else:
-                added.append(item if len(item) <= 220 else item[:220] + " …")
-    return added, fixes
 
 
 def _log_entries(path: Path, day: date) -> list[tuple[datetime, str, str]]:

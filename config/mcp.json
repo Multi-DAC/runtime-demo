@@ -1,19 +1,14 @@
 {
   "mcpServers": {
     "agent": {
-      "command": "C:\\Users\\user\\agent-runtime\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\Users\\user\\agent-runtime\\memory_mcp\\server.py"],
-      "env": {
-        "PYTHONUTF8": "1"
-      }
+      "command": "{PYTHON}",
+      "args": ["{RUNTIME}/memory_mcp/server.py"],
+      "env": {"PYTHONUTF8": "1", "AGENT_HOME": "{HOME}", "AGENT_REPOS": "{REPOS}", "AGENT_STATE_DIR": "{STATE}", "AGENT_ENGINE": "{ENGINE}"}
     },
     "papers": {
-      "command": "C:\\Users\\user\\agent-runtime\\.venv\\Scripts\\python.exe",
+      "command": "{PYTHON}",
       "args": ["-m", "paper_search_mcp.server"],
-      "env": {
-        "PYTHONUTF8": "1",
-        "PAPER_SEARCH_MCP_UNPAYWALL_EMAIL": "agent@example.com"
-      }
+      "env": {"PYTHONUTF8": "1", "PAPER_SEARCH_MCP_UNPAYWALL_EMAIL": "agent@example.com"}
     }
   }
 }

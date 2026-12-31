@@ -35,7 +35,7 @@ sys.path.insert(0, str(RUNTIME))
 from body import daylog, housekeeping, procs, proposals, store, sync  # noqa: E402
 from body.config import Config, load  # noqa: E402
 from body.midbreath import Mail  # noqa: E402
-from body.outage import PLAIN, TELL, Outage, signin_notice  # noqa: E402
+from body.outage import Outage, plain, signin_notice, tell  # noqa: E402
 from body.outbox import Outbox  # noqa: E402
 from body.owed import stamp  # noqa: E402
 from body.scheduler import RETRY_AFTER, Drive, Scheduler  # noqa: E402
@@ -56,6 +56,7 @@ ASK_FROM = 3              # the same breath has met a cap or an outage this ofte
 APART = (15, 30, 60)      # minutes one waits by itself when that can't be told yet; the last repeats
 BROKE_OFF = ("\n\n(A breath for this broke off a moment ago. Whatever it had done stands: check before doing it "
              "again.)")
+STUCK_S = 3600            # between breaths, no step takes this long: the heartbeat stops, and the pilot light starts a new body
 INBOX_SETTLE_S = 3        # a message Telegram split, or a burst, lands within this; read it whole
 
 
@@ -101,6 +102,7 @@ def take_lock(state_dir: Path) -> Path | None:
 SYNC_FAILED = ("ADD FAILED", "commit failed", "PUSH FAILED", "sync error")
 sync_note = ""         # set by Body.note_sync while the self sync is failing; every header carries it
 postbox_note = ""      # set by Body.note_postbox while a file in the post box has not been in a breath's header
+tools_note = ""        # set by Body.tools_were_there while the breath before had none of the body's own tools
 memory_note = ""       # set by Body.watch_memory while one process holds more memory than the alarm allows
 
 
@@ -108,7 +110,8 @@ def header(now: datetime, source: str) -> str:
     post = f" · {postbox_note}" if postbox_note else ""
     warn = f" · {sync_note}" if sync_note else ""
     mem = f" · {memory_note}" if memory_note else ""
-    return f"[{now.strftime('%Y-%m-%d %a %H:%M')} · Day {index.day_number(now.date())} · {source}{post}{warn}{mem}]"
+    tools = f" · {tools_note}" if tools_note else ""
+    return f"[{now.strftime('%Y-%m-%d %a %H:%M')} · Day {index.day_number(now.date())} · {source}{post}{warn}{mem}{tools}]"
 
 
 def postbox_text(names: list[str]) -> str:
@@ -178,13 +181,15 @@ class Body:
         self.last_good = ""                          # when a breath last got through
         self.settled: tuple[int | None, list, bool] = (None, [], False)      # an update and the verdicts in it, given once
         self.signin_told: str | None = None          # the last line about the sign-in's end, if it could not be written
-        self.outage: Outage | None = None            # set while Claude can't be reached (body/outage.py)
+        self.outage: Outage | None = None            # set while the mind can't be reached (body/outage.py)
         self.outage_told: set[str] | None = None     # the kinds Operator has had a line about; kept over a restart
         self.outbox = Outbox(cfg.state_dir)          # replies on their way to him
         self.sync_failures = 0
         self.exit_code = 0
         self.busy: tuple[str, str] | None = None      # (kind, label) while a breath runs
         self.busy_notified = False
+        self.clerical = False                         # a script or a clerk runs; each has a time limit of its own
+        self.moved = time.monotonic()                # when the main loop last got somewhere
         self.mail: Mail | None = None                # Operator's messages for the breath that is running
         self.read_unanswered: set[int] = set()       # read by a breath that ended without answering them
         self.last_exchange_at: datetime | None = None
@@ -240,7 +245,8 @@ class Body:
     def _model_pref(self) -> str | None:
         p = self.cfg.state_dir / "model.json"
         try:
-            return json.loads(p.read_text(encoding="utf-8")).get("model") if p.exists() else None
+            row = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+            return row.get("model") if row.get("engine", "claude_code") == self.session.engine.name else None
         except (OSError, ValueError):
             return None
 
@@ -261,13 +267,15 @@ class Body:
         """One breath as the self, falling back to the fallback mind if the self's is capped."""
         effort = self._effort_pref() or effort   # Agent's own settings outrank the drive's
         model = self._model_pref() or self.cfg.self_model
+        self.install_guard()
         kw = {}
-        if self.cfg.stream:
+        if self.cfg.stream and self.session.engine.can.hears:
             kw["mail"] = self.mail = Mail(kind, in_hand or [], self._new_messages,
                                           lambda rows, how: compose_mid_breath(rows, how, datetime.now()),
                                           self._answered_mid_breath)
         self.busy = (kind, label)
         self.busy_notified = False
+        began = time.time()
         try:
             try:
                 res = self.session.breathe(prompt, kind=kind, label=label, effort=effort, model=model, **kw)
@@ -285,19 +293,55 @@ class Body:
                     e2.began = e2.began or e.began
                     raise
             self.last_good = stamp(datetime.now())
+            self.tools_were_there(began, label)
             with may_fail("noting that the mind is back"):
                 self.owed.mind_is_back()
                 self.scheduler.awake()
                 self.outage_over()
             return res
         finally:
-            self.busy = None
+            self.busy, self.moved = None, time.monotonic()
             if self.mail:
                 self.read_unanswered |= {i for i, read in self.mail.left_over().items() if read}
             self.mail = None
 
     # ---------------------------------------------------------- liveness + requests
+    def install_guard(self) -> None:
+        """The files that tell the CLI about its guard and its tools lie partly in the home. They are looked at before
+        every breath and written again if they are not as they should be: without them it would run with no guard, and say
+        nothing. If that can't be done now, the breath waits."""
+        try:
+            wrote = self.session.engine.install()
+        except OSError as e:
+            raise OutageError(f"what {self.session.engine.cli} reads about its guard could not be written: {e}", "program") from e
+        if wrote:
+            log.warning("written for %s: %s", self.session.engine.cli, ", ".join(wrote))
+
+    def tools_were_there(self, began: float, label: str) -> None:
+        """The CLI starts the body's tool server anew for each breath, and the server signs in (memory_mcp/server.py). If
+        it did not, the mind had no memory, no messages and no wake-ups, and the CLI need not say so. A mind may then
+        find other tools of the same names, or none, and report what they "answered" either way."""
+        global tools_note
+        sign = self.cfg.state_dir / "tool_server.json"
+        try:
+            there = not self.session.engine.processes or sign.stat().st_mtime >= began - 2
+        except OSError:
+            there = False
+        if not there and not tools_note:
+            with may_fail("the daily log"):
+                daylog.append("body", f"the body's own tools did not start in {label}: whatever that breath says it did with them did not happen. "
+                                      "scripts/configure.py may say why")
+        if there and tools_note:
+            with may_fail("the daily log"):
+                daylog.append("body", "the body's own tools are back")
+        tools_note = "" if there else "YOUR OWN TOOLS DID NOT START last time: what you did with them did not happen; try one before you rely on it"
+
     def heartbeat(self) -> None:
+        """A breath may take as long as it likes. Between breaths the main loop must get somewhere within STUCK_S; if it
+        hangs there (a send, a sync), a beating heart would hide that for good."""
+        if not self.busy and not self.clerical and time.monotonic() - self.moved > STUCK_S:
+            log.error("the main loop has been stuck for %d min; the heartbeat stops here", STUCK_S // 60)
+            return
         try:
             (self.cfg.state_dir / "heartbeat.json").write_text(json.dumps({
                 "ts": datetime.now().isoformat(timespec="seconds"), "pid": os.getpid(),
@@ -475,7 +519,7 @@ class Body:
         self.owed.start(keys, now)
         try:
             res = self._breathe(prompt, kind="telegram", label=label, in_hand=ids)
-        except Exception as e:  # noqa: BLE001 — a claude.exe that is missing for a moment, say, while it updates
+        except Exception as e:  # noqa: BLE001 — a CLI that is missing for a moment, say, while it updates
             whose = self.whose_fault(keys, e)
             if whose == "own":
                 log.error("breath failed for %s: %r", label, e, exc_info=not isinstance(e, BreathError))
@@ -523,7 +567,7 @@ class Body:
                 del self.closed[uid]
 
     def whose_fault(self, keys: list[str], e: Exception) -> str:
-        """A breath for `keys` has failed. "mind": Claude is away (a cap, an outage), so it is owed another and all else
+        """A breath for `keys` has failed. "mind": it is away (a cap, an outage), so it is owed another and all else
         waits too. "own": it fails on its own account, which is counted and has an end. "unknown": it can't be told.
         The CLI's words for a cap or an outage can also come from this one breath, every time it is run (its text,
         say, or its length while the service is failing in part), and it would then hold up everything after it for
@@ -558,12 +602,13 @@ class Body:
         now = datetime.now()
         log.info("drive %s (%s)", d.name, d.kind)
         try:
-            if d.kind == "script" and d.script:
-                detail = housekeeping.run_script(self.cfg, d.script)
-                self.scheduler.mark(d, now, "ok", detail)
-                return
-            if d.kind == "housekeeping" and d.task:
-                detail = housekeeping.TASKS[d.task](self.cfg)
+            if d.kind == "script" and d.script or d.kind == "housekeeping" and d.task:
+                self.clerical = True
+                try:
+                    detail = (housekeeping.run_script(self.cfg, d.script) if d.kind == "script" else
+                              housekeeping.TASKS[d.task](self.cfg))
+                finally:
+                    self.clerical, self.moved = False, time.monotonic()
                 self.scheduler.mark(d, now, "ok", detail)
                 return
             if d.name == "handoff":
@@ -672,6 +717,10 @@ class Body:
                     "not run. Before this session closes, overwrite memory/handoff.md for the you that wakes "
                     "next: where things stand, what is owed, what you were in the middle of, anything Operator "
                     "said that matters. Under 3,000 characters. Then stop; the body rotates the session after this.")
+    FULL_HANDOFF = ("It is {now}, and this session is closed after this breath: {why}. Before it closes, overwrite "
+                    "memory/handoff.md for the you that carries on in a new one, today: where things stand, what you were in "
+                    "the middle of and the next step, what is owed, anything Operator said that matters. Under 3,000 "
+                    "characters. Then stop. The next breath opens with it and with what the daily log holds since.")
 
     def record(self, res, kind: str, label: str, sync_after: bool = True) -> None:
         """Log the breath and its words, then commit the home. A Telegram reply passes sync_after=False and
@@ -684,8 +733,8 @@ class Body:
                              input_tokens=u.get("input_tokens"), cache_read=u.get("cache_read_input_tokens"),
                              cache_create=u.get("cache_creation_input_tokens"), output_tokens=u.get("output_tokens"),
                              cost_usd=res.cost_usd, turns=res.turns, note=None)
-            if (res.raw or {}).get("credential_expires_at"):
-                db.set("signin_ends", res.raw["credential_expires_at"])
+            if res.signin_ends:
+                db.set("signin_ends", res.signin_ends)
         self.postbox_shown()
         other = [m for m in res.models if res.asked and not m.startswith(res.asked)]
         with may_fail("writing the breath to the daily log"):
@@ -764,6 +813,8 @@ class Body:
             daylog.append("body", f"self sync left out of the commit, over {sync.MAX_FILE_BYTES // 2 ** 20} MB: "
                                   f"{skipped[:300]}. Still on disk and not backed up; move it or add an ignore rule.")
         self.size_skip_noted = skipped
+        if sync.WAITS in result:
+            return                  # not tried this time: neither a success nor one more failure
         if not any(k in result for k in SYNC_FAILED):
             if self.sync_failures >= 2:
                 daylog.append("body", f"self sync recovered after {self.sync_failures} failures in a row: {result}")
@@ -829,14 +880,14 @@ class Body:
         return self.outage is not None and not self.outage.over(datetime.now())
 
     def on_outage(self, e: OutageError, for_operator: bool = False) -> None:
-        """Claude can't be reached: hold what needs a mind, say so once, and look again (body/outage.py says when)."""
+        """The mind can't be reached: hold what needs a mind, say so once, and look again (body/outage.py says when)."""
         first = self.outage is None
         self.outage = Outage(e.kind, datetime.now(), self.outage)
-        log.warning("Claude can't be reached (%s, try %d): %s", e.kind, self.outage.tries, str(e)[:200].replace("\n", " "))
+        log.warning("%s can't be reached (%s, try %d): %s", self.session.engine.mind, e.kind, self.outage.tries, str(e)[:200].replace("\n", " "))
         if first:
-            daylog.append("body", f"{PLAIN[e.kind]}; messages, drives and wake-ups wait until it is back")
+            daylog.append("body", f"{plain(e.kind)}; messages, drives and wake-ups wait until it is back")
         if self.tg and e.kind not in self._outage_told() and (for_operator or e.kind == "signin"):
-            if self.tg.send("[body] " + TELL[e.kind])[0]:
+            if self.tg.send("[body] " + tell(e.kind))[0]:
                 self._outage_told(self._outage_told() | {e.kind})
 
     def _outage_told(self, now: set[str] | None = None) -> set[str]:
@@ -859,7 +910,7 @@ class Body:
         notice = signin_notice(stamp, now)
         if not notice or f"{stamp} {notice[0]}" in (told, self.signin_told):
             return
-        text = (f"{notice[1]}. Before that, at the computer, run: claude auth login. If it runs out first, nothing is lost, "
+        text = (f"{notice[1]}. Before that, at the computer, run: {self.session.engine.SIGN_IN}. If it runs out first, nothing is lost, "
                 "but Agent sleeps until you do.")
         if self.tg and not self.tg.send("[body] " + text)[0]:
             return                                  # said again at the next pass
@@ -873,7 +924,7 @@ class Body:
             self._outage_told(set())
         was, self.outage = self.outage, None
         if was:
-            daylog.append("body", f"Claude can be reached again ({PLAIN[was.kind]} from {was.since:%m-%d %H:%M})")
+            daylog.append("body", f"{self.session.engine.mind} can be reached again ({plain(was.kind)} from {was.since:%m-%d %H:%M})")
 
     def on_cap(self, e: CapError) -> None:
         until = datetime.now() + timedelta(minutes=self.cfg.cap_snooze_min)
@@ -893,33 +944,43 @@ class Body:
     # ---------------------------------------------------------- rotation
     def maybe_rotate_for_new_day(self, now: datetime) -> None:
         s = self.session.state
-        if (s.get("id") and s.get("day") and s["day"] != now.date().isoformat() and now.hour >= NEW_DAY_HOUR
-                and not self.owed.waits("late handoff", now)):
-            if s.get("breaths", 0) > 0:
-                # give yesterday's Agent the chance to hand off before the session closes
-                try:
-                    self.archive_handoff(now)
-                    prompt = f"{header(now, 'drive: handoff (late)')}\n\n{self.LATE_HANDOFF.format(now=now.strftime('%A %H:%M'))}"
-                    daylog.append("drive handoff (late)", "yesterday's session is still open; writing the handoff before it closes")
-                    res = self._breathe(prompt, kind="drive", label="handoff (late)", effort="medium")
-                    self.record(res, "drive", "handoff (late)")
-                except Exception as e:  # noqa: BLE001
-                    whose = self.whose_fault(["late handoff"], e)
-                    if whose != "own":       # yesterday's session waits for the mind rather than close without a word
-                        if whose == "unknown":
-                            self.set_apart(["late handoff"])
-                        else:
-                            self.on_cap(e) if isinstance(e, CapError) else self.on_outage(e)
-                        return
-                    log.error("the late handoff failed; closing the session without it: %r", e)
-                self.owed.over(["late handoff"])
-            self.session.rotate("new day (the nightly handoff did not close the previous session)")
+        if s.get("id") and s.get("day") and s["day"] != now.date().isoformat() and now.hour >= NEW_DAY_HOUR:
+            self.hand_off_and_close(now, "handoff (late)", self.LATE_HANDOFF, "yesterday's session is still open",
+                                    "new day (the nightly handoff did not close the previous session)")
+
+    def maybe_rotate_when_full(self, now: datetime) -> None:
+        if self.session.id and (why := self.session.full()):
+            self.hand_off_and_close(now, "handoff (full)", self.FULL_HANDOFF, why, why)
+
+    def hand_off_and_close(self, now: datetime, label: str, words: str, why: str, reason: str) -> None:
+        """Close the session, and give the Agent in it the chance to write the handoff first."""
+        if self.owed.waits("late handoff", now):
+            return
+        if self.session.state.get("breaths", 0) > 0:
+            try:
+                self.archive_handoff(now, stamp_time=label != "handoff (late)")
+                prompt = f"{header(now, f'drive: {label}')}\n\n{words.format(now=now.strftime('%A %H:%M'), why=why)}"
+                daylog.append(f"drive {label}", f"{why}; writing the handoff before it closes")
+                res = self._breathe(prompt, kind="drive", label=label, effort="medium")
+                self.record(res, "drive", label)
+            except Exception as e:  # noqa: BLE001
+                whose = self.whose_fault(["late handoff"], e)
+                if whose != "own":       # the session waits for the mind rather than close without a word
+                    if whose == "unknown":
+                        self.set_apart(["late handoff"])
+                    else:
+                        self.on_cap(e) if isinstance(e, CapError) else self.on_outage(e)
+                    return
+                log.error("the %s failed; closing the session without it: %r", label, e)
+            self.owed.over(["late handoff"])
+        self.session.rotate(reason)
 
     # ---------------------------------------------------------- main
     def conversation_grace(self) -> None:
         """After an exchange with Operator, wait a little for a follow-up before starting a drive,
         answering anything that arrives. The drive then runs to completion; later messages queue."""
         while not self.stop.is_set():
+            self.moved = time.monotonic()
             last = self.last_exchange_at
             ob = self.cfg.state_dir / "last_outbound.json"   # a message Agent sent on their own initiative
             if ob.exists():
@@ -960,6 +1021,7 @@ class Body:
 
     def tick(self, now: datetime) -> int:
         """One pass: rotate if a new day, answer the inbox, run due drives with conversation between them."""
+        self.moved = time.monotonic()
         self.heartbeat()
         with may_fail("catching up with what could not be read or written"):
             self.catch_up()
@@ -970,6 +1032,8 @@ class Body:
         with may_fail("the look at the sign-in"):
             self.watch_signin(now)
         self.answer_inbox()
+        if not self.asleep() and not self._ready():      # Operator's answer comes before a handoff
+            self.maybe_rotate_when_full(now)
         self.apply_proposals()
         if self.stop.is_set():
             return 0
@@ -1008,8 +1072,8 @@ class Body:
             log.warning("Telegram NOT configured: the body can act but not hear or speak on Telegram")
         with may_fail("picking up what the last body was doing"):
             self.recover()
-        log.info("body up · self %s · housekeeping %s · home %s%s", self.cfg.self_model,
-                 self.cfg.housekeeping_model, self.cfg.home, " · ONCE" if once else "")
+        log.info("body up · %s · self %s · housekeeping %s · home %s%s", self.session.engine.cli, self.cfg.self_model or "its own choice",
+                 self.cfg.housekeeping_model or "its own choice", self.cfg.home, " · ONCE" if once else "")
         if once:
             ran = self.tick(datetime.now())
             log.info("once: %d drive(s) run", ran)
@@ -1040,7 +1104,16 @@ def main() -> int:
     lock = take_lock(cfg.state_dir)
     if lock is None:
         return 2
+    if ended := procs.end_orphan(cfg.state_dir):
+        log.warning(ended)
+        daylog.append("body", ended)
     body = Body(cfg)
+    try:
+        body.install_guard()          # before the look at the boot file: for some engines it writes the one that points there
+    except OutageError as e:
+        log.error("%s", e)            # each breath tries again, and waits if it can't
+    if trouble := body.session.engine.boot_trouble():
+        log.error(trouble)
 
     def _stop(*_):
         log.info("stop requested")

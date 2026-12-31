@@ -1,6 +1,6 @@
 # Snapshots of drive C: that Agent cannot delete. Operator runs this once, as administrator:
 #   right-click Start, "Terminal (Admin)", then
-#   powershell -ExecutionPolicy Bypass -File C:\Users\user\agent-runtime\scripts\install_snapshots.ps1
+#   powershell -ExecutionPolicy Bypass -File <the runtime>\scripts\install_snapshots.ps1
 #
 # What it does: registers one task, "Agent snapshot", which runs as SYSTEM twice a day and asks Windows for a
 # shadow copy of C:. A shadow copy holds every file as it was at that moment and costs only the space of what

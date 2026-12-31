@@ -1,10 +1,9 @@
 """The workshop: Agent's own clone of the runtime, where the body can be changed and tested without the live
 one being touched.
 
-    C:\\Users\\user\\agent-scratch\\runtime-workshop    a git clone; its origin is the live runtime folder
+    paths.workshop()    a git clone; its origin is the live runtime folder
 
-Agent edits there freely and tests with the body's python, from the workshop:
-    C:\\Users\\user\\agent-runtime\\.venv\\Scripts\\python.exe tests\\test_body.py
+Agent edits there freely and tests with the body's own python, from the workshop: <runtime>\\.venv\\Scripts\\python.exe tests\\run.py
 Then propose(title, body, from_workshop=True) packages what was changed into the proposal: the files go
 into proposals/runtime/<id>/ at their runtime paths (so `ok <id>` applies them as usual), a diff goes
 beside it as <id>.diff, and the workshop's test result goes into the proposal. The live body still changes
@@ -22,8 +21,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import paths
+
 GIT = r"C:\Program Files\Git\cmd\git.exe"
-WORKSHOP = Path(os.environ.get("AGENT_WORKSHOP", r"C:\Users\user\agent-scratch\runtime-workshop"))
+WORKSHOP = paths.workshop()
 SKIP_TOP = {".env", "state", ".venv", ".git"}
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"}
 CRLF, LF = bytes([13, 10]), bytes([10])
@@ -100,11 +101,11 @@ def _diff(runtime: Path, ws: Path, rels: list[str]) -> str:
 
 
 def run_tests(ws: Path, python_bin: str) -> tuple[bool, str]:
-    p = subprocess.run([python_bin, str(ws / "tests" / "test_body.py")], cwd=str(ws), capture_output=True,
+    p = subprocess.run([python_bin, str(ws / "tests" / "run.py"), "-v"], cwd=str(ws), capture_output=True,
                        timeout=900, stdin=subprocess.DEVNULL, env={**os.environ, "AGENT_RUNTIME": str(ws)})
     out = p.stdout.decode("utf-8", "replace") + p.stderr.decode("utf-8", "replace")
     passed = sum(1 for l in out.splitlines() if l.startswith("PASS "))
-    failed = [l[5:] for l in out.splitlines() if l.startswith("FAIL ")]
+    failed = [l.split()[-1] for l in out.splitlines() if l.startswith("FAIL ")]
     if p.returncode != 0:
         return False, f"{passed} passed, {len(failed)} FAILED ({', '.join(failed[:6])})\n" + out[-1500:]
     return True, f"{passed} passed"

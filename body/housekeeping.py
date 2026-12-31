@@ -1,11 +1,12 @@
-"""Clerical work that is not Agent: scripts, and Opus in a throwaway session with a tight brief."""
+"""Clerical work that is not Agent: scripts, and the clerical mind in a throwaway session with a tight brief."""
 from __future__ import annotations
 
 import logging
 import subprocess
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
+from . import engines
 from .config import Config
 from .session import housekeeping as run_model
 
@@ -16,7 +17,7 @@ SUMMARY_SYSTEM = (
     "You are not the agent. You read one day's log and write a short factual summary file for Agent's timeline. "
     "Third person, past tense, plain and specific: what happened, what was decided, what was left open, "
     "and anything Operator said that Agent should remember. Under 1,500 characters. No preamble, no headings "
-    "other than the title line. Do not editorialise. Write the file with the Write tool and reply only 'done'."
+    "other than the title line. Do not editorialise. Write the file and reply only 'done'."
 )
 
 
@@ -75,56 +76,9 @@ def nightly_sync(cfg: Config) -> str:
     return nightly(cfg.home, cfg.runtime, cfg.repos)
 
 
-CAP_TRANSCRIPT_MAX_BYTES = 1_000_000
-CAP_TRANSCRIPT_MIN_AGE = timedelta(hours=1)
-
-
-def _only_refused(path: Path) -> bool:
-    """A transcript in which no model ever answered: every assistant turn is Claude Code's own
-    '<synthetic>' notice (a usage limit), and there is at least one."""
-    import json
-    seen = False
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            return False
-        if row.get("type") == "assistant":
-            if (row.get("message") or {}).get("model") != "<synthetic>":
-                return False
-            seen = True
-    return seen
-
-
-def prune_cap_transcripts(cfg: Config, projects: Path | None = None, now: datetime | None = None) -> str:
-    """Delete the empty session transcripts a usage cap leaves behind (one per refused retry), so the
-    record of Agent's sessions holds sessions. Never the open session, never anything under an hour old."""
-    import re
-    import shutil
-    folder = (projects or Path.home() / ".claude" / "projects") / re.sub(r"[^A-Za-z0-9]", "-", str(cfg.home))
-    if not folder.is_dir():
-        return "no transcript folder"
-    now = now or datetime.now()
-    try:
-        import json
-        open_id = json.loads((cfg.state_dir / "session.json").read_text(encoding="utf-8")).get("id")
-    except (OSError, ValueError):
-        open_id = None
-    removed = 0
-    for p in folder.glob("*.jsonl"):
-        try:
-            st = p.stat()
-            if (p.stem == open_id or st.st_size > CAP_TRANSCRIPT_MAX_BYTES
-                    or now - datetime.fromtimestamp(st.st_mtime) < CAP_TRANSCRIPT_MIN_AGE or not _only_refused(p)):
-                continue
-            p.unlink()
-            if (folder / p.stem).is_dir():
-                shutil.rmtree(folder / p.stem, ignore_errors=True)
-            removed += 1
-        except OSError:
-            continue
-    log.info("pruned %d refused-session transcripts", removed)
-    return f"removed {removed} refused-session transcript(s)"
+def prune_cap_transcripts(cfg: Config) -> str:
+    """Delete the empty session transcripts a usage cap leaves behind, where the CLI leaves any (Engine.prune)."""
+    return engines.find(cfg.engine)(cfg).prune()
 
 
 ROLLUP_SYSTEM = (
@@ -132,7 +86,7 @@ ROLLUP_SYSTEM = (
     "You are not the agent. You read a set of shorter summaries and write one longer-range summary for Agent's "
     "timeline: the arc of the period, what was made, what was decided, "
     "what stayed open. Third person, past tense, specific, no editorialising. Write the file with "
-    "the Write tool and reply only 'done'."
+    "your file tool and reply only 'done'."
 )
 
 
@@ -209,7 +163,7 @@ MINING_SYSTEM = (
     "or discard: a file <home>/tools/skill-drafts/<slug>/SKILL.md with YAML frontmatter (name, description "
     "beginning 'Use when…') and then the steps in second person, terse, concrete, naming the tools and paths "
     "Agent actually used. Do not invent routines; if nothing repeated, write nothing and reply 'none'. "
-    "Never write into .claude/skills directly. Reply with the slugs you wrote, or 'none'."
+    "Never write into the live skills folder (.claude/skills or .agents/skills) directly. Reply with the slugs you wrote, or 'none'."
 )
 
 

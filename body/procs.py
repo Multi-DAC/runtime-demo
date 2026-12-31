@@ -1,10 +1,12 @@
 """Process tree helpers (Windows, ctypes only). Used by the guard and by body_status to know
-which processes are 'you': the body, the current breath's claude.exe, and the tool server."""
+which processes are 'you': the body, the CLI that runs the current breath, and the tool server."""
 from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as w
+import json
 import os
+import signal
 
 TH32CS_SNAPPROCESS = 0x00000002
 
@@ -52,12 +54,37 @@ def ancestors(pid: int | None = None, limit: int = 20) -> list[tuple[int, str]]:
     return chain
 
 
+def breaths() -> set[str]:
+    """The executables that run a breath on this body, in lower case."""
+    from . import engines, paths
+    names = {n.lower() for n in engines.active().processes}
+    own = os.path.basename(paths.get("AGENT_PROGRAM")).lower()
+    return names | ({own if own.endswith(".exe") else own + ".exe"} if own else set())
+
+
 def breath_pid() -> int | None:
-    """The nearest claude.exe above us: the breath this tool server or hook belongs to."""
+    """The nearest process of the engine's CLI above us: the breath this tool server or hook belongs to."""
+    names = breaths()
     for pid, exe in ancestors()[1:]:
-        if exe.lower() == "claude.exe":
+        if exe.lower() in names:
             return pid
     return None
+
+
+def end_orphan(state_dir) -> str:
+    """At the body's start: if the last body died in the middle of a breath, its CLI may still be running, in the session
+    this body is about to resume, with nobody to hear it. Two at once would spoil the session, so it is ended. Only the
+    process that was written down, and only if it is the same one: Windows hands pids out again."""
+    note = state_dir / "child.json"
+    try:
+        row = json.loads(note.read_text(encoding="utf-8"))
+        note.unlink()
+        if row["born"] and created(row["pid"]) == row["born"]:
+            os.kill(row["pid"], signal.SIGTERM)
+            return f"the last body ended in the middle of a breath, whose process (pid {row['pid']}) still ran; it has been ended"
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return ""
 
 
 def alive(pid: int) -> bool:

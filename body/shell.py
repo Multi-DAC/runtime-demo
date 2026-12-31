@@ -16,6 +16,8 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from . import paths
+
 SHELLS_BASH = {"bash", "sh", "zsh"}
 SHELLS_PS = {"powershell", "pwsh"}
 PREFIXES = {"do", "then", "else", "elif", "!", "time", "nohup", "sudo", "exec", "command", "builtin", "nice"}
@@ -506,7 +508,7 @@ def is_encoded(st: Statement) -> bool:
 # ------------------------------------------------------------------ paths
 def base_env(cwd: str | None) -> dict:
     e = os.environ
-    profile = e.get("USERPROFILE", r"C:\Users\user")
+    profile = e.get("USERPROFILE") or os.path.expanduser("~")
     temp = e.get("TEMP") or e.get("TMP") or ntpath.join(profile, r"AppData\Local\Temp")
     if temp.startswith("/"):                              # a Git Bash environment leaked in
         temp = ntpath.join(profile, r"AppData\Local\Temp")
@@ -514,9 +516,9 @@ def base_env(cwd: str | None) -> dict:
         "home": [profile], "userprofile": [profile], "temp": [temp], "tmp": [temp], "tmpdir": [temp],
         "localappdata": [e.get("LOCALAPPDATA", ntpath.join(profile, r"AppData\Local"))],
         "appdata": [e.get("APPDATA", ntpath.join(profile, r"AppData\Roaming"))],
-        "agent_home": [e.get("AGENT_HOME", r"C:\Users\user\agent")],
-        "agent_runtime": [e.get("AGENT_RUNTIME", r"C:\Users\user\agent-runtime")],
-        "agent_repos": [e.get("AGENT_REPOS", r"C:\Users\user\agent-repos")],
+        "agent_home": [str(paths.home())],
+        "agent_runtime": [str(paths.runtime())],
+        "agent_repos": [str(paths.repos())],
     }
     if cwd:
         env["pwd"] = [cwd]
@@ -551,7 +553,7 @@ def to_windows(text: str, cwd: str | None, env: dict) -> str | None:
     t = text.strip()
     if not t:
         return None
-    profile = env.get("home", [r"C:\Users\user"])[0]
+    profile = (env.get("home") or [os.path.expanduser("~")])[0]
     if t == "~" or t.startswith(("~/", "~\\")):
         t = profile + t[1:]
     if re.match(r"^/mnt/[a-zA-Z](/|$)", t):               # WSL's spelling of a drive
@@ -560,7 +562,9 @@ def to_windows(text: str, cwd: str | None, env: dict) -> str | None:
     if m:
         t = f"{m.group(1).upper()}:\\" + t[3:]
     elif t == "/tmp" or t.startswith("/tmp/"):
-        t = env.get("temp", [profile])[0] + t[4:]
+        if not env.get("temp"):                          # the command has set it to something the reader can't know
+            return None
+        t = env["temp"][0] + t[4:]
     t = t.replace("/", "\\")
     if re.match(r"^[a-zA-Z]:\\", t) or t.startswith("\\\\"):
         return ntpath.normpath(t)
