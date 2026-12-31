@@ -58,6 +58,7 @@ class ClaudeCode(Engine):
 
     HOST = ("api.anthropic.com", 443)
     CREDENTIALS = Path.home() / ".claude" / ".credentials.json"
+    switches_off = (".claude/settings.json", {"disableAllHooks": True})
     SIGN_IN = "claude auth login"
     skills_dir = ".claude/skills"
     boot_file = "CLAUDE.md"
