@@ -45,26 +45,33 @@ The previous runtime worked, but every invocation was a fresh process that paid 
 
 1. The agent works in its own clone of the runtime and runs the tests there.
 2. It submits a proposal: a description, the changed files at their runtime paths, the diff, and the test result.
-3. The operator replies `ok`, `no` or `later`, by message. The runtime settles the proposal without invoking the model.
-4. On `ok`, the runtime backs up the originals, copies the files in, runs the tests, commits with the approval recorded, pushes, and restarts if code or configuration changed.
-5. On any failure it restores the originals and marks the proposal failed.
+3. The runtime tells the operator what the proposal is and which files it carries, and keeps a checksum of them.
+4. The operator replies `ok`, `no` or `later`, by message. The runtime settles the proposal without invoking the model. An `ok` counts only if the files are still the ones the operator was told of, and only for one attempt. The status in the proposal itself counts for nothing, since the agent could write it.
+5. On `ok`, the runtime backs up the originals, copies the files in, runs the tests, commits with the approval recorded, pushes, and restarts if code or configuration changed.
+6. On any failure it restores the originals and marks the proposal failed.
 
-The environment file, the state directory, the virtual environment and the git directory are off limits to proposals.
+A proposal that touches the guard, the approvals, the engines or the tests says so in the message. The environment file, the state directory, the virtual environment and the git directory are off limits to proposals.
 
 ## Safety
 
-- One PreToolUse hook blocks: writes into the runtime tree; killing the runtime, its supervisor, an invocation or the tool server; recursive deletes that would reach protected directories; disabling the scheduled tasks; force-push; and a short list of machine-level commands.
+- One PreToolUse hook blocks: writes into the runtime tree; killing the runtime, its supervisor, an invocation or the tool server; recursive deletes that would reach protected directories; disabling the scheduled tasks; changing the environment that every program of the user starts with; opening the file with the keys; force-push; and a short list of machine-level commands.
 - Where a program gives every session the user's own tool servers, it refuses those that are not the body's: they may belong to another agent.
-- It also refuses writes to the boot file and to the settings that tell a program the hook exists, and refuses any call it cannot read.
-- The hook reads commands instead of matching patterns: it splits Bash, PowerShell and cmd into statements, follows `cd`, expands known variables, opens nested command strings, and resolves junctions before judging a path.
-- Clerical sessions have a separate guard: no shell at all, and writes only into their output folders.
-- A credential gate runs between `git add` and `git commit` on both automatic commit paths. It unstages anything that carries a credential, by file name or by content.
+- It also refuses writes to the boot file, to the settings that tell a program the hook exists, and to what the system runs by itself. It refuses any call it cannot read, and any it has not finished reading after ten seconds.
+- The hook reads commands instead of matching patterns: it splits Bash, PowerShell and cmd into statements, follows `cd`, expands known variables, opens nested command strings, and resolves junctions before judging a path. Where a `cd` may not have happened, what comes after is judged in both folders.
+- The hook is not a wall, since a script that the agent writes and runs can do all that the user can. So the runtime is compared with what was committed at the start and before every invocation, and the operator is told of a difference. [SECURITY.md](SECURITY.md) has the whole of it.
+- The body's own keys are in a file outside both trees. Nothing the body runs is given them: no program, git, test or script.
+- Clerical sessions have a separate guard: no shell at all, reads only in the home, and writes only into their output folders.
+- A credential gate runs between `git add` and `git commit` on both automatic commit paths. It unstages a file whose purpose is to hold a credential, takes out of the committed copy what can only be one, and reports what looks like one. If it can't run, there is no commit. Most of what looks like a credential in an agent's notes is not one, and a gate that dropped every such file would lose the agent's memory.
 - A size gate leaves oversized files out of commits, so one large download cannot block every later push.
 
 ## Resilience
 
 - A lock file holds the process id; a second instance exits immediately. If the last one died in the middle of an invocation, the program it left running is ended first, so that two never share a session.
 - The supervisor restarts on crash with a capped, backed-off loop and stops on a clean exit.
-- The watchdog runs every five minutes from its own scheduled task and imports nothing from the runtime. It starts the process if it is dead, and kills and restarts it if the heartbeat is more than 15 minutes old. The heartbeat goes on during an invocation of any length, and stops when the main loop hangs between invocations.
+- The watchdog is started by the system every five minutes (a scheduled task, a systemd timer or a launchd agent) and imports nothing from the runtime. It starts the process if it is dead, and kills and restarts it if the heartbeat is more than 15 minutes old. The heartbeat goes on during an invocation of any length, and stops when the main loop hangs between invocations.
 - After pushes that failed, the next ones wait longer and longer, so that one that can't get through does not hold up every invocation.
-- A logon task brings everything back after a reboot.
+- The system starts everything again when the user signs in. On Linux, `loginctl enable-linger` does it without a sign-in.
+
+## Three systems
+
+The runtime was built on Windows. What differs elsewhere is in three files: `body/machine.py` (shells, folders, rights), `body/procs.py` (processes) and `body/service.py` (starting by itself). The guard knows two kinds of shell and the paths of each system. Tests for one system only say so and are skipped elsewhere; all others run on each.

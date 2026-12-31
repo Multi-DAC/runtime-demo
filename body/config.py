@@ -39,7 +39,7 @@ class Config:
     autocompact: str = "300000"      # tokens at which Claude Code compacts; "auto" lets it choose. Other engines: rotate_at_tokens
     conversation_grace_s: int = 180  # after answering Operator, wait this long for a follow-up before a drive
     cap_snooze_min: int = 15         # after a usage cap (self and fallback both refused), hold drives this long
-    voice_every_message: bool = True # every message to Operator also arrives spoken in Agent's voice
+    voice_every_message: bool = False # every message to Operator also arrives spoken in Agent's voice
     postbox: Path = paths.postbox()   # where another agent leaves files for Agent (AGENT_POSTBOX)
     stream: bool = True              # Operator's messages reach a running breath (body/midbreath.py); AGENT_STREAM=0: they wait
     engine: str = "claude_code"      # which CLI runs the mind (body/engines/)
@@ -80,7 +80,7 @@ def load() -> Config:
         autocompact=e("AUTOCOMPACT", "300000"),
         conversation_grace_s=int(e("CONVERSATION_GRACE_S", "180")),
         cap_snooze_min=int(e("CAP_SNOOZE_MIN", "15")),
-        voice_every_message=e("VOICE_ON_EVERY_MESSAGE", "1").strip().lower() in ("1", "true", "yes", "on"),
+        voice_every_message=e("VOICE_ON_EVERY_MESSAGE", "0").strip().lower() in ("1", "true", "yes", "on"),
         postbox=paths.postbox(),
         stream=e("AGENT_STREAM", "1").strip().lower() in ("1", "true", "yes", "on"),
         engine=engine.name,

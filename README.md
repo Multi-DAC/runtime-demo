@@ -1,10 +1,43 @@
 # runtime-demo
 
-The runtime for a persistent autonomous research agent. It keeps one agent running day after day on a Windows 11 machine: it receives messages, runs scheduled work, keeps long-term memory, and recovers by itself after a crash or reboot. The model behind the agent can be changed: the runtime drives a coding agent's command-line program, and everything it knows about that program is in one file.
+The runtime for a persistent autonomous agent. It keeps one agent running day after day on your own computer: it receives messages, runs scheduled work, keeps long-term memory, and recovers by itself after a crash or reboot. It runs on Windows, Linux and macOS.
+
+The model behind the agent can be changed. The runtime drives the command-line program of a coding agent (Claude Code, Google's Antigravity CLI and others), and everything it knows about such a program is in one file. It can also do without one, and talk to a model's API or to a model on your own computer.
 
 It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. It is published for reference. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
 
-About 17,000 lines of Python in 62 files, seven PowerShell service scripts, and 223 unit tests.
+About 16,000 lines of Python in 77 files, and 315 unit tests.
+
+## Setting it up
+
+Read [SECURITY.md](SECURITY.md) first. In short: the agent can do whatever your user account can do. Give it an account of its own, or a machine.
+
+You need Python 3.12 or newer and git (on Windows, Git for Windows). Then, in this folder:
+
+```
+setup.cmd          Windows (in PowerShell: .\setup.cmd)
+sh setup.sh        Linux and macOS
+```
+
+It asks one question at a time: which program or model is to run the mind, where the agent's folder should be, and whether you want to talk to it over Telegram. It finds out what is there already, and offers to install the program you chose and to start its sign-in. Nothing is installed, signed in to or started without a yes to that very thing. At the end it can try the engine for real, and have the system start the agent whenever you sign in. Run it again to change an answer.
+
+To see the runtime move with no account and no model at all:
+
+```
+setup.cmd --auto --set engine=stub          (or: sh setup.sh --auto --set engine=stub)
+```
+
+Afterwards, `python` standing for `.venv\Scripts\python.exe` or `.venv/bin/python`:
+
+| | |
+|---|---|
+| `python scripts/configure.py` | what is set, and what is missing |
+| `python scripts/check_engine.py` | tries the engine for real, in a throwaway home |
+| `python scripts/start.py` | runs the agent in this window |
+| `python scripts/autostart.py on` (`off`, `remove`) | lets the system start it, and look after it |
+| `python scripts/status.py` | how it is |
+
+Who the agent is stands in `AGENTS.md` in its own folder. The setup writes a short one to begin with; the rest is up to you.
 
 ## Engines
 
@@ -12,10 +45,14 @@ About 17,000 lines of Python in 62 files, seven PowerShell service scripts, and 
 |---|---|---|
 | `claude_code` | Claude Code | The original; passes the live check |
 | `agy` | Google's Antigravity CLI (Gemini) | Passes the live check |
+| `direct` | A model's API, or a model on this computer (Ollama, LM Studio, llama.cpp), with no program between | Tested against a stand-in server, **not yet with a real model** |
 | `codex` | OpenAI's Codex CLI | Written from its documentation, **never run** |
+| `grok` | xAI's Grok Build | Written from its documentation and source, **never run** |
+| `copilot` | GitHub's Copilot CLI | Written from its documentation, **never run** |
+| `qwen` | Alibaba's Qwen Code | Written from its documentation and source, **never run** |
 | `stub` | nothing | Replies by rule, to see the runtime move without an account |
 
-The live check (`scripts/check_engine.py`) runs the real program in a throwaway home and tests what the runtime relies on: that sessions resume, that the guard is asked and obeyed, that the orientation arrives whole, that the tools answer. It tests the plumbing with short questions. It does not show how well a model does the agent's work, and the `agy` engine as written here has not yet run an agent for days on end. [docs/ENGINES.md](docs/ENGINES.md) says what an engine must do and how to add one.
+The live check (`scripts/check_engine.py`) runs the real program in a throwaway home and tests what the runtime relies on: that sessions resume, that the guard is asked and obeyed, that the orientation arrives whole, that the tools answer. It tests the plumbing with short questions. It does not show how well a model does the agent's work, and the `agy` engine as written here has not yet run an agent for days on end. [docs/ENGINES.md](docs/ENGINES.md) says what an engine must do, how to add one, and why some programs are not on the list.
 
 ## Vocabulary
 
@@ -42,23 +79,26 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `body/engines/` | One file per command-line program: how to run a turn, how it words its errors, what it can't do |
 | `body/midbreath.py` | Hands a message to a breath that is already running, where the program can take one |
 | `body/outage.py`, `owed.py`, `outbox.py`, `store.py` | What was due stays due: outages, failed breaths, unsent replies, files in use |
-| `body/paths.py` | Where the folders are: environment, then `.env`, then the user's profile |
+| `body/paths.py` | Where the folders are, and every setting: environment, then `.env`, then the default |
+| `body/direct/` | The loop, the tools and the providers for when there is no program: about a thousand lines |
+| `body/machine.py`, `procs.py`, `service.py` | All that differs between Windows, Linux and macOS: shells, processes, starting by itself |
 | `body/scheduler.py` | Scheduled drives, plus wake-ups the agent sets for itself (at a time, or when a process exits or a file appears) |
 | `body/telegram.py`, `voice.py`, `transcribe.py` | Messaging: long-poll in, text out, text-to-speech out, local speech-to-text in |
 | `body/boot.py` | Composes the short orientation that opens each session, measured at call time |
-| `body/proposals.py`, `apply.py`, `workshop.py` | Change control (below) |
-| `body/secrets.py` | Refuses to commit a credential: scans what is staged between `git add` and `git commit` |
+| `body/proposals.py`, `approvals.py`, `apply.py`, `workshop.py` | Change control (below) |
+| `body/secrets.py` | Keeps credentials out of commits: looks through what is staged between `git add` and `git commit` |
 | `body/sync.py` | Commits and pushes the agent's files after every breath; clears stale locks; leaves oversized files out |
 | `body/shell.py`, `removal.py`, `protect.py` | Reads Bash, PowerShell and cmd commands well enough to judge what they would do |
 | `hooks/wire.py` | Turns each program's form of a tool call into one, and the answer back |
 | `hooks/guard.py` | Pre-execution safety hook built on the two files above |
-| `hooks/housekeeping_guard.py` | Confines clerical sessions: no shell, writes only to their output folders |
+| `hooks/housekeeping_guard.py` | Confines clerical sessions: no shell, reads only in the home, writes only to their output folders |
 | `memory_mcp/server.py` | MCP tool server: memory search, scheduling, messaging, status, proposals |
 | `memory_mcp/index.py`, `embed.py`, `dense_*.py` | Memory index: SQLite FTS5 fused with dense vectors, rebuilt nightly from files |
-| `scripts/start.ps1` | Supervisor: restarts on crash with capped backoff |
-| `scripts/pilot_light.ps1` | Watchdog on its own scheduled task: restarts a dead or hung process |
+| `scripts/setup.py` | Sets all of this up, by asking |
+| `scripts/start.py` | Supervisor: restarts on crash with capped backoff |
+| `scripts/pilot_light.py` | Watchdog, started by the system every five minutes: restarts a dead or hung process |
 | `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
-| `tests/` | 223 unit tests that need no model and no network |
+| `tests/` | 315 unit tests that need no model and no network |
 
 ## Design points
 
@@ -70,9 +110,9 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 
 **Files are the memory; the index is disposable.** Memory is plain files under git. The search index is derived from them, rebuilt nightly, and can be deleted at any time. Search is lexical (BM25) fused with dense retrieval by reciprocal rank, and falls back to lexical alone if the vectors are unavailable.
 
-**The agent cannot modify its own runtime.** The safety hook blocks writes into this tree. To change it, the agent edits its own clone, runs the tests there, and submits a proposal with the changed files and the test result. The operator answers yes or no. On yes, the runtime copies the files in, runs the tests, commits, and restarts; on failure it restores the originals.
+**The agent proposes changes to its runtime; it does not make them.** The guard refuses writes into this tree. To change it, the agent edits its own clone, runs the tests there, and submits a proposal with the changed files and the test result. The operator is told which files, and answers yes or no. On yes, the runtime copies in exactly those files, runs the tests, commits, and restarts; on failure it restores the originals. The yes holds for one attempt, and for nothing that was changed after it was asked for.
 
-**Commands are read, not pattern-matched.** The safety hook refuses what it can't read. It parses shell commands into statements and resolved paths, including commands nested inside `bash -c`, `powershell -Command` and `cmd /c`, and judges deletes and kills by their actual targets. It is described in the code as a seatbelt, not a wall.
+**Commands are read, not pattern-matched.** The guard parses shell commands into statements and resolved paths, including commands nested inside `bash -c`, `powershell -Command` and `cmd /c`, and judges deletes and kills by their actual targets. It refuses what it can't read. It is a seatbelt, not a wall: it catches mistakes, and a script that is written to a file and then run goes past it. So the runtime also compares itself with what was committed, before every breath, and tells the operator of any difference.
 
 **Nothing waits on a human.** Git runs with prompts disabled and a timeout that ends the whole process tree. A supervisor, a lock file, a heartbeat and a separate watchdog cover crash, hang and reboot.
 
@@ -81,28 +121,18 @@ More detail is in [DESIGN.md](DESIGN.md). The habits that turned out to matter a
 ## Running the tests
 
 ```
-py -3.12 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe tests\run.py
+python tests/run.py
 ```
 
-The suite targets Windows 11 with Git for Windows and takes about a minute. It sees nothing of a real agent: each worker gets a throwaway home and no `.env`. Many of the tests exercise Windows paths, junctions and processes, and the runtime itself runs only on Windows. `requirements.txt` asks for a GPU build of PyTorch, used for searching memory by meaning; without it, search goes by words.
+About a minute; `-j 8` makes it use more of the computer. It sees nothing of a real agent: each worker gets a throwaway home and no settings, and can't start a real program. The suite passes on Windows 11 and on Ubuntu 24.04. **On macOS nothing has been run yet**: what is different there is written from Apple's documentation.
 
-## Trying it
+## Searching memory by meaning
 
-With no account at all:
+Without anything more, memory is searched by words. The setup offers to add search by meaning, which takes 1 to 5 GB more (PyTorch) and wants a graphics card; on a processor alone it works, slowly. On Windows, the usual PyTorch has no support for graphics cards. For an NVIDIA card, put in the build that has it, by hand:
 
 ```
-copy .env.example .env                                   (and set AGENT_ENGINE=stub)
-mkdir %USERPROFILE%\agent
-echo You are Agent. > %USERPROFILE%\agent\AGENTS.md
-.venv\Scripts\python.exe scripts\configure.py
-.venv\Scripts\python.exe body\main.py
+.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu130
 ```
-
-For a mind, sign in to one of the programs, set `AGENT_ENGINE` to it, and run `scripts\check_engine.py` first. For Telegram, make a bot and put its token and your chat id into `.env`. `scripts\install_autostart.ps1` registers the supervisor and the watchdog.
-
-**Know what you are starting.** The runtime runs the program with its permission prompts switched off, because nobody is there to answer them. The guard stops a list of ways to destroy the agent's own files or its runtime. It does not confine the agent: whatever your Windows user can do, it can do. Give it a user of its own, or a machine.
 
 ## Status
 

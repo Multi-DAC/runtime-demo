@@ -20,7 +20,7 @@ Who the agent is and where things are. The program reads it by itself at the sta
 **09:15:00** — body: self sync recovered after 3 failures in a row: committed and pushed
 ```
 
-Append only. One entry is `**HH:MM:SS** — speaker: text`; lines that follow without a time belong to it. Speakers are `Operator`, `Agent`, `body`, and `Agent (…)` or `drive NAME` where that says more.
+Append only. One entry is `**HH:MM:SS** — speaker: text`; lines that follow without a time belong to it. A line in somebody's text that looks like the head of an entry is written with `> ` before it, so that nobody can be given words. Speakers are `Operator`, `Agent`, `body`, and `Agent (…)` or `drive NAME` where that says more.
 
 ## The handoff: `memory/handoff.md`
 
@@ -63,7 +63,7 @@ These are the fields that are read; the tool writes a few more for older readers
  "prompt": "Read one paper from the list and write down what it changes."}
 ```
 
-A thing done at a time of day. If the body was not running then, it is done later within `window_min`, or reported as missed. `days` counts from Monday as 0, `dom` is a day of the month, `rotate_after` closes the session afterwards. The kind is `self` (the agent, the default), `housekeeping` with a `task`, or `script` with a `script`.
+A thing done at a time of day. If the body was not running then, it is done later within `window_min`, or reported as missed. `days` counts from Monday as 0, `dom` is a day of the month, `rotate_after` closes the session afterwards. The kind is `self` (the agent, the default), `housekeeping` with a `task`, or `script` with a `script`. Scripts are only for `config/drives.json`, or for a script that is in the runtime's own `scripts/`: the body runs them itself, where no guard looks. For one of its own, the agent takes the kind `self` and a prompt that says what to run.
 
 ## A wake-up: `state/wakeups.json`
 
@@ -76,6 +76,8 @@ The agent makes these with its own tools. `on` may name an event instead (a proc
 ## A proposal: `proposals/runtime/<id>.md`
 
 A title, the reason and the change, in prose. Beside it a folder of the same name may hold whole replacement files at their paths in the runtime, and `<id>.diff` shows the difference. Operator answers `ok <id>`, `no <id>` or `later <id>`. On `ok` the body copies the files in, runs the tests, and commits, or puts everything back.
+
+`state/approvals.json` is where a yes counts, not the status line in the proposal, which the agent could write itself. It holds a checksum of the files Operator was told of and of those they said yes to. If the files are no longer those, they are asked again. A yes is used up by the first attempt, whatever comes of it.
 
 ## What is not kept
 
