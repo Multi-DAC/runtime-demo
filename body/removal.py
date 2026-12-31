@@ -13,14 +13,14 @@ let through, so this lowers the chance of an accident and does not rule one out.
 from __future__ import annotations
 
 import ast
-import ntpath
 import os
 import re
 
+from body.machine import WINDOWS
 from body.protect import norm, real, under
-from body.shell import expand, glob_prefix, has_glob, parse, plain, resolve, to_windows
+from body.shell import expand, glob_prefix, has_glob, is_flag, parse, plain, resolve, to_path, verb_of
 
-SAFE_DELETE = r"scripts\safe_delete.py"
+SAFE_DELETE = os.path.join("scripts", "safe_delete.py")
 DELETE_VERBS = {"rm", "remove-item", "ri", "del", "erase", "rd", "rmdir", "unlink", "shred"}
 EMPTY_VERBS = {"clear-content", "clc", "truncate"}
 MOVE_VERBS = {"mv", "move", "move-item", "mi", "rename-item", "ren", "rni"}
@@ -62,7 +62,7 @@ def _operands(st, valued=()) -> list:
         if w.text.lower() in valued:
             k += 2
             continue
-        if not w.text.startswith("-") and not (len(w.text) == 2 and w.text.startswith("/")):
+        if not is_flag(w.text):
             out.append(w)
         k += 1
     return out
@@ -91,7 +91,7 @@ def _find(st, protected, env) -> str | None:
     deletes = "-delete" in texts
     for k, t in enumerate(texts):
         if t in ("-exec", "-execdir", "-ok", "-okdir") and k + 1 < len(texts):
-            verb = ntpath.basename(texts[k + 1].replace("/", "\\"))
+            verb = verb_of(texts[k + 1])
             deletes |= verb in DELETE_VERBS or verb in ("sh", "bash") and any(re.search(r"\brm\b", x) for x in texts[k + 2:])
     if not deletes:
         return None
@@ -162,9 +162,9 @@ def _wide_glob(st, protected, env) -> str | None:
         return None
     for w in _operands(st):
         for p in resolve(w, st.cwd, env) or []:
-            if not BROAD.fullmatch(ntpath.basename(p)):
+            if not BROAD.fullmatch(os.path.basename(p)):
                 continue
-            folder = ntpath.dirname(p)
+            folder = os.path.dirname(p)
             if not has_glob(folder) and any(under(norm(folder), s) for s in protected.sealed):
                 return f"a wildcard delete across {folder}, which is protected; name the files"
     return None
@@ -213,9 +213,9 @@ def _own_repo(repo: str, home: str) -> bool:
     """True when `repo` lies in a repository nested in the home (a lane's clone, a worktree), not the home's own."""
     p, top = norm(repo), norm(home)
     while under(p, top) and p != top:
-        if os.path.exists(ntpath.join(p, ".git")):
+        if os.path.exists(os.path.join(p, ".git")):
             return True
-        p = ntpath.dirname(p)
+        p = os.path.dirname(p)
     return False
 
 
@@ -229,8 +229,8 @@ def _move(st, protected, env) -> str | None:
     for w in sources:
         for p in resolve(w, st.cwd, env) or []:
             if has_glob(p):
-                folder = ntpath.dirname(p)
-                if BROAD.fullmatch(ntpath.basename(p)) and not has_glob(folder) and norm(folder) in protected.sealed:
+                folder = os.path.dirname(p)
+                if BROAD.fullmatch(os.path.basename(p)) and not has_glob(folder) and norm(folder) in protected.sealed:
                     return f"moves everything out of {folder}, which is protected"
                 continue
             why = holds(protected, p)
@@ -316,7 +316,7 @@ def dotnet(shown: str, cwd, protected, env) -> str | None:
         if vals is None:
             return f".NET {what} on {text}, which is only known when the command runs; use {SAFE_DELETE}"
         for v in vals:
-            p = to_windows(v, cwd, env)
+            p = to_path(v, cwd, env)
             why = p and (holds(protected, p) if what.lower() == "move" else tree(protected, p))
             if why:
                 return f".NET {what} refused: {why}"
@@ -330,6 +330,10 @@ HINT = re.compile(r"rmtree|unlink|os\.remove|removedirs|remove_tree|\.move\(|\.r
 JS_LOOP = re.compile(r"of\s*\[([^\]]*)\]")
 JS_CALL = re.compile(r"(?:rmSync|rmdirSync|renameSync|\brm|rimraf)\s*\(\s*(['\"`])([^'\"`$]*)\1")
 PERL_CALL = re.compile(r"(?:rmtree|remove_tree)\s*\(?\s*(['\"])([^'\"$]*)\1")
+
+
+def _own(p: str) -> str:
+    return p.replace("/", "\\") if WINDOWS else p
 
 
 def _fold(node, names: dict, depth: int = 0) -> str | None:
@@ -349,10 +353,10 @@ def _fold(node, names: dict, depth: int = 0) -> str | None:
         a, b = go(node.left), go(node.right)
         if a is None or b is None:
             return None
-        return ntpath.join(a, b) if isinstance(node.op, ast.Div) else a + b
+        return os.path.join(a, b) if isinstance(node.op, ast.Div) else a + b
     if isinstance(node, ast.Attribute) and node.attr == "parent":
         a = go(node.value)
-        return None if a is None else ntpath.dirname(a.replace("/", "\\"))
+        return None if a is None else os.path.dirname(_own(a))
     if isinstance(node, ast.Call):
         f = node.func
         name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
@@ -366,7 +370,7 @@ def _fold(node, names: dict, depth: int = 0) -> str | None:
                 parts.insert(0, go(f.value))
             if not parts or any(p is None for p in parts):
                 return None
-            return ntpath.join(*parts)
+            return os.path.join(*parts)
     return None
 
 
@@ -394,12 +398,12 @@ def _loop_deletes(node, names: dict) -> list[str]:
                 out.append(_fold(c.args[0], names) if c.args else ".")
             elif name in ("rglob", "glob", "iterdir") and owner != "glob" and isinstance(f, ast.Attribute):
                 pat = _fold(c.args[0], names) if c.args else "*"
-                if name == "iterdir" or pat and BROAD.fullmatch(ntpath.basename(pat)):
+                if name == "iterdir" or pat and BROAD.fullmatch(os.path.basename(pat)):
                     out.append(_fold(f.value, names))
             elif name in ("glob", "iglob") and c.args:
                 pat = _fold(c.args[0], names)
-                if pat and BROAD.fullmatch(ntpath.basename(pat)):
-                    out.append(glob_prefix(pat.replace("/", "\\")))
+                if pat and BROAD.fullmatch(os.path.basename(pat)):
+                    out.append(glob_prefix(_own(pat)))
     return [d for d in out if d]
 
 
@@ -490,14 +494,14 @@ def _program(st, protected, env) -> str | None:
     where = f" (in {file})" if file else ""
     for what, text in calls:
         if what == "shell":
-            for inner in parse(text, "cmd", st.cwd, dict(env)):
+            for inner in parse(text, "cmd" if WINDOWS else "bash", st.cwd, dict(env)):
                 if inner.verb in ("rd", "rmdir", "rm", "del") and inner.args:
                     for w in _operands(inner):
                         for p in resolve(w, inner.cwd, env) or []:
                             if not has_glob(p) and holds(protected, p):
                                 return f"os.system deletes a protected place{where}: {holds(protected, p)}"
             continue
-        p = to_windows(text, st.cwd, env)
+        p = to_path(text, st.cwd, env)
         if not p:
             continue
         why = holds(protected, p) if what == "move" else tree(protected, p)

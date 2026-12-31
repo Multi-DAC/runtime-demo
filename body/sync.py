@@ -9,11 +9,12 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import procs
 from .engines import active
+from .machine import GIT, bare
 from .secrets import refuse_staged, staged_paths
 
 log = logging.getLogger("body.sync")
-GIT = r"C:\Program Files\Git\cmd\git.exe"
 AUTHOR = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com"]
 # git may never wait on a human: no terminal prompt, no credential-manager window, no askpass program
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never", "GIT_ASKPASS": "", "SSH_ASKPASS": ""}
@@ -30,16 +31,11 @@ _failed_pushes: dict[Path, tuple[int, float, str]] = {}      # repository -> (in
 
 def git_running() -> bool | None:
     """Whether any git process is alive on this machine; None if that cannot be told."""
-    if os.name != "nt":
-        return None
     try:
-        r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq git.exe", "/NH"], capture_output=True, text=True,
-                           timeout=30)
+        now = procs.snapshot()
     except Exception:  # noqa: BLE001
         return None
-    if r.returncode != 0:
-        return None
-    return "git.exe" in r.stdout.lower()
+    return any(bare(name) == "git" for _, name in now.values()) if now else None
 
 
 def clear_stale_lock(repo: Path, now: float | None = None, git_alive=None) -> str:
@@ -65,17 +61,6 @@ def clear_stale_lock(repo: Path, now: float | None = None, git_alive=None) -> st
     return "removed a stale index.lock (%.0f min old)" % (age / 60)
 
 
-def _end_tree(pid: int) -> None:
-    """End a process and everything it started (git spawns credential and remote helpers)."""
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=30)
-    else:
-        try:
-            os.kill(pid, 9)
-        except OSError:
-            pass
-
-
 def _git(repo: Path, *args: str, timeout: int = 300, input: bytes | None = None) -> tuple[int, str]:
     """Run git with no way to wait on a human: stdin closed (or fed `input`), terminal and GUI credential
     prompts off. On timeout the whole process tree is ended before the pipes are drained, so a stuck
@@ -85,7 +70,7 @@ def _git(repo: Path, *args: str, timeout: int = 300, input: bytes | None = None)
     try:
         out, err = p.communicate(input=input, timeout=timeout)
     except subprocess.TimeoutExpired:
-        _end_tree(p.pid)
+        procs.end_tree(p.pid)
         out, err = p.communicate()
         text = (out.decode("utf-8", "replace") + err.decode("utf-8", "replace")).strip()
         log.error("git %s timed out after %ss in %s; process tree ended", " ".join(args[:2]), timeout, repo)

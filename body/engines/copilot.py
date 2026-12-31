@@ -21,7 +21,7 @@ class Copilot(Engine):
     cli = "the Copilot CLI"
     mind = "GitHub Copilot"
     program = "copilot"
-    processes = ("copilot.exe",)
+    processes = ("copilot",)
     can = Can(hears=False, hook_speaks=False, checked="")
     minds: dict[str, str] = {}
 
@@ -31,6 +31,8 @@ class Copilot(Engine):
     HOST = ("api.githubcopilot.com", 443)
     SIGN_IN = "copilot login"
     winget = "GitHub.Copilot"
+    brew = "--cask copilot-cli"
+    script = "https://gh.io/copilot-install"
     account = "a GitHub account with Copilot"
     page = "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli"
 

@@ -24,7 +24,7 @@ class Codex(Engine):
     cli = "the Codex CLI"
     mind = "OpenAI"
     program = "codex"
-    processes = ("codex.exe",)
+    processes = ("codex",)
     can = Can(names_sessions=False, hears=False, checked="")
     minds = {}                      # its models are not named here: "" lets the CLI choose; set AGENT_SELF_MODEL to choose one
 
@@ -37,6 +37,8 @@ class Codex(Engine):
     CREDENTIALS = Path.home() / ".codex" / "auth.json"
     SIGN_IN = "codex login"
     winget = "OpenAI.Codex"
+    brew = "--cask codex"
+    script = "https://chatgpt.com/codex/install.sh"
     account = "a ChatGPT plan, or an OpenAI API key"
     page = "https://learn.chatgpt.com/docs/codex/cli"
 

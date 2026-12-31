@@ -29,7 +29,7 @@ class Agy(Engine):
     cli = "the Antigravity CLI"
     mind = "Gemini"
     program = "agy"
-    processes = ("agy.exe",)
+    processes = ("agy",)
     can = Can(names_sessions=False, hears=False, says_compacted=False, checked="agy 1.6.7, December 2026")
     minds = {"neon": "gemini-4-neon-xhigh", "carbon": "gemini-4-carbon-high", "helium": "gemini-helium-high"}
     default_mind, spare_mind = "gemini-4-neon-xhigh", "gemini-4-carbon-high"
@@ -47,7 +47,9 @@ class Agy(Engine):
     HOST = ("www.googleapis.com", 443)
     SIGN_IN = "agy login"
     winget = "Google.AntigravityCLI"
-    places = (Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe",)
+    brew = "--cask antigravity-cli"
+    script = "https://antigravity.google/cli/install.sh"
+    places = (Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe", Path.home() / ".local" / "bin" / "agy")
     account = "a Google account"
     page = "https://antigravity.google/docs/cli"
 

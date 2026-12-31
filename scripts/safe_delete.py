@@ -1,6 +1,6 @@
 """Delete files and folders without ever following a junction or symlink.
 
-    <python> C:\\Users\\user\\agent-runtime\\scripts\\safe_delete.py [--dry-run] PATH [PATH ...]
+    <python> <runtime>/scripts/safe_delete.py [--dry-run] PATH [PATH ...]
 
 A link is unlinked and its target left alone, wherever it sits in the tree; that is what keeps a lane's
 `.lake/packages` junction from taking the shared packages with it. Each PATH is refused if the guard protects
@@ -10,7 +10,6 @@ any PATH was refused. Long trees are fine: run it detached (tools/detach_run.py)
 """
 from __future__ import annotations
 
-import ntpath
 import os
 import stat
 import sys
@@ -24,7 +23,7 @@ from body.protect import Protected, real  # noqa: E402
 
 def _long(p: str) -> str:
     p = os.path.abspath(p)
-    return p if p.startswith("\\\\") else "\\\\?\\" + p
+    return p if os.name != "nt" or p.startswith("\\\\") else "\\\\?\\" + p
 
 
 def _is_link(p: str) -> bool:
@@ -34,7 +33,7 @@ def _is_link(p: str) -> bool:
 def _unlink(p: str, dry: bool) -> None:
     if dry:
         return
-    if os.path.isdir(p) and (os.path.isjunction(p) or os.path.islink(p)):
+    if os.name == "nt" and os.path.isdir(p):
         os.rmdir(p)          # removes the link only
     else:
         os.unlink(p)
@@ -110,7 +109,7 @@ def main(argv: list[str]) -> int:
     refused = 0
     total = {"bytes": 0, "files": 0, "links": 0, "errors": []}
     for p in paths:
-        p = ntpath.normpath(os.path.abspath(p))
+        p = os.path.abspath(p)
         why = protected.refusal(p) or protected.refusal(real(p, False))
         if why:
             print(f"REFUSED {p}: {why}")

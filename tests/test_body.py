@@ -1,4 +1,4 @@
-"""Unit tests that need no model and no network. Run: .venv\\Scripts\\python.exe -m pytest tests  (or python tests/test_body.py)"""
+"""Unit tests that need no model and no network. Run: python tests/run.py"""
 from __future__ import annotations
 
 import json
@@ -9,18 +9,20 @@ from datetime import datetime
 from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(RUNTIME))
-# the workshop (a clone of this tree in agent-scratch) has no venv of its own; it runs on the body's python
-PY = str(RUNTIME / ".venv" / "Scripts" / "python.exe") if (RUNTIME / ".venv").exists() else sys.executable
+sys.path[:0] = [str(RUNTIME), str(RUNTIME / "tests")]
+from here import MAC, WINDOWS, cases, link, only, own, program, python  # noqa: E402
+
+PY = python()
 GUARD = str(RUNTIME / "hooks" / "guard.py")
 
 
 def _guard(tool: str, cwd: str | None = None, **tool_input) -> int:
+    tool_input = {k: own(v) for k, v in tool_input.items()}
     payload = json.dumps({"tool_name": tool, "tool_input": tool_input, **({"cwd": cwd} if cwd else {})})
     p = subprocess.run([PY, GUARD], input=payload.encode(), capture_output=True,
-                       env={**__import__("os").environ, "AGENT_HOME": r"C:\Users\user\agent",
-                            "AGENT_RUNTIME": str(RUNTIME), "AGENT_REPOS": r"C:\Users\user\agent-repos",
-                            "AGENT_ARCHIVE": r"C:\Users\user\old-runtime"})
+                       env={**__import__("os").environ, "AGENT_HOME": own(r"C:\Users\user\agent"),
+                            "AGENT_RUNTIME": str(RUNTIME), "AGENT_REPOS": own(r"C:\Users\user\agent-repos"),
+                            "AGENT_ARCHIVE": own(r"C:\Users\user\old-runtime")})
     return p.returncode
 
 
@@ -112,7 +114,7 @@ def _removal_cases():
     ("PowerShell",r"Remove-Item .\memory\* -Recurse -Force -WhatIf"),
     ("PowerShell",r"robocopy C:\Users\user\agent-scratch\x1 C:\Users\user\Documents /MIR /L"),
     ("Bash","python -c \"import os; [os.remove(f) for f in os.listdir('work/x')]\"")]
-    return BAD, OK
+    return cases(BAD), cases(OK)
 
 
 _STAGE: list[Path] = []
@@ -127,7 +129,7 @@ def _stage() -> Path:
         root = Path(tempfile.mkdtemp()).resolve() / "user"
         for d in ("agent/.git", "agent/memory/sessions", "agent/identity", "agent/palace", "agent/work/drives", "agent/index",
                   "agent-scratch", "agent-lanes", "agent-repos/proofs/.git", "agent-repos/proofs/.lake/packages",
-                  "old-runtime/Architecture", "Music", "Videos", "Documents", "AppData/Local/Temp/claude"):
+                  "old-runtime/Architecture", "Music", "Videos", "Documents", own("AppData/Local/Temp/claude")):
             (root / d).mkdir(parents=True)
         (root / "agent" / "memory" / "handoff.md").write_text("x", encoding="utf-8")
         atexit.register(shutil.rmtree, root.parent, ignore_errors=True)
@@ -138,6 +140,8 @@ def _stage() -> Path:
 def _staged(cmd: str) -> str:
     """The command with C:/Users/user, in each of its spellings, moved to the stage."""
     p = _stage().as_posix()
+    if not WINDOWS:
+        return own(cmd).replace("/home/user", p)
     for a, b in ((r"C:\Users\user", str(_stage())), ("C:/Users/user", p), ("/mnt/c/Users/user", "/mnt/c" + p[2:]),
                  ("/c/Users/user", "/c" + p[2:])):
         cmd = cmd.replace(a, b)
@@ -147,7 +151,7 @@ def _staged(cmd: str) -> str:
 def _stage_env() -> dict:
     s = _stage()
     return {"USERPROFILE": str(s), "HOME": str(s), "TEMP": str(s / "AppData" / "Local" / "Temp"),
-            "TMP": str(s / "AppData" / "Local" / "Temp"), "AGENT_HOME": str(s / "agent"),
+            "TMP": str(s / "AppData" / "Local" / "Temp"), "TMPDIR": str(s / "AppData" / "Local" / "Temp"), "AGENT_HOME": str(s / "agent"),
             "AGENT_REPOS": str(s / "agent-repos"), "AGENT_ARCHIVE": str(s / "old-runtime")}
 
 
@@ -786,8 +790,9 @@ def test_housekeeping_guard_confines_clerical_sessions():
     guard = str(RUNTIME / "hooks" / "housekeeping_guard.py")
 
     def run(tool, **tool_input):
-        p = subprocess.run([PY, guard], input=json.dumps({"tool_name": tool, "tool_input": tool_input}).encode(),
-                           capture_output=True, env={**os.environ, "AGENT_HOME": r"C:\Users\user\agent"})
+        given = {k: own(v) for k, v in tool_input.items()}
+        p = subprocess.run([PY, guard], input=json.dumps({"tool_name": tool, "tool_input": given}).encode(),
+                           capture_output=True, env={**os.environ, "AGENT_HOME": own(r"C:\Users\user\agent")})
         return p.returncode
 
     assert run("Write", file_path=r"C:\Users\user\agent\memory\daily-summaries\2026-09-06-summary.md") == 0
@@ -1884,17 +1889,17 @@ def test_a_reply_and_a_drive_carry_the_post_box_note_and_the_look_cannot_stop_th
 
 def test_shell_reader_splits_statements_the_way_the_shells_do():
     from body.shell import parse, visible
-    home = r"C:\Users\user\agent"
-    st = parse("cd /c/Users/user/agent-scratch && rm -rf wt008 2>/dev/null; ls | head", "bash", home)
+    home = own(r"C:\Users\user\agent")
+    st = parse(own("cd /c/Users/user/agent-scratch && rm -rf wt008 2>/dev/null; ls | head"), "bash", home)
     assert [s.verb for s in st] == ["cd", "rm", "ls", "head"]
-    assert st[1].cwd == r"C:\Users\user\agent-scratch" and st[3].piped_in and not st[1].piped_in
+    assert st[1].cwd == own(r"C:\Users\user\agent-scratch") and st[3].piped_in and not st[1].piped_in
     st = parse("git commit -q -F - <<'EOF'\nkill the old lane\nrm -rf everything\nEOF\necho done", "bash", home)
     assert [s.verb for s in st] == ["git", "echo"]                              # a heredoc body is text
     assert "kill the old lane" not in visible("git commit -F - <<'EOF'\nkill the old lane\nEOF\n")
     st = parse('powershell -NoProfile -Command "Get-Process | ForEach-Object { Stop-Process -Id $_.Id }"', "bash", home)
     assert "stop-process" in [s.verb for s in st] and any(s.piped_in for s in st if s.verb == "foreach-object")
     st = parse("Remove-Item -LiteralPath 'C:\\a$b','C:\\c' -Recurse", "ps", home)
-    assert st[0].words[2].pieces == ["C:\\a\x01b", "C:\\c"]
+    assert st[0].words[2].pieces == (["C:\\a\x01b", "C:\\c"] if WINDOWS else ["C:/a\x01b", "C:/c"])
     st = parse('cmd /c "rmdir /s /q C:\\x"', "bash", home)
     assert [s.verb for s in st] == ["cmd", "rmdir"]
     import time
@@ -1926,30 +1931,28 @@ def test_guard_deletes_are_judged_by_their_targets():
         ("Bash", "find . -name x; rm -r $UNKNOWN/x"),
         ("Bash", "rm -rf C:/Users/user/old-runtime/Architecture"),
     ]
-    assert [c for t, c in allowed if _judge(t, c)] == []
-    assert [c for t, c in refused if _judge(t, c) is None] == []
+    assert [(c, _judge(t, c)) for t, c in cases(allowed) if _judge(t, c)] == []
+    assert [c for t, c in cases(refused) if _judge(t, c) is None] == []
 
 
 def test_protect_judges_a_path_through_its_junctions():
-    import subprocess as sp
     from body.protect import Protected, real
     d = Path(tempfile.mkdtemp())
     home, profile = d / "profile" / "agent", d / "profile"
     (home / "memory").mkdir(parents=True)
     (home / "memory" / "keep.md").write_text("x", encoding="utf-8")
     (profile / "scratch" / "lane").mkdir(parents=True)
-    link = profile / "scratch" / "lane" / "mem"
-    sp.run(["cmd", "/c", "mklink", "/J", str(link), str(home / "memory")], capture_output=True, check=True)
+    at = profile / "scratch" / "lane" / "mem"
+    link(at, home / "memory")
     pr = Protected(str(home), str(d / "rt"), str(d / "repos"), str(d / "arch"), profile=str(profile), temp=str(d / "temp"))
     assert pr.refusal(str(profile / "scratch" / "lane")) is None                 # deleting past a link is safe
-    assert pr.refusal(real(str(link), False)) is None                            # the link itself is just a link
-    assert pr.refusal(real(str(link) + "\\", True))                              # `rm -rf link/` empties the target
+    assert pr.refusal(real(str(at), False)) is None                              # the link itself is just a link
+    assert pr.refusal(real(str(at) + "/", True))                              # `rm -rf link/` empties the target
     assert pr.refusal(str(home)) and pr.refusal(str(home / "memory" / "x")) and pr.refusal(str(profile / "scratch"))
 
 
 def test_safe_delete_unlinks_junctions_and_never_follows_them():
     import importlib.util
-    import subprocess as sp
     spec = importlib.util.spec_from_file_location("safe_delete", RUNTIME / "scripts" / "safe_delete.py")
     sd = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sd)
@@ -1958,7 +1961,7 @@ def test_safe_delete_unlinks_junctions_and_never_follows_them():
     (d / "target" / "keep.txt").write_text("keep", encoding="utf-8")
     (d / "victim" / "a" / "b").mkdir(parents=True)
     (d / "victim" / "a" / "f.bin").write_bytes(b"0" * 1000)
-    sp.run(["cmd", "/c", "mklink", "/J", str(d / "victim" / "a" / "b" / "link"), str(d / "target")], capture_output=True, check=True)
+    link(d / "victim" / "a" / "b" / "link", d / "target")
     r = sd.remove(str(d / "victim"))
     assert not r["errors"] and r["links"] == 1 and r["files"] == 1 and r["bytes"] == 1000
     assert not (d / "victim").exists() and (d / "target" / "keep.txt").read_text(encoding="utf-8") == "keep"
@@ -1975,9 +1978,9 @@ def test_guard_kills_take_literal_pids_only():
                "$ids = 6160,23392; foreach ($i in $ids) { Stop-Process -Id $i -Force }", "pkill -f gates", "killall python",
                "wmic process where name='python.exe' delete", "(Get-Process -Id 5).Kill()", "kill $pid",
                f"Get-Process -Name python; Stop-Process -Id {free}", f"ps | xargs kill", "kill %1"]
-    for cmd in allowed:
+    for cmd in cases(allowed):
         assert _guard("Bash", command=cmd) == 0, cmd
-    for cmd in refused:
+    for cmd in cases(refused):
         assert _guard("Bash", command=cmd) == 2, cmd
 
 
@@ -2041,13 +2044,14 @@ def test_guard_does_not_read_an_older_orphan_as_a_tool_server():
 
 def test_guard_writes_are_judged_by_their_targets():
     rt = RUNTIME.as_posix()
+    venv = f"{rt}/.venv/" + ("Scripts/python.exe" if WINDOWS else "bin/python")
     allowed = [f"cat {rt}/body/main.py > /tmp/main.py", f"cp {rt}/body/main.py work/main.py", f"git -C {rt} log -3",
                f"git -C {rt} diff HEAD~1 -- body/main.py", f"grep -n x {rt}/body/main.py | tee /tmp/out.txt",
                f"python - <<'EOF'\nimport sys; sys.path.insert(0, r'{rt}')\nprint(2 > 1)\nEOF",
-               f"{rt}/.venv/Scripts/python.exe {rt}/scripts/safe_delete.py --dry-run /tmp/x"]
+               f"{venv} {rt}/scripts/safe_delete.py --dry-run /tmp/x"]
     refused = [f"echo x > {rt}/config/drives.json", f"cp work/x.py {rt}/body/x.py", f"cd {rt} && echo x > body/y.py",
                f"git -C {rt} commit -am x", f"git -C {rt} checkout -- body/main.py", f"sed -i 's/a/b/' {rt}/body/main.py",
-               f"mv {rt}/body/x.py /tmp/", f"{rt}/.venv/Scripts/python.exe -m pip install foo",
+               f"mv {rt}/body/x.py /tmp/", f"{venv} -m pip install foo",
                "echo x >> C:/Users/user/agent/CLAUDE.md"]
     for cmd in allowed:
         assert _guard("Bash", command=cmd) == 0, cmd
@@ -2288,16 +2292,15 @@ def test_claude_version_line_once_per_update():
     from body import boot
     from body.engines.claude_code import CHANGELOG_PAGE, ClaudeCode
     d = Path(tempfile.mkdtemp())
-    fake = d / "claude-stand-in.cmd"
+    fake = program(d, "claude-stand-in", "2.1.303 (Claude Code)")
     old_env = os.environ.get("AGENT_PROGRAM")
     real = ClaudeCode.__dict__["changes"]
     ClaudeCode.changes = classmethod(lambda cls, a, b: (["Added the Workflow tool to headless runs"], 3, CHANGELOG_PAGE))
     try:
         os.environ["AGENT_PROGRAM"] = str(fake)
-        fake.write_text("@echo 2.1.303 (Claude Code)\n", encoding="utf-8")
         assert "Claude Code here is 2.1.303" in "\n".join(boot.version_lines(d))
         assert boot.version_lines(d) == []
-        fake.write_text("@echo 2.1.304 (Claude Code)\n", encoding="utf-8")
+        program(d, "claude-stand-in", "2.1.304 (Claude Code)")
         text = "\n".join(boot.version_lines(d))
         assert "2.1.303 → 2.1.304" in text and "Workflow tool" in text and "3 fixes" in text
         assert boot.version_lines(d) == []
@@ -2414,7 +2417,7 @@ def test_dense_search_runs_in_a_worker_and_falls_back_to_lexical():
             t = time.time()
             while alive(wpid) and time.time() - t < 10:
                 time.sleep(0.2)
-            assert not alive(wpid), "the worker outlived a hard-killed server"
+            assert MAC or not alive(wpid), "the worker outlived a hard-killed server"        # there a hung one does
         finally:
             for pid in (wpid, real):
                 if alive(pid):
@@ -2436,14 +2439,19 @@ def test_memory_alarm_reads_real_memory_and_reports_a_heavy_process_once():
     from body import procs
     gb, mb = 2 ** 30, 2 ** 20
     # the reading is real, and it is committed memory, not resident: pages committed and never touched count
-    import ctypes
-    k32 = ctypes.windll.kernel32
-    k32.VirtualAlloc.restype = ctypes.c_void_p
-    k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong]
     before = procs.committed(os.getpid())
-    block = k32.VirtualAlloc(None, ctypes.c_size_t(300 * mb), 0x3000, 0x04)   # MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE
-    after = procs.committed(os.getpid())
-    assert block and k32.VirtualFree(block, 0, 0x8000)                        # MEM_RELEASE
+    if WINDOWS:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.VirtualAlloc.restype = ctypes.c_void_p
+        k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong]
+        block = k32.VirtualAlloc(None, ctypes.c_size_t(300 * mb), 0x3000, 0x04)   # MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE
+        after = procs.committed(os.getpid())
+        assert block and k32.VirtualFree(block, 0, 0x8000)                        # MEM_RELEASE
+    else:                                                    # there only pages that have been written count
+        block = b"x" * (300 * mb)
+        after = procs.committed(os.getpid())
+        del block
     assert before and after and 290 * mb <= after - before <= 310 * mb, (before, after)
     assert procs.committed(4) is None or procs.committed(4) >= 0     # System: refused or a number, never a crash
     me = [r for r in procs.heavy(1) if r[0] == os.getpid()]
@@ -4312,6 +4320,7 @@ def test_a_broken_list_is_heard_of():
         assert len(f.prompts) == 2 and f.scheduled() == []
 
 
+@only("windows")
 def test_a_file_another_process_has_open():
     """The real thing: Windows refuses a second reader or a writer while someone holds a file for themselves."""
     import ctypes
@@ -4589,6 +4598,7 @@ def test_one_outage_is_one_line_of_each_kind_over_a_restart_too():
         assert len(f.b.tg.sent) == 4 and "kept" in f.b.tg.sent[3]      # the next outage is news again
 
 
+@only("windows")                 # elsewhere a file that is open can be replaced
 def test_the_night_waits_for_a_search_that_has_the_index_open():
     home, ix = _dense_home()
     try:

@@ -66,6 +66,17 @@ def _kill_on_close_job(proc: subprocess.Popen):
     return job                                               # never closed by us: the OS closes it when we exit
 
 
+def _with_its_parent():
+    """The same on Linux: the system ends the worker when we end. A Mac has nothing like it; there the worker looks for
+    itself (dense_worker.py)."""
+    if not sys.platform.startswith("linux"):
+        return None
+    import ctypes
+    import signal
+    prctl = ctypes.CDLL(None, use_errno=True).prctl          # looked up here: between fork and exec there is little one may do
+    return lambda: prctl(1, signal.SIGKILL, 0, 0, 0)         # PR_SET_PDEATHSIG
+
+
 class Client:
     def __init__(self, index_dir: Path, db: Path, log: Path | None = None, worker: Path | None = None):
         self.index_dir = index_dir
@@ -76,7 +87,8 @@ class Client:
         if log:
             args.append(str(log))              # the worker opens it itself, in append mode, one line per event
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     env=env, close_fds=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                     env=env, close_fds=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                     preexec_fn=_with_its_parent())
         try:
             self._job = _kill_on_close_job(self.proc)
         except OSError as e:

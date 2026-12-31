@@ -1,0 +1,120 @@
+"""Run the body and look after it.   python scripts/start.py
+
+  exit 0   it was stopped               -> stop
+  exit 2   refused: another body runs   -> stop, and say so
+  exit 3   it asked for a restart       -> start again at once (the agent's restart_body tool)
+  other    it crashed                   -> start again, waiting longer each time; ten in a row and it stays down until the
+                                           pilot light looks. Half an hour of running well starts the count again
+
+It needs nothing of the body's own code, so that it runs when that is broken."""
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+RUNTIME = Path(__file__).resolve().parent.parent
+STATE = Path(os.environ.get("AGENT_STATE_DIR") or RUNTIME / "state")
+CONSOLE = STATE / "console.log"
+KEEP = 5_000_000
+WAITS, MOST, WELL_S = (10, 10, 60, 60, 60, 300), 10, 1800
+
+
+class Console:
+    """What the body prints goes to state/console.log and to whoever is looking. One older file is kept."""
+
+    def __init__(self) -> None:
+        STATE.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.Lock()
+
+    def write(self, data: bytes) -> None:
+        with self.lock:
+            try:
+                if CONSOLE.is_file() and CONSOLE.stat().st_size > KEEP:
+                    CONSOLE.replace(CONSOLE.with_name("console.log.1"))
+                with CONSOLE.open("ab") as f:
+                    f.write(data)
+            except OSError:
+                pass
+        if sys.stdout is not None:                # pythonw has none
+            try:
+                sys.stdout.buffer.write(data)
+                sys.stdout.buffer.flush()
+            except (OSError, ValueError):
+                pass
+
+    def say(self, text: str) -> None:
+        self.write(f"===== {time.strftime('%Y-%m-%d %H:%M:%S')} {text} =====\n".encode())
+
+
+def python() -> str:
+    p = RUNTIME / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return str(p) if p.is_file() else sys.executable
+
+
+def main() -> int:
+    console, crashes = Console(), 0
+    child: list[subprocess.Popen] = []
+    ended = threading.Event()
+
+    def stop(*_) -> None:
+        ended.set()
+        for p in child:
+            if p.poll() is None:
+                p.terminate()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, lambda *_: ended.set() if os.name == "nt" else stop())     # there Ctrl+C reaches the body too
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "AGENT_BODY_BREATH": "1"}
+    if os.name != "nt":
+        os.umask(0o077)
+    while True:
+        began = time.monotonic()
+        console.say("the body starts")
+        # without a console here, it gets one that nobody sees, and so does all that it starts
+        hidden = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" and sys.stdout is None else {}
+        p = subprocess.Popen([python(), "-u", str(RUNTIME / "body" / "main.py")], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, env=env, cwd=str(RUNTIME), **hidden)
+        child[:] = [p]
+        if ended.is_set():
+            stop()
+
+        def relay(out=p.stdout) -> None:
+            for line in out:
+                console.write(line)
+        reader = threading.Thread(target=relay, daemon=True)
+        reader.start()
+        while True:
+            try:
+                code = p.wait(timeout=1)          # not for ever: on Windows that would not let a Ctrl+C through
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        reader.join(timeout=5)                    # something the body started may still hold its output
+        up = time.monotonic() - began
+        console.say(f"it ended with {code} after {up:.0f}s")
+        if ended.is_set() or code == 0:
+            return 0
+        if code == 2:
+            console.say("another body holds the lock; this one stays down")
+            return 2
+        if code == 3:
+            console.say("a restart was asked for")
+            ended.wait(3)
+            continue
+        crashes = 1 if up >= WELL_S else crashes + 1
+        if crashes >= MOST:
+            console.say(f"it crashed {crashes} times in a row; it stays down. See {CONSOLE}")
+            return code if 0 < code < 256 else 1
+        wait = WAITS[min(crashes, len(WAITS)) - 1]
+        console.say(f"it crashed; start {crashes + 1} of {MOST} in {wait}s")
+        if ended.wait(wait):
+            return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

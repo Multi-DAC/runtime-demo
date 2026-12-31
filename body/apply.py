@@ -20,12 +20,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from .machine import GIT
 from .proposals import _dir, _set_status, status_of
 from .secrets import refuse_staged
 from .workshop import moved_on
 
 log = logging.getLogger("body.apply")
-GIT = r"C:\Program Files\Git\cmd\git.exe"
 REPLACES = ".replaces.json"     # written by propose(from_workshop=True): the versions its files were written on top of
 FORBIDDEN_TOP = {".env", "state", ".venv", ".git"}
 CODE_DIRS = {"body", "memory_mcp", "hooks", "config", "scripts"}

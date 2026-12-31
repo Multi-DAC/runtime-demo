@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import traceback
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -28,6 +29,7 @@ def find(words: list[str]) -> list[tuple[str, str]]:
     return [n for n in names if not words or any(w in f"{n[0]}.{n[1]}" for w in words)]
 
 
+LIMIT_S = int(os.environ.get("RUNTIME_TESTS_LIMIT_S", "900"))
 REAL = {"claude", "agy", "codex", "grok", "copilot", "qwen"}
 
 
@@ -48,10 +50,13 @@ def worker(k: int, n: int, words: list[str]) -> int:
     subprocess.Popen, failed = NoRealMind, 0
     for mod, name in find(words)[k::n]:
         t, said = time.monotonic(), io.StringIO()
+        print(f"RUN {mod}.{name}", flush=True)
         try:            # some tests change the environment and don't put it back
             with mock.patch.dict(os.environ), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
                 getattr(importlib.import_module(mod), name)()
             print(f"PASS {time.monotonic() - t:6.1f}s {mod}.{name}", flush=True)
+        except unittest.SkipTest as why:
+            print(f"SKIP {mod}.{name}: {why}", flush=True)
         except Exception:  # noqa: BLE001
             failed += 1
             print(f"FAIL {time.monotonic() - t:6.1f}s {mod}.{name}\n{said.getvalue()[-3000:]}\n{traceback.format_exc()}", flush=True)
@@ -63,7 +68,20 @@ def _nowhere(d: Path) -> dict[str, str]:
         (d / name).mkdir(parents=True)
     return {"AGENT_HOME": str(d / "home"), "AGENT_STATE_DIR": str(d / "state"), "AGENT_REPOS": str(d / "repos"),
             "AGENT_ARCHIVE": str(d / "archive"), "AGENT_POSTBOX": str(d / "post"), "AGENT_ENV_FILE": str(d / "none"),
-            "AGENT_PROGRAM": "no-such-program", "TEMP": str(d / "tmp"), "TMP": str(d / "tmp")}
+            "AGENT_PROGRAM": "no-such-program", **{k: str(d / "tmp") for k in ("TEMP", "TMP", "TMPDIR")}}
+
+
+def _heard(p: subprocess.Popen, until: float) -> str:
+    """All that a worker said. One that hangs is ended, and the test it hung in is the last it named."""
+    try:
+        return p.communicate(timeout=max(until - time.monotonic(), 1))[0].decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        sys.path.insert(0, str(HERE.parent))
+        from body.procs import end_tree
+        end_tree(p.pid)
+        said = p.communicate()[0].decode("utf-8", "replace")
+        last = [ln for ln in said.splitlines() if ln.startswith("RUN ")][-1:] or ["RUN nothing"]
+        return f"{said}\nFAIL {LIMIT_S:6.1f}s {last[0][4:]}\n\nit hung, and was ended after {LIMIT_S}s\n"
 
 
 def main() -> int:
@@ -83,15 +101,15 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="agent-tests-", ignore_cleanup_errors=True) as tmp:
         ps = [subprocess.Popen([sys.executable, __file__, "--worker", str(k), str(n), *args], stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, env=env | _nowhere(Path(tmp) / str(k))) for k in range(n)]
-        out = [p.communicate()[0].decode("utf-8", "replace") for p in ps]
+        out = [_heard(p, t + LIMIT_S) for p in ps]
     lines = [ln for o in out for ln in o.splitlines()]
-    passed, failed = (sum(ln.startswith(w) for ln in lines) for w in ("PASS ", "FAIL "))
+    passed, failed, skipped = (sum(ln.startswith(w) for ln in lines) for w in ("PASS ", "FAIL ", "SKIP "))
     if "-v" in sys.argv:
         print("\n".join(lines))
     else:
-        print("\n".join(ln for o in out for ln in o.splitlines() if not ln.startswith("PASS ")).strip())
-    short = len(find(args)) - passed - failed          # a worker that died takes its tests with it: say so
-    print(f"{passed} passed, {failed} failed{f', {short} NOT RUN' if short else ''} in {time.monotonic() - t:.0f}s, {n} workers")
+        print("\n".join(ln for o in out for ln in o.splitlines() if not ln.startswith(("PASS ", "RUN ", "SKIP "))).strip())
+    short = len(find(args)) - passed - failed - skipped          # a worker that died takes its tests with it: say so
+    print(f"{passed} passed, {failed} failed{f', {skipped} for another system' if skipped else ''}{f', {short} NOT RUN' if short else ''} in {time.monotonic() - t:.0f}s, {n} workers")
     return 1 if failed or short else 0
 
 

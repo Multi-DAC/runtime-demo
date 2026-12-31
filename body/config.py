@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 from . import engines, paths
+from .machine import venv_python
 
 RUNTIME = Path(__file__).resolve().parent.parent
 
@@ -52,7 +53,7 @@ def load() -> Config:
     paths.load_env()
     e = os.environ.get
     engine = engines.active()
-    venv = RUNTIME / ".venv" / "Scripts" / "python.exe"
+    venv = venv_python(RUNTIME)
     state = Path(e("AGENT_STATE_DIR", str(RUNTIME / "state")))
     state.mkdir(parents=True, exist_ok=True)
     return Config(

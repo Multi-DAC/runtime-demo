@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import engines
 from .config import Config
+from .machine import BASH, QUIET, WINDOWS
 from .session import housekeeping as run_model
 
 log = logging.getLogger("body.housekeeping")
@@ -60,12 +61,14 @@ def _summarise_day(cfg: Config, day: date) -> str:
 def run_script(cfg: Config, script: str, timeout: int = 1800) -> str:
     path = (cfg.runtime / script) if not Path(script).is_absolute() else Path(script)
     if path.suffix.lower() == ".ps1":
-        args = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]
+        args = ["powershell" if WINDOWS else "pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(path)]
+    elif path.suffix.lower() == ".sh":
+        args = [BASH, str(path)]
     elif path.suffix.lower() == ".py":
         args = [cfg.python_bin, str(path)]
     else:
         args = [str(path)]
-    proc = subprocess.run(args, capture_output=True, timeout=timeout, cwd=str(cfg.runtime))
+    proc = subprocess.run(args, capture_output=True, timeout=timeout, cwd=str(cfg.runtime), stdin=subprocess.DEVNULL, **QUIET)
     out = (proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace")).strip()
     log.info("script %s exit %s: %s", path.name, proc.returncode, out[-300:].replace("\n", " | "))
     return f"exit {proc.returncode}: {out[-500:]}"

@@ -3,11 +3,10 @@
   poller thread: Telegram long-poll -> inbox (persisted before the offset advances)
   main thread:   drain inbox -> due drives -> one breath at a time -> rotate at handoff
 
-Exit codes for scripts/start.ps1:  0 clean stop · 2 refused (another body holds the lock) · other = crash.
+Exit codes for scripts/start.py:  0 clean stop · 2 refused (another body holds the lock) · other = crash.
 """
 from __future__ import annotations
 
-import ctypes
 import json
 import logging
 import os
@@ -24,7 +23,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parent.parent
-# Run as `python body\main.py` (scripts/start.ps1), sys.path[0] is body/, so body/secrets.py shadows
+# Run as `python body/main.py` (scripts/start.py), sys.path[0] is body/, so body/secrets.py shadows
 # the stdlib `secrets` for everything imported below: edge_tts/drm.py needs secrets.token_hex, and
 # voice messages fail with "module 'secrets' has no attribute 'token_hex'" otherwise.
 # The script directory is not a package root; drop it.
@@ -71,30 +70,13 @@ def setup_logging(state_dir: Path) -> None:
 
 
 # ------------------------------------------------------------------ sole actor
-def _pid_alive(pid: int) -> bool:
-    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    if not h:
-        return False
-    try:
-        code = ctypes.c_ulong()
-        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
-        return code.value == 259  # STILL_ACTIVE
-    finally:
-        ctypes.windll.kernel32.CloseHandle(h)
-
-
 def take_lock(state_dir: Path) -> Path | None:
     lock = state_dir / "body.lock"
-    if lock.exists():
-        try:
-            pid = int(lock.read_text().strip())
-        except ValueError:
-            pid = 0
-        if pid and pid != os.getpid() and _pid_alive(pid):
-            print(f"[REFUSING TO START] another body holds {lock} (pid {pid})", file=sys.stderr)
-            return None
-    lock.write_text(str(os.getpid()))
+    pid = procs.lock_holder(state_dir)
+    if pid and pid != os.getpid():
+        print(f"[REFUSING TO START] another body holds {lock} (pid {pid})", file=sys.stderr)
+        return None
+    procs.write_lock(lock)
     return lock
 
 

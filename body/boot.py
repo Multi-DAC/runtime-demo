@@ -16,11 +16,11 @@ if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
 from body import engines, paths  # noqa: E402
+from body.machine import GIT  # noqa: E402
 from memory_mcp import index  # noqa: E402
 
 HANDOFF_LONG = 20000   # never truncated; above this the orientation just notes the size
 TIMELINE_DAYS = 7
-GIT = r"C:\Program Files\Git\cmd\git.exe"
 
 # "Since the handoff": the daily log between the handoff's writing and now, so a session that opens
 # (or compacts) mid-day knows what the handoff can't. The log itself stays whole; this is an extract.
@@ -183,7 +183,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
                      + ", ".join(f"{k} {v}" for k, v in st.items() if k not in ("built", "built_at", "last_day"))
                      + f"; last day indexed {st.get('last_day')}.")
     else:
-        lines.append("Memory index not built yet: it holds what was remembered since. The night builds it from the files, or scripts/reindex.ps1 now.")
+        lines.append("Memory index not built yet: it holds what was remembered since. The night builds it from the files, or scripts/reindex.py now.")
     try:
         from body import usage
         u = usage.summary(home, state, now)

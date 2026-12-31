@@ -13,7 +13,7 @@ import logging
 import os
 import queue
 import re
-import shutil
+import shlex
 import subprocess
 import threading
 import time
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .. import paths
+from .. import machine, paths
 from ..paths import RUNTIME
 
 log = logging.getLogger("body.engine")
@@ -138,7 +138,9 @@ class Engine:
 
     # for scripts/setup.py: how a machine gets this program
     winget = ""                               # its package there, when the maker publishes one
-    npm = ""                                  # its package there, where that is the only way
+    brew = ""                                 # and with Homebrew, on a Mac or on Linux ("--cask x" where it is one)
+    npm = ""                                  # and there, for those that need Node
+    script = ""                               # the maker's own install script, for a Mac and Linux
     places: tuple[Path, ...] = ()             # where installers put it, for when the PATH doesn't say
     account = ""                              # what a person must have to use it
     page = ""                                 # the maker's own instructions
@@ -271,9 +273,8 @@ class Engine:
                    AGENT_ARCHIVE=str(self.cfg.archive), AGENT_STATE_DIR=str(self.cfg.state_dir), AGENT_ENGINE=self.name,
                    AGENT_BODY_BREATH="1",     # the body logs prompts and replies itself; hooks stand down
                    PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-        # Agent's own python first (the Store alias would otherwise shadow it), then git and gh
-        env["PATH"] = ";".join([str(self.cfg.home / ".venv" / "Scripts"), r"C:\Program Files\Git\cmd",
-                                r"C:\Program Files\GitHub CLI", env.get("PATH", "")])
+        # Agent's own python first (on Windows the Store's alias would otherwise shadow it), then git and gh
+        env["PATH"] = machine.search_path([str(machine.venv_python(self.cfg.home).parent)], env.get("PATH", ""))
         return env
 
     @property
@@ -285,7 +286,8 @@ class Engine:
 
     def hook(self, script: str) -> str:
         """The command line that runs one of hooks/*.py."""
-        q = (lambda p: f'"{p}"')      # always: a shell that reads it would eat the backslashes
+        # on Windows always in double quotes: a shell that reads it would eat the backslashes
+        q = (lambda p: f'"{p}"') if machine.WINDOWS else shlex.quote
         return f"{q(self.cfg.python_bin)} {q(str(self.cfg.runtime / 'hooks' / script))}"
 
     def tool_servers(self) -> dict:
@@ -304,7 +306,7 @@ class Engine:
     @classmethod
     def foreign(cls, server: str) -> bool:
         """Whether this tool server came from the user's own settings, on a CLI that can't be told to leave those out. Two
-        agents under one Windows user would have each other's memory, messages and session. A mind asks for a tool by its
+        agents under one user would have each other's memory, messages and session. A mind asks for a tool by its
         name, so when its own server is down it takes the other's."""
         if not cls.others_servers:
             return False
@@ -350,18 +352,21 @@ class Engine:
         return None, 0, ""
 
 
-LINKS = Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Links"
-NPM = Path.home() / "AppData" / "Roaming" / "npm"
+# Where winget, npm, Homebrew and the makers' scripts put programs. A PATH that an installer has just changed reaches only
+# programs started after it, and a service of the system may have a short one.
+USUAL = tuple(Path.home() / "AppData" / d for d in ("Local/Microsoft/WinGet/Links", "Roaming/npm")) if machine.WINDOWS else (
+    Path.home() / ".local" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/home/linuxbrew/.linuxbrew/bin"),
+    Path.home() / ".npm-global" / "bin")
 
 
 def find_program(name: str, places: tuple[Path, ...] = ()) -> list[str]:
     """The words that start a program, or []. The PATH is asked, then the places its installers use."""
-    for d in (LINKS, NPM):              # a PATH that an installer has just changed reaches only programs started after it
-        places += (d / f"{name}.exe", d / f"{name}.cmd")
-    at = shutil.which(name) or next((str(p) for p in places if p.is_file()), "")
+    for d in USUAL:
+        places += tuple(d / f"{name}{end}" for end in ((".exe", ".cmd") if machine.WINDOWS else ("",)))
+    at = machine.which(name) or next((str(p) for p in places if p.is_file()), "")
     if not at:
         return []
-    return _behind_shim(Path(at)) if at.lower().endswith((".cmd", ".bat")) else [at]
+    return _behind_shim(Path(at)) if machine.WINDOWS and at.lower().endswith((".cmd", ".bat")) else [at]
 
 
 def _behind_shim(shim: Path) -> list[str]:
@@ -377,7 +382,7 @@ def _behind_shim(shim: Path) -> list[str]:
     if target.suffix.lower() == ".exe":
         return [str(target)]
     own = shim.parent / "node.exe"
-    node = str(own) if own.is_file() else shutil.which("node")
+    node = str(own) if own.is_file() else machine.which("node")
     return [node, str(target)] if node else [str(shim)]
 
 
