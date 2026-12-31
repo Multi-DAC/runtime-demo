@@ -860,10 +860,13 @@ def test_pushes_that_fail_are_tried_less_and_less_often():
         if args[0] == "push":
             pushes.append(1)
             return (0, "") if works[0] else (1, "timed out")
+        if args[0] == "symbolic-ref":
+            return 0, "main"
         return (0, "origin" if args[0] == "remote" else "")
     sync._failed_pushes.clear()
     with mock.patch.object(sync, "_git", git), mock.patch.object(sync, "refuse_staged", lambda r: (0, "")), \
             mock.patch.object(sync, "has_remote", lambda r: True), mock.patch.object(sync, "skip_oversized", lambda r: ""), \
+            mock.patch.object(sync, "in_outgoing", lambda *a: []), \
             mock.patch.object(sync, "add_all", lambda r: (0, "", [])):
         push = lambda **kw: sync.commit_and_push(repo, "m", **kw)      # noqa: E731
         assert "PUSH FAILED" in push(patient=True) and "PUSH FAILED" in push(patient=True)      # the second try comes at once

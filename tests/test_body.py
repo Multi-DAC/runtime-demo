@@ -1453,6 +1453,39 @@ def test_sync_is_clean_when_only_a_cloned_repo_inside_changed():
     assert commit_and_push(d, "breath") == "committed, no remote"
 
 
+def test_a_slip_in_the_agents_own_drives_costs_that_drive_and_no_more():
+    import os
+    from body.scheduler import Scheduler
+    d = Path(tempfile.mkdtemp())
+    good = {"name": "mine", "at": "00:00", "window_min": 1439, "prompt": "x"}
+    (d / "rt.json").write_text(json.dumps([{**good, "name": "bodys"}]), encoding="utf-8")
+    home = d / "home.json"
+    n = 0
+
+    def loaded(what):
+        nonlocal n
+        n += 1
+        home.write_text(what if isinstance(what, str) else json.dumps(what), encoding="utf-8")
+        os.utime(home, (n, n))
+        s = Scheduler([d / "rt.json", home], d)
+        names = {x.name for x in s.due(datetime(2026, 7, 1, 12, n % 60))}
+        told = list(s.missed)
+        s.reload()
+        assert s.missed == told                                            # said once, and not at every pass
+        return names, told
+    for wrong in ({"drives": [good]}, "[", "7", "null", '"x"'):
+        names, told = loaded(wrong)
+        assert names == {"bodys"} and len(told) == 1 and "none of its drives will run" in told[0], (wrong, names, told)
+    for slip in ({"at": "8:30am"}, {"at": "25:00"}, {"at": None}, {"at": 830}, {"days": "daily"}, {"days": [7]}, {"days": []}, {"days": 3}, {"name": ""}, {"name": 4}, {"name": ["a"]},
+                 {"window_min": "an hour"}, {"window_min": 0}, {"window_min": 10 ** 12}, {"kind": "selfish"}, {"kind": "script"}, {"dom": 40}, {"dom": "first"}, {"prompt": ["x"]}, {"effort": 3}):
+        names, told = loaded([{**good, "name": "slip", **slip}, good])
+        assert names == {"bodys", "mine"} and len(told) == 1 and "is left out" in told[0], (slip, names, told)
+    for odd in ("a string", None, 4, ["x"]):
+        names, told = loaded([odd, good])
+        assert names == {"bodys", "mine"} and len(told) == 1, (odd, told)
+    assert loaded([good, {**good, "name": "b", "at": "0:00", "dom": 1, "days": [2], "effort": None, "prompt": None}]) == ({"bodys", "mine", "b"}, [])
+
+
 def test_a_late_drive_still_fires_after_midnight_as_the_day_it_started():
     from body.scheduler import Scheduler
     from body.state import State

@@ -6,7 +6,7 @@ The model behind the agent can be changed. The runtime drives the command-line p
 
 It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. It is published for reference. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
 
-About 16,000 lines of Python in 77 files, and 330 unit tests.
+About 16,500 lines of Python in 77 files, and 341 unit tests.
 
 ## Setting it up
 
@@ -86,7 +86,7 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `body/telegram.py`, `voice.py`, `transcribe.py` | Messaging: long-poll in, text out, text-to-speech out, local speech-to-text in |
 | `body/boot.py` | Composes the short orientation that opens each session, measured at call time |
 | `body/proposals.py`, `approvals.py`, `apply.py`, `workshop.py` | Change control (below) |
-| `body/secrets.py` | Keeps credentials out of commits: looks through what is staged between `git add` and `git commit` |
+| `body/secrets.py` | Keeps credentials out of commits and pushes: looks through what is staged, and through every commit that is about to leave |
 | `body/sync.py` | Commits and pushes the agent's files after every breath; clears stale locks; leaves oversized files out |
 | `body/shell.py`, `removal.py`, `protect.py` | Reads Bash, PowerShell and cmd commands well enough to judge what they would do |
 | `hooks/wire.py` | Turns each program's form of a tool call into one, and the answer back |
@@ -98,7 +98,7 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `scripts/start.py` | Supervisor: restarts on crash with capped backoff |
 | `scripts/pilot_light.py` | Watchdog, started by the system every five minutes: restarts a dead or hung process |
 | `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
-| `tests/` | 330 unit tests that need no model and no network |
+| `tests/` | 341 unit tests that need no model and no network |
 
 ## Design points
 
@@ -110,7 +110,7 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 
 **Files are the memory; the index is disposable.** Memory is plain files under git. The search index is derived from them, rebuilt nightly, and can be deleted at any time. Search is lexical (BM25) fused with dense retrieval by reciprocal rank, and falls back to lexical alone if the vectors are unavailable.
 
-**The agent proposes changes to its runtime; it does not make them.** The guard refuses writes into this tree. To change it, the agent edits its own clone, runs the tests there, and submits a proposal with the changed files and the test result. The operator is told every file by name, and answers `ok`, `no` or `later` with the proposal's id. On `ok`, the runtime copies in exactly those files, runs the tests, commits them, and restarts; on failure it restores the originals. The yes holds for one attempt, and for nothing that was changed after it was asked for.
+**The agent proposes changes to its runtime; it does not make them.** The guard refuses writes into this tree. To change it, the agent edits its own clone, runs the tests there, and submits a proposal with the changed files and the test result. The operator is told every file by name, and answers `ok`, `no` or `later` with the proposal's id. On `ok`, the runtime copies in exactly those files, runs the tests, commits them, and restarts; on failure, or after a crash in between, it restores the originals. The yes holds for one attempt, and for nothing that was changed after it was asked for.
 
 **Commands are read, not pattern-matched.** The guard parses shell commands into statements and resolved paths, including commands nested inside `bash -c`, `powershell -Command` and `cmd /c`, and judges deletes and kills by their actual targets. It refuses what it can't read. It is a seatbelt, not a wall: it catches mistakes, and a script that is written to a file and then run goes past it. So the runtime also compares itself with what was committed, before every breath, and tells the operator of any difference.
 

@@ -7,6 +7,10 @@ committed as Agent with "approved by Operator" and the proposal moves to applied
 originals are restored and the proposal is marked failed. The body restarts itself after a
 successful change to code or config.
 
+While a change is in but not yet tested, its originals lie in state/applying/<room>/, with undo.json saying what goes
+where. If the body dies then, scripts/start.py puts them back before it starts the body again. Once the tests have passed the note is
+called tested.json, and the next body finishes what is left: the commit, and the word to Operator.
+
 Operator's word is the authorisation; this only saves the copying. The status line is not that word, since the agent can
 write it too: body/approvals.py holds what Operator's own message approved, down to the bytes, and nothing else goes in.
 """
@@ -23,14 +27,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import approvals
+from . import approvals, store
 from .machine import git
-from .proposals import ID_SHAPE, _dir, _set_status, status_of
+from .proposals import ID_SHAPE, _dir, _set_status, find, status_of
 from .secrets import GateFailed, keyless, refuse_staged
-from .sync import AUTHOR, may_not_push
+from .sync import AUTHOR, _git, has_remote, push
 from .workshop import moved_on
 
 log = logging.getLogger("body.apply")
+UNDO, TESTED, UNDONE = "undo.json", "tested.json", "undone.json"          # scripts/start.py knows the first and the last too
 REPLACES = ".replaces.json"     # written by propose(from_workshop=True): the versions its files were written on top of
 FORBIDDEN_TOP = {".env", "state", ".venv", ".git"}
 CODE_DIRS = {"body", "memory_mcp", "hooks", "config", "scripts"}
@@ -76,8 +81,24 @@ def _uncommitted(runtime: Path, rels: list[Path]) -> list[str]:
     return [e[3:] for e in p.stdout.decode("utf-8", "replace").split("\0") if e] if p.returncode == 0 else []
 
 
-def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bin: str) -> tuple[bool, str, list[str]]:
-    """Copy files in, test, keep or restore. Returns (ok, detail, relative paths changed)."""
+def _put_back(runtime: Path, room: Path, had: dict[str, bool]) -> list[str]:
+    """The originals, from the room's `backup`. Returns what could not be put back."""
+    left = []
+    for name, was_there in had.items():
+        try:
+            if was_there:
+                shutil.copyfile(room / "backup" / name, runtime / name)
+            else:
+                (runtime / name).unlink(missing_ok=True)
+        except OSError:
+            left.append(name)
+    return left
+
+
+def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bin: str, room: Path | None = None, pid: str = "",
+              commit: Callable[[list[str]], str] | None = None) -> tuple[bool, str, list[str]]:
+    """Copy files in, test, commit, keep or restore. Returns (ok, detail, relative paths changed). `room`: where the originals wait, so that a
+    crash can't lose them. `commit` raises when it can't be done: a change that is not committed is not kept either."""
     files = _files(folder)
     if not files:
         return False, "the proposal folder holds no files", []
@@ -98,18 +119,15 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
     if edited:
         return False, (f"refused: {', '.join(edited)} in the live body has changes that were never committed, and applying "
                        "this would overwrite them"), []
-    backup = Path(tempfile.mkdtemp(prefix="agent-apply-"))
-    written: list[tuple[Path, Path | None]] = []   # (target, backup path or None if it was new)
+    kept = room or Path(tempfile.mkdtemp(prefix="agent-apply-"))
+    had = {r.as_posix(): (runtime / r).exists() for r in rels}
     try:
+        for name in (n for n, was_there in had.items() if was_there):
+            (kept / "backup" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(runtime / name, kept / "backup" / name)
+        store.write_json(kept / UNDO, {"pid": pid, "had": had})             # from here on a crash is undone at the next start
         for f, rel in zip(files, rels):
             target = runtime / rel
-            if target.exists():
-                b = backup / rel
-                b.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, b)
-                written.append((target, b))
-            else:
-                written.append((target, None))
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, target)     # with a time of its own: git goes by size and second to see that a file changed
         cmd = test_cmd or [python_bin, str(runtime / "tests" / "run.py")]
@@ -117,42 +135,98 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
         out = (p.stdout.decode("utf-8", "replace") + p.stderr.decode("utf-8", "replace"))
         if p.returncode != 0:
             raise RuntimeError("tests failed:\n" + out[-800:])
-        return True, f"{len(files)} file(s) applied, tests pass", [r.as_posix() for r in rels]
+        os.replace(kept / UNDO, kept / TESTED)
+        note = commit(list(had)) if commit else ""
+        return True, f"{len(files)} file(s) applied, tests pass" + (f" . {note}" if note else ""), list(had)
     except Exception as e:  # noqa: BLE001
-        for target, b in written:
-            try:
-                if b is None:
-                    target.unlink(missing_ok=True)
-                else:
-                    shutil.copy2(b, target)
-            except OSError:
-                pass
-        return False, f"restored originals: {str(e)[-800:]}", []
+        left = _put_back(runtime, kept, had) if (kept / UNDO).exists() or (kept / TESTED).exists() else []
+        return False, ("restored originals" if not left else f"NOT ALL originals could be put back ({', '.join(left)} still new)") + f": {str(e)[-800:]}", []
     finally:
-        shutil.rmtree(backup, ignore_errors=True)
+        for note in (UNDO, TESTED):
+            (kept / note).unlink(missing_ok=True)
+        if not room:
+            shutil.rmtree(kept, ignore_errors=True)
 
 
 def _commit(runtime: Path, pid: str, title: str, changed: list[str]) -> str:
-    """Commit what this proposal changed and nothing else: what differs besides was not approved with it. Returns what the gate had to say."""
-    def run(*args: str) -> None:
-        subprocess.run(git(runtime, *args), capture_output=True, timeout=300, stdin=subprocess.DEVNULL, env=keyless())
+    """Commit what this proposal changed and nothing else: what differs besides was not approved with it. Returns what there is to say of it."""
+    if not (runtime / ".git").exists():
+        return "the runtime is no git repository, so nothing is committed"
+
+    def run(*args: str) -> str:
+        code, out = _git(runtime, *args)
+        if code:
+            raise RuntimeError(f"it could not be committed (git {args[0] if args[0][0] != '-' else 'commit'}: {out[-300:] or f'code {code}'})")
+        return out
     run("reset", "-q")                                     # something staged by hand stays as it is, but unstaged
     run("--literal-pathspecs", "add", "-f", "--", *changed)
     try:
         _, gate = refuse_staged(runtime)
-        run(*AUTHOR, "commit", "-q", "-m", f"Agent proposal {pid}, approved by Operator\n\n{title}")
-        if not may_not_push(runtime):                      # a clone of the public repository: this change is nobody else's
-            run("push", "-q")
     except GateFailed as e:
-        return f"NOT COMMITTED: {e}"
-    return gate
+        raise RuntimeError(f"it could not be committed: {e}") from e
+    if _git(runtime, "diff", "--cached", "--quiet")[0]:    # else it was committed before the body went down
+        run(*AUTHOR, "commit", "-q", "-m", f"Agent proposal {pid}, approved by Operator\n\n{title}")
+    if not has_remote(runtime):
+        return gate
+    went, why = push(runtime)                              # a clone of the public repository can't be, and is not spoken of each time
+    said = "" if went or "anyone can read" in why else f"committed here and not pushed ({why[:160]})"
+    return " . ".join(filter(None, (gate, said)))
+
+
+def _title(mdpath: Path) -> str:
+    return (mdpath.read_text(encoding="utf-8", errors="replace").splitlines() or [""])[0].lstrip("# ").strip()
+
+
+def _finish(cfg, pid: str, ok: bool, detail: str, changed: list[str], notify) -> tuple[str, bool, str, bool]:
+    """Write down how it ended, and tell Operator. `changed`: the files that this body does not run with yet."""
+    mdpath, needs_restart = _dir(cfg.home) / f"{pid}.md", any(c.split("/")[0] in CODE_DIRS for c in changed)
+    if ok:
+        log.info("proposal %s applied: %s (restart=%s)", pid, detail, needs_restart)
+    else:
+        log.error("proposal %s NOT applied: %s", pid, detail[:300])
+    try:
+        _set_status(mdpath, "applied" if ok else "failed", f"applied by the body: {detail[:600]}" if ok else detail[:300].replace("\n", " "))
+        if ok:
+            (_dir(cfg.home) / "applied").mkdir(exist_ok=True)
+            mdpath.rename(_dir(cfg.home) / "applied" / mdpath.name)
+    except OSError as e:
+        log.error("the proposal %s could not be marked: %s", pid, e)
+    if notify:
+        try:
+            notify(f"[body] proposal {pid} {'applied' if ok else 'could not be applied'}: {detail[:300]}"
+                   + (" Restarting the body." if needs_restart else ""))
+        except Exception:  # noqa: BLE001
+            pass
+    return pid, ok, detail, needs_restart
+
+
+def _left_by_a_crash(cfg, notify) -> list[tuple[str, bool, str, bool]]:
+    """What an earlier body was in the middle of when it ended."""
+    out = []
+    for room in sorted((cfg.state_dir / "applying").glob("*")):
+        note = next((room / n for n in (TESTED, UNDONE, UNDO) if (room / n).is_file()), None)
+        row = store.read_json(note, {}) if note else {}
+        pid, had = row.get("pid", ""), row.get("had", {})
+        if pid and note.name == TESTED:
+            try:
+                said = _commit(cfg.runtime, pid, _title(find(cfg.home, pid)) if find(cfg.home, pid) else "", list(had))
+                out.append(_finish(cfg, pid, True, "applied, tests pass; finished after a restart" + (f" . {said}" if said else ""), [], notify))
+            except RuntimeError as e:
+                left = _put_back(cfg.runtime, room, had)
+                out.append(_finish(cfg, pid, False, f"{'restored originals' if not left else f'NOT put back: {left}'}: {e}", list(had), notify))
+        elif pid:
+            left = _put_back(cfg.runtime, room, had) if note.name == UNDO else row.get("left", [])
+            out.append(_finish(cfg, pid, False, "the body ended while this was being tested, so the originals are back"
+                               + (f", except {', '.join(left)}" if left else "") + ". Propose it again if it is still wanted", list(had) if note.name == UNDO else [], notify))
+        shutil.rmtree(room, ignore_errors=True)
+    return out
 
 
 def apply_approved(cfg, notify: Callable[[str], object] | None = None, test_cmd: list[str] | None = None,
                    tell: Callable[[str], int | None] | None = None) -> list[tuple[str, bool, str, bool]]:
     """Apply every approved proposal that has files. Returns [(pid, ok, detail, needs_restart)]. `tell` sends a question to Operator and says
     under which number it arrived."""
-    results = []
+    results = _left_by_a_crash(cfg, notify)
     for pid, mdpath, folder in _pending(cfg.home):
         # a copy where the agent does not write: what is looked at is then what goes in
         (cfg.state_dir / "applying").mkdir(parents=True, exist_ok=True)
@@ -166,28 +240,9 @@ def apply_approved(cfg, notify: Callable[[str], object] | None = None, test_cmd:
                 continue
             approvals.withdraw(cfg.state_dir, pid)            # one yes, one attempt
             (folder / approvals.ATTEMPTED).write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
-            ok, detail, changed = apply_one(cfg.runtime, held, test_cmd, cfg.python_bin)
+            ok, detail, changed = apply_one(cfg.runtime, held, test_cmd, cfg.python_bin, room, pid,
+                                            lambda names, pid=pid, md=mdpath: _commit(cfg.runtime, pid, _title(md), names))
         finally:
             shutil.rmtree(room, ignore_errors=True)
-        needs_restart = False
-        if ok:
-            title = mdpath.read_text(encoding="utf-8", errors="replace").splitlines()[0].lstrip("# ").strip()
-            if gate := _commit(cfg.runtime, pid, title, changed):
-                detail = f"{detail} . {gate}"
-            _set_status(mdpath, "applied", f"applied by the body: {detail}")
-            applied_dir = _dir(cfg.home) / "applied"
-            applied_dir.mkdir(exist_ok=True)
-            mdpath.rename(applied_dir / mdpath.name)
-            needs_restart = any(c.split("/")[0] in CODE_DIRS for c in changed)
-            log.info("proposal %s applied: %s (restart=%s)", pid, detail, needs_restart)
-        else:
-            _set_status(mdpath, "failed", detail[:300].replace("\n", " "))
-            log.error("proposal %s NOT applied: %s", pid, detail[:300])
-        if notify:
-            try:
-                notify(f"[body] proposal {pid} {'applied' if ok else 'could not be applied'}: {detail[:300]}"
-                       + (" Restarting the body." if needs_restart else ""))
-            except Exception:  # noqa: BLE001
-                pass
-        results.append((pid, ok, detail, needs_restart))
+        results.append(_finish(cfg, pid, ok, detail, changed, notify))
     return results

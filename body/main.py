@@ -1021,8 +1021,8 @@ class Body:
             return
         for pid, ok, detail, needs_restart in results:
             daylog.append("body", f"proposal {pid} {'applied' if ok else 'FAILED to apply'}: {detail}")
-            if ok and needs_restart:
-                log.info("proposal %s changed the body; restarting", pid)
+            if needs_restart:
+                log.info("proposal %s changed the body's files; restarting", pid)
                 self.exit_code = 3
                 self.stop.set()
                 self.wake.set()

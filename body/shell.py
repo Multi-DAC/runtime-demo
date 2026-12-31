@@ -59,6 +59,7 @@ class Word:
     subst: bool = False        # held $(…) or `…`: its value exists only when the command runs
     pieces: list = field(default_factory=list)   # split at unquoted commas (PowerShell lists)
     bare: str | None = None    # what stands before the first quote: `D=` in D="x"; None when no part is quoted
+    opens: bool = True         # it has a { that the shell would open: ~/{a,b}. Not one in quotes, as in '{"id": 1, "n": 2}'
 
     @property
     def assigns(self) -> re.Match | None:
@@ -133,7 +134,7 @@ class _Scanner:
         self.words, self.redirs, self.piped, self.and_, self.or_ = [], [], piped, False, False
 
     def _reset_word(self) -> None:
-        self.buf, self.pieces, self.piece, self.quoted, self.subst, self.started, self.bare = [], [], [], False, False, False, None
+        self.buf, self.pieces, self.piece, self.quoted, self.subst, self.started, self.bare, self.brace = [], [], [], False, False, False, None, False
 
     def _add(self, text: str) -> None:
         if self.mode == "ps" and not WINDOWS:            # there PowerShell takes either slash
@@ -152,7 +153,7 @@ class _Scanner:
             self.cases += {"case": 1, "esac": -1}.get("".join(self.buf), 0)
         if self.started:
             pieces = self.pieces + ["".join(self.piece)]
-            w = Word("".join(self.buf), self.quoted, self.subst, [p for p in pieces if p != ""] or [""], self.bare)
+            w = Word("".join(self.buf), self.quoted, self.subst, [p for p in pieces if p != ""] or [""], self.bare, self.brace)
             if self.redir_op is not None:
                 self.redirs.append((self.redir_op, w))
                 self.redir_op = None
@@ -370,8 +371,9 @@ class _Scanner:
                 self.i = k + 1
             elif c in "(){}":
                 inside = "".join(self.buf)
-                if c == "{" and self.started or c == "}" and inside.count("{") > inside.count("}"):
-                    self._add(c)               # @{…} and other braces that belong to a word
+                if c == "{" and (self.started or bash and nxt not in " \t\r\n") or c == "}" and inside.count("{") > inside.count("}"):
+                    self._add(c)               # @{…}, {a,b}, {} and other braces that belong to a word
+                    self.brace |= bash
                 elif c == ")" and not self.open and self.level and not self.cases:
                     break
                 else:
@@ -863,7 +865,7 @@ def _to_windows(t: str, cwd: str | None, env: dict) -> str | None:
 
 
 def _braces(text: str, limit: int = 64) -> list[str]:
-    """~/{a,b}/x is two paths, and so on inwards and to the right. [] when there is none to open."""
+    """~/{a,b}/x is two paths, and so on inwards and to the right. [] when there is none to open. Raises OverflowError when they are too many."""
     m = re.search(r"\{([^{}]*,[^{}]*)\}|\{(\d{1,4})\.\.(\d{1,4})\}", text)
     if not m:
         return []
@@ -877,7 +879,7 @@ def _braces(text: str, limit: int = 64) -> list[str]:
         whole = text[:m.start()] + x + text[m.end():]
         out += _braces(whole, limit) or [whole]
         if len(out) > 1024:
-            raise CantRead("braces that stand for more names than can be looked through")
+            raise OverflowError
     return out
 
 
@@ -888,7 +890,11 @@ def resolve(word: Word, cwd: str | None, env: dict) -> list[str] | None:
     out = []
     pieces = word.pieces or [word.text]
     # the quotes may stand around another part of the word ("$HOME"/{a,b}), so it is read both ways
-    pieces = (pieces if word.quoted else []) + opened if (opened := _braces(word.text)) else pieces
+    try:
+        opened = _braces(word.text) if word.opens else []
+    except (OverflowError, RecursionError):
+        return None
+    pieces = (pieces if word.quoted else []) + opened if opened else pieces
     for piece in pieces:
         vals = expand(piece, env)
         if vals is None:

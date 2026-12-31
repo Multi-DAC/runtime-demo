@@ -14,10 +14,10 @@ from pathlib import Path
 from . import paths, procs
 from .engines import active
 from .machine import GIT, bare, git, which
-from .secrets import GateFailed, keyless, refuse_staged, staged_paths
+from .secrets import GateFailed, in_outgoing, keyless, refuse_staged, staged_paths
 
 log = logging.getLogger("body.sync")
-AUTHOR = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com"]
+AUTHOR = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com", "-c", "commit.gpgsign=false"]        # a signature would wait for its owner
 # git may never wait on a human: no terminal prompt, no credential-manager window, no askpass program
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never", "GIT_ASKPASS": "", "SSH_ASKPASS": ""}
 TIMED_OUT = 124
@@ -30,6 +30,7 @@ WAITS = "PUSH WAITS"                    # a push not tried this time, after othe
 PUSH_AGAIN_MIN = (0, 5, 15, 60, 240)   # minutes after the first, second, ... failure in a row; the last repeats
 _OPEN: dict[str, tuple[float, bool]] = {}      # address -> (when it was asked, whether anyone can read it)
 _failed_pushes: dict[Path, tuple[int, float, str]] = {}      # repository -> (in a row, when to try again, why)
+_looked: dict[Path, str] = {}                  # repository -> the last commit that was looked through, with all before it
 
 
 def git_running() -> bool | None:
@@ -126,12 +127,28 @@ def uncommitted(repo: Path) -> dict[str, str] | None:
     return found
 
 
+def _goes_to(repo: Path) -> tuple[str, str, str, bool]:
+    """(the remote that this branch is pushed to, the branch, its full name there, whether that is written down). The body names them all when it pushes,
+    so that what was looked at is what git does. The remote is "" when there is none, or no telling which."""
+    branch = _git(repo, "symbolic-ref", "-q", "--short", "HEAD")[1]
+    code, out = _git(repo, "for-each-ref", "--format=%(push:remotename)|%(upstream:remotename)|%(upstream:remoteref)", f"refs/heads/{branch}") if branch else (1, "")
+    push, follows, ref = (out.split("|") + ["", "", ""])[:3] if code == 0 else ("", "", "")
+    names = _git(repo, "remote")[1].split()
+    remote = push or follows or ("origin" if "origin" in names else names[0] if len(names) == 1 else "")
+    return remote if branch else "", branch, ref if ref and remote == follows else f"refs/heads/{branch}", bool(follows)
+
+
+def _addresses(repo: Path) -> list[str]:
+    """Where a push of this repository goes, as a stranger would write it."""
+    remote = _goes_to(repo)[0]
+    code, urls = _git(repo, "remote", "get-url", "--push", "--all", remote) if remote else (1, "")
+    return list(filter(None, map(_for_anyone, urls.splitlines() if code == 0 else [remote])))
+
+
 def open_to_all(repo: Path) -> str:
-    """The address of this repository's remote when anyone can read it, else "". It is asked for as a stranger would:
+    """The address this repository is pushed to when anyone can read it, else "". It is asked for as a stranger would:
     without this user's sign-in or settings. The answer holds for a day, since a repository can be opened up later."""
-    code, url = _git(repo, "remote", "get-url", "--push", "origin")
-    at = _for_anyone(url) if code == 0 else ""
-    return at if at and _open(repo, at) else ""
+    return next((at for at in _addresses(repo) if _open(repo, at)), "")
 
 
 def may_not_push(repo: Path) -> str:
@@ -140,10 +157,33 @@ def may_not_push(repo: Path) -> str:
         return ""
     if at := open_to_all(repo):
         return f"anyone can read {at}. Make it private, or set AGENT_PUSH_IN_PUBLIC=1"
-    at = _for_anyone(_git(repo, "remote", "get-url", "--push", "origin")[1])
-    if re.match(r"https://(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/", at, re.I) and at not in _OPEN:
-        return f"{at} did not say whether anyone can read it; asked again the next time"
+    for at in _addresses(repo):
+        if re.match(r"https://(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/", at, re.I) and at not in _OPEN:
+            return f"{at} did not say whether anyone can read it; asked again the next time"
     return ""
+
+
+def push(repo: Path) -> tuple[bool, str]:
+    """Push this branch, if that may be: (whether it went, git's words or why not). Every push of the body's goes through here."""
+    remote, branch, ref, known = _goes_to(repo)
+    if not remote:
+        return False, "there is no telling where to: check out a branch, and name its remote (git push -u <remote> <branch>)"
+    if why := may_not_push(repo):
+        return False, f"not tried, because {why}"
+    try:
+        tip = _git(repo, "rev-parse", "HEAD")[1]
+        found = in_outgoing(repo, remote, _looked.get(repo, ""))
+    except (GateFailed, OSError, subprocess.SubprocessError) as e:
+        _looked.pop(repo, None)                  # git may have thrown that commit away; all is looked through again
+        return False, f"not tried: {e}"
+    if found:
+        named = ", ".join(f"{p} ({k})" for p, k in dict.fromkeys(found[:3])) + (f" +{len(found) - 3} more" if len(found) > 3 else "")
+        back = f"{remote}/{ref.removeprefix('refs/heads/')}"
+        return False, (f"not tried, because commits that are not there yet hold a credential: {named}. Take it out of the files, then `git reset --soft {back}`: "
+                       "the next sync commits the rest anew. And replace the key")
+    _looked[repo] = tip
+    code, out = _git(repo, "push", "-q", *([] if known else ["-u"]), remote, f"refs/heads/{branch}:{ref}", timeout=600)
+    return code == 0, out[-200:]
 
 
 def _open(repo: Path, at: str) -> bool:
@@ -276,12 +316,11 @@ def commit_and_push(repo: Path, message: str, progress=None, patient: bool = Fal
     if patient and time.time() < again:
         return ("committed, " if dirty else "") + f"{WAITS} until {time.strftime('%H:%M', time.localtime(again))} (failed {fails} times: {why})" + tail
     step("push")
-    if why := may_not_push(repo):
-        return ("committed, " if dirty else "") + f"PUSH FAILED: not tried, because {why}" + tail
-    code, out = _git(repo, "push", "-q", timeout=600)
-    if code != 0:
-        _failed_pushes[repo] = (fails + 1, time.time() + 60 * PUSH_AGAIN_MIN[min(fails, len(PUSH_AGAIN_MIN) - 1)], out[-100:])
-        return ("committed, " if dirty else "") + f"PUSH FAILED: {out[-200:]}" + tail
+    went, out = push(repo)
+    if not went:
+        if not out.startswith("not tried"):
+            _failed_pushes[repo] = (fails + 1, time.time() + 60 * PUSH_AGAIN_MIN[min(fails, len(PUSH_AGAIN_MIN) - 1)], out[-100:])
+        return ("committed, " if dirty else "") + f"PUSH FAILED: {out}" + tail
     _failed_pushes.pop(repo, None)
     return ("committed and pushed" if dirty else "pushed (nothing new)") + tail
 
@@ -300,10 +339,8 @@ def push_if_ahead(repo: Path) -> str:
     ahead = int(out.strip() or 0)
     if ahead == 0:
         return "in sync"
-    if why := may_not_push(repo):
-        return f"{ahead} commit(s) not pushed, because {why}"
-    code, out = _git(repo, "push", "-q", timeout=600)
-    return f"pushed {ahead} commit(s)" if code == 0 else f"PUSH FAILED: {out[-200:]}"
+    went, out = push(repo)
+    return f"pushed {ahead} commit(s)" if went else f"{ahead} commit(s) not pushed, {out.removeprefix('not tried').lstrip(',: ')}" if out.startswith("not tried") else f"PUSH FAILED: {out}"
 
 
 AUTO_MEMORY_MIRROR = Path("memory") / "auto-memory"

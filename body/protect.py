@@ -193,6 +193,18 @@ class Protected:
         return None
 
 
+    def refusal_of_pattern(self, folder: str, name: str) -> str | None:
+        """Why a recursive delete of all in `folder` whose name fits the pattern `name` must not run, or of what lies in those. /tmp/mine* reaches
+        nothing of what is protected in /tmp when none of that is called so."""
+        at, fold = norm(folder), str.casefold if WINDOWS or MAC else str
+        if at == os.sep or len(at) <= 3 and at.endswith((":", ":\\")) or any(under(at, s) for s in self.sealed):
+            return self.refusal(folder, glob=True)
+        for p in (*self.sealed, *self.roots):
+            if under(p, at) and p != at and fnmatch.fnmatchcase(p[len(at):].lstrip(os.sep).split(os.sep)[0], fold(name)):
+                return f"{os.path.join(folder, name)} reaches {p}, which is protected"
+        return None
+
+
 def real(path: str, through_last: bool) -> str:
     """Where `path` really is. A path ending in a separator goes through its last component too, as
     `rm -rf link/` does; otherwise a link at the end is the link itself, which deletes remove harmlessly."""

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 
+from . import paths
 from .secrets import redacted
 
 log = logging.getLogger("body.telegram")
@@ -163,6 +164,8 @@ class Telegram:
         path = Path(path)
         if not path.is_file():
             return False, f"no such file: {path}"
+        if any(f.exists() and path.samefile(f) for f in paths.with_keys()):
+            return False, "that file holds the body's keys, or its settings; it is not sent anywhere"
         ext = path.suffix.lower()
         kind = (kind or "").strip().lower() or ("photo" if ext in self.PHOTO_EXT else self.KIND_BY_EXT.get(ext, "document"))
         if kind not in self.METHOD:

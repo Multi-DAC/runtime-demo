@@ -224,7 +224,11 @@ def _staged(repo: Path) -> Iterator[tuple[str, bytes]]:
     """(path, content) of all that is staged, as the INDEX has it: that is what would be committed, not the worktree copy. One git for
     all of them; a process for each took minutes."""
     row = _names(repo, "diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=d")
-    held = [(path, meta.split()[3]) for meta, path in zip(row[::2], row[1::2]) if not meta.split()[1] == "160000"]      # not a repository in this one
+    yield from _contents(repo, [(path, meta.split()[3]) for meta, path in zip(row[::2], row[1::2]) if not meta.split()[1] == "160000"])      # not a repository in this one
+
+
+def _contents(repo: Path, held: list[tuple[str, str]]) -> Iterator[tuple[str, bytes]]:
+    """(path, content) for each (path, object) that is a file."""
     if not held:
         return
     p = subprocess.Popen(git(repo, "cat-file", "--batch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={**keyless(), **GIT_ENV})
@@ -236,12 +240,13 @@ def _staged(repo: Path) -> Iterator[tuple[str, bytes]]:
             p.stdin.flush()
             said = p.stdout.readline().split()
             if len(said) != 3:
-                raise OSError(f"git can't show what is staged of {path}")
+                raise OSError(f"git can't show {path}")
             size = int(said[2])
             content = p.stdout.read(size + 1)
             if len(content) != size + 1:
                 raise OSError(f"git stopped in the middle of {path}")
-            yield path, content[:-1]
+            if said[1] == b"blob":
+                yield path, content[:-1]
     finally:
         late.cancel()
         p.kill()
@@ -255,6 +260,25 @@ def scan_staged(repo: Path) -> list[tuple[str, str, str]]:
         v = classify(path, blob)
         if v:
             found.append((v[0], path, v[1]))
+    return found
+
+
+def in_outgoing(repo: Path, remote: str, known: str = "") -> list[tuple[str, str]]:
+    """[(path, kind)] for each credential in the commits of this branch that the remote doesn't have yet, whoever made them: the agent commits
+    too, and nothing looks through those. What is only reported on the way into a commit is not held against a push. `known`: a commit
+    looked through before."""
+    code, out = _git(repo, "rev-list", "--objects", "HEAD", "--not", f"--remotes={remote}", *([known] if known else []), timeout=LOOK_S)
+    if code:
+        raise GateFailed("git can't say which commits would be pushed")
+    rows = [ln.split(" ", 1) for ln in out.decode("utf-8", "replace").splitlines()]
+    found = []
+    try:
+        for path, blob in _contents(repo, [(r[1], r[0]) for r in rows if len(r) == 2 and r[1]]):
+            v = classify(path, blob)
+            if v and v[0] != "report":
+                found.append((path, v[1]))
+    except (OSError, subprocess.SubprocessError) as e:
+        raise GateFailed(f"what would be pushed could not be looked through for credentials ({e})") from e
     return found
 
 

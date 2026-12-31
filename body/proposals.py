@@ -13,7 +13,7 @@ conversation: `ok cool`, `yes please`, `no worries` never touch a proposal. Doub
 to Agent, who has settle_proposal for them.
 
 A sentence can take a yes back, but never give one: "I like the proposal for the landlord, go ahead" is about
-something else. A yes names the proposal by its id, or is nothing but a yes to "the proposals".
+something else. A yes names the proposal by its id. Without one ("ok proposal") it counts only while a single proposal waits.
 """
 from __future__ import annotations
 
@@ -187,6 +187,8 @@ def settle_all(home: Path, message: str, state_dir: Path | None = None, heard: i
             targets = _candidates(home, outcome, state_dir)
             if not targets:
                 return [], False
+            if outcome == "approved" and state_dir and len(targets) > 1:
+                return [(t.stem, f"{approvals.NOT_YET}, because {len(targets)} of them wait and your yes didn't say which") for t in targets], named
             return [_settled(home, t.stem, outcome, _NOTE[outcome], state_dir, heard) for t in targets], named
         # `ok both`, `yes all`, `no both`: a plain answer to whatever was asked; conversation
     outcome = _prose_verdict(text)

@@ -2,6 +2,7 @@
 
 Writes what the CLI reads about this body (its guard, its hooks, its tools), with this machine's paths in it. The body
 does the same at every start and before every breath, so this is for looking at it first. With --check nothing is written."""
+import os
 import sys
 from pathlib import Path
 
@@ -35,6 +36,8 @@ def main() -> int:
         bad.append("TELEGRAM_CHAT_ID is not a person's number: the body listens only to a private chat, since in a group others could speak for you")
     if held := sorted(KEYS & {k for k, v in paths._read(paths.ENV_FILE).items() if v}):
         print(f"open     {', '.join(held)} in {paths.ENV_FILE}, where the agent may read and search: the setup moves keys to a place of their own")
+    if loose := sorted(k for k in KEYS if os.environ.get(k) and k not in os.environ.get("AGENT_FROM_ENV_FILE", "").split(",") and not paths.from_file().get(k)):
+        print(f"open     {', '.join(loose)} in your user's environment: every program you start is given it, the agent's among them. The setup keeps keys in a file instead")
     if not WINDOWS and cfg.home.is_dir() and cfg.home.stat().st_mode & 0o077:
         print(f"open     other users of this computer can look into {cfg.home}: chmod 700 closes it")
     if cfg.home.is_dir() and (at := open_to_all(cfg.home)):

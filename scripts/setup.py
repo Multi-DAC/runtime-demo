@@ -389,8 +389,8 @@ def _look_at(mind: str) -> None:
 # ------------------------------------------------------------------ the home
 def the_home(ask: Asker) -> dict[str, str]:
     from body import machine, paths
-    from body.sync import AUTHOR
-    from body.machine import GIT
+    from body import sync
+    from body.secrets import GateFailed, refuse_staged
     home = Path(os.path.expanduser(ask.text("home", "The agent's own folder", str(paths.home())))).absolute()
     if home == RUNTIME or home.is_relative_to(RUNTIME) or RUNTIME.is_relative_to(home):
         raise Stop("the agent's folder and the runtime have to be apart: the agent may write in the one and not in the other")
@@ -417,8 +417,16 @@ def the_home(ask: Asker) -> dict[str, str]:
         ignore = home / ".gitignore"
         if not ignore.exists():
             shutil.copyfile(RUNTIME / "config" / "home" / "gitignore", ignore)
-        for a in (["init", "-q", "-b", "main"], ["add", "-A"], [*AUTHOR, "commit", "-q", "-m", "The first day"]):
-            subprocess.run([GIT, "-C", str(home), *a], stdin=subprocess.DEVNULL, capture_output=True, env=_without_keys())
+        sync._git(home, "init", "-q", "-b", "main")
+        sync.add_all(home)
+        try:                                     # the folder may have been in use for years: what is in it is looked through as before any commit
+            _, gate = refuse_staged(home)
+            big = sync.skip_oversized(home)
+            sync._git(home, *sync.AUTHOR, "commit", "-q", "-m", "The first day")
+            for note in filter(None, (gate, big)):
+                print(f"NOTE  {note}")
+        except GateFailed as e:
+            print(f"NOTE  nothing is committed yet: {e}")
         print("It is a git repository, so nothing the agent changes is lost. For a copy elsewhere, make a PRIVATE one and add it as origin;\n"
               "the body pushes after every breath, and not to one that anyone can read.")
     return new

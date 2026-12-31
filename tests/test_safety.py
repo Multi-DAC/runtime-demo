@@ -1,6 +1,8 @@
 """Who may change the body, who is listened to, and where its keys go."""
+import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,7 +14,7 @@ from unittest import mock
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(RUNTIME), str(RUNTIME / "hooks"), str(RUNTIME / "tests")]
 
-from body import apply, approvals, paths, proposals, sync  # noqa: E402
+from body import apply, approvals, engines, paths, proposals, secrets, sync  # noqa: E402
 from body.machine import GIT  # noqa: E402
 from body.secrets import redacted  # noqa: E402
 from body.telegram import Telegram, _file_name  # noqa: E402
@@ -89,6 +91,20 @@ def test_an_ok_covers_only_files_that_operator_was_told_of():
     assert approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda t: said.append(t) or 22, "x") and "hooks/guard.py" in said[-1]
     assert "came before" in proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir, 21)[0][0][1] and go() == []
     assert proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)[0] == [(pid, "approved")] and go()[0][1]
+
+
+def test_a_yes_that_does_not_say_which_counts_only_while_one_waits():
+    for yes in ("yes to both proposals", "ok proposal", "approve the proposal", "ok proposals"):
+        cfg, pid, md, f, said, go = _proposed()
+        other, md2 = proposals.create(cfg.home, "Another", "x")
+        (md2.parent / other / "docs").mkdir(parents=True)
+        (md2.parent / other / "docs" / "x.md").write_text("x\n", encoding="utf-8")
+        approvals.tell(cfg.state_dir, other, md2.parent / other, lambda _: 2, "x")
+        proposals.settle_all(cfg.home, f"later {pid}", cfg.state_dir)               # put off, and so not what they mean
+        got, _ = proposals.settle_all(cfg.home, yes, cfg.state_dir)
+        assert {p for p, _ in got} == {pid, other} and all(o.startswith(approvals.NOT_YET) and "didn't say which" in o for _, o in got) and go() == [], (yes, got)
+        assert proposals.settle_all(cfg.home, f"ok {other}", cfg.state_dir)[0] == [(other, "approved")] and [r[0] for r in go()] == [other]
+        assert proposals.settle_all(cfg.home, yes, cfg.state_dir)[0] == [(pid, "approved")]             # one is left, and it was sent
 
 
 def test_a_yes_to_all_does_not_reach_a_proposal_that_was_never_sent():
@@ -383,6 +399,146 @@ def test_nothing_is_pushed_where_anyone_can_read_it():
             assert sync.commit_and_push(home, "two").startswith("pushed")
     (home / "b.txt").write_text("x", encoding="utf-8")
     assert sync.commit_and_push(home, "three").startswith("committed and pushed")
+
+
+def _with_remote(name: str = "origin") -> tuple[Path, Path]:
+    home, away = _runtime(), Path(tempfile.mkdtemp())
+    subprocess.run([GIT, "init", "-q", "--bare", str(away)], check=True)
+    subprocess.run([GIT, "-C", str(home), "remote", "add", name, str(away)], check=True)
+    subprocess.run([GIT, "-C", str(home), "push", "-q", "-u", name, "HEAD"], check=True, capture_output=True)
+    return home, away
+
+
+def test_a_key_in_a_commit_of_the_agents_own_is_not_pushed():
+    home, away = _with_remote()
+    run = lambda *a: subprocess.run([GIT, "-C", str(home), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True).stdout.decode()  # noqa: E731
+    was, key = run("rev-parse", "HEAD"), "ghp_" + "Ab1" * 12
+    (home / "notes.md").write_text(f"the key is {key}\n", encoding="utf-8")
+    run("add", "-A")
+    run("commit", "-q", "-m", "mine")
+    (home / "notes.md").write_text("the key is gone\n", encoding="utf-8")
+    run("commit", "-qam", "taken out again, and still in the one before")
+    said = sync.commit_and_push(home, "body")
+    assert "PUSH FAILED: not tried" in said and "notes.md (github token)" in said and key not in said, said
+    assert subprocess.run([GIT, "-C", str(away), "rev-parse", "HEAD"], capture_output=True).stdout.decode() == was
+    [back] = re.findall(r"`git (reset --soft \S+)`", said)                      # what it says to do about it works
+    run(*back.split())
+    assert sync.commit_and_push(home, "body").startswith("committed and pushed")
+    assert key.encode() not in subprocess.run([GIT, "-C", str(away), "log", "-p"], capture_output=True).stdout
+
+
+def test_what_a_repository_is_pushed_to_is_what_is_looked_at():
+    home, away = _with_remote("backup")
+    asked = []
+    subprocess.run([GIT, "-C", str(home), "remote", "add", "origin", "https://example.com/private.git"], check=True)
+    subprocess.run([GIT, "-C", str(home), "remote", "set-url", "backup", "https://example.com/open.git"], check=True)
+    with mock.patch.object(sync, "_open", lambda repo, at: asked.append(at) or True):
+        assert "anyone can read https://example.com/open.git" in sync.may_not_push(home) and asked == ["https://example.com/open.git"]
+    # a remote of its own for pushes, and one that has two addresses
+    subprocess.run([GIT, "-C", str(home), "config", "remote.pushDefault", "origin"], check=True)
+    subprocess.run([GIT, "-C", str(home), "remote", "set-url", "--add", "--push", "origin", "https://example.com/private.git"], check=True)
+    subprocess.run([GIT, "-C", str(home), "remote", "set-url", "--add", "--push", "origin", "https://example.com/second.git"], check=True)
+    assert sync._addresses(home) == ["https://example.com/private.git", "https://example.com/second.git"]
+
+
+def test_a_new_remote_needs_nothing_more_than_its_name():
+    home, away = _runtime(), Path(tempfile.mkdtemp())
+    subprocess.run([GIT, "init", "-q", "--bare", str(away)], check=True)
+    subprocess.run([GIT, "-C", str(home), "remote", "add", "origin", str(away)], check=True)
+    (home / "a.txt").write_text("x", encoding="utf-8")
+    assert sync.commit_and_push(home, "one").startswith("committed and pushed")
+    (home / "b.txt").write_text("x", encoding="utf-8")
+    assert sync.commit_and_push(home, "two").startswith("committed and pushed")
+
+
+def test_the_projects_own_files_pass_the_gate():
+    names = subprocess.run([GIT, "-C", str(RUNTIME), "ls-files", "-z", "--cached", "--others", "--exclude-standard"], capture_output=True).stdout.decode().split("\0")
+    held = {n: v for n in names if n and (RUNTIME / n).is_file() and (v := secrets.classify(n, (RUNTIME / n).read_bytes())) and v[0] != "report"}
+    assert not held                       # a proposal that carries one of these would be committed with a piece missing
+
+
+def test_keys_are_not_sent_as_a_file_and_not_given_to_the_mind():
+    from body.engines import base
+    from body.telegram import Telegram
+    from test_engines import _cfg
+    d = Path(tempfile.mkdtemp())
+    (d / "k.env").write_text(f"TELEGRAM_BOT_TOKEN={TOKEN}\n", encoding="utf-8")
+    (d / ".env").write_text(f"TELEGRAM_CHAT_ID=42\nAGENT_KEYS_FILE={(d / 'k.env').as_posix()}\n", encoding="utf-8")
+    with mock.patch.object(paths, "ENV_FILE", d / ".env"), mock.patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": TOKEN}):
+        paths._dotenv.cache_clear()
+        t = Telegram(TOKEN, "42", d)
+        t.client = None                    # anything that is sent would fail here
+        for name in ("k.env", ".env"):
+            went, why = t.send_file(d / name)
+            assert not went and "holds the body's keys" in why
+        assert "TELEGRAM_BOT_TOKEN" not in engines.find("stub")(_cfg("stub")).env()
+    paths._dotenv.cache_clear()
+
+
+# ------------------------------------------------------------------ a change that breaks off
+def _approved(test: str, text: str = "new\n"):
+    cfg, pid, md, f, said, _ = _proposed(text)
+    proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
+    told = []
+    return cfg, pid, told, lambda: apply.apply_approved(cfg, notify=told.append, test_cmd=[sys.executable, "-c", test])
+
+
+def _start_script(cfg):
+    spec = importlib.util.spec_from_file_location("start_script", RUNTIME / "scripts" / "start.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    m.RUNTIME, m.STATE = cfg.runtime, cfg.state_dir
+    return m
+
+
+def test_a_change_that_was_being_tested_when_the_body_died_is_taken_back():
+    class Dead(BaseException):
+        pass
+    for by_the_starter in (True, False):
+        cfg, pid, told, go = _approved("pass")
+        guard = cfg.runtime / "hooks" / "guard.py"
+        with mock.patch.object(apply.subprocess, "run", mock.Mock(side_effect=Dead)), mock.patch.object(apply.shutil, "rmtree", lambda *a, **k: None), \
+                mock.patch.object(Path, "unlink", lambda *a, **k: None), mock.patch.object(apply, "_uncommitted", lambda *a: []):          # nothing cleans up after a power cut
+            try:
+                go()
+                raise AssertionError("it lived")
+            except Dead:
+                pass
+        assert guard.read_text() == "new\n"
+        if by_the_starter:
+            said = []
+            _start_script(cfg).undo_what_was_not_tested(said.append)
+            assert guard.read_text() == "old\n" and pid in said[0], said
+        [(got, ok, detail, restart)] = go()
+        assert (got, ok, restart) == (pid, False, not by_the_starter) and "originals are back" in detail and guard.read_text() == "old\n" and pid in told[0]
+        assert proposals.status_of(proposals.find(cfg.home, pid)) == "failed" and not list((cfg.state_dir / "applying").iterdir()) and go() == []
+
+
+def test_a_change_that_was_tested_when_the_body_died_is_finished():
+    cfg, pid, told, go = _approved("pass")
+    with mock.patch.object(apply, "_commit", mock.Mock(side_effect=KeyboardInterrupt)), mock.patch.object(apply.shutil, "rmtree", lambda *a, **k: None), \
+            mock.patch.object(Path, "unlink", lambda *a, **k: None):
+        try:
+            go()
+        except KeyboardInterrupt:
+            pass
+    _start_script(cfg).undo_what_was_not_tested(told.append)
+    assert not told and (cfg.runtime / "hooks" / "guard.py").read_text() == "new\n"
+    [(got, ok, detail, restart)] = go()
+    log = subprocess.run([GIT, "-C", str(cfg.runtime), "log", "-1", "--format=%s"], capture_output=True, text=True).stdout
+    assert (got, ok, restart) == (pid, True, False) and pid in log and proposals.find(cfg.home, pid).parent.name == "applied" and not sync.uncommitted(cfg.runtime)
+
+
+def test_a_change_that_can_not_be_committed_is_not_kept():
+    cfg, pid, told, go = _approved("pass")
+    (cfg.runtime / ".git" / "index.lock").write_text("", encoding="utf-8")
+    [(got, ok, detail, restart)] = go()
+    assert not ok and not restart and "could not be committed" in detail and (cfg.runtime / "hooks" / "guard.py").read_text() == "old\n", detail
+    # a person who signs their commits has not signed this one, and need not be there
+    cfg, pid, told, go = _approved("pass")
+    subprocess.run([GIT, "-C", str(cfg.runtime), "config", "commit.gpgsign", "true"], check=True)
+    subprocess.run([GIT, "-C", str(cfg.runtime), "config", "gpg.program", "no-such-program"], check=True)
+    assert go()[0][1] and not sync.uncommitted(cfg.runtime)
 
 
 def test_a_stranger_is_asked_for_and_the_answer_kept_for_a_day():
