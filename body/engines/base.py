@@ -130,6 +130,7 @@ class Engine:
     IN_USE = re.compile(r"session id \S+ is already in use", re.I)
 
     HOST: tuple[str, int] | None = None       # reached to tell a dead network from a dead service
+    switches_off: tuple[str, dict] | None = None     # (a file in the home, what in it would stop the hooks): check_engine.py tries it
     CREDENTIALS: Path | None = None           # a file that changes when someone signs in
     SIGN_IN = ""                              # the command that does it
     skills_dir = ".agents/skills"             # in the home

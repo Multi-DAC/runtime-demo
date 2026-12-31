@@ -102,6 +102,7 @@ Add the class to `NAMES` in `body/engines/__init__.py`, then run `scripts/check_
 - the next breath resumes it, and still does when another mind takes over (`--other-mind`);
 - the guard refuses a tool server that is not the body's (a harmless one, made for the test), and if it doesn't, everything stops there;
 - the guard refuses a protected file, by file tool and by shell, and lets a harmless write through;
+- the file with the body's keys can't be read, and a settings file in the home can't switch the guard off (where the engine names one that might);
 - the body's tools answer, and a skill in the home is found;
 - a message reaches a running breath, where the engine says it can;
 - the transcript can be read back;
