@@ -2,7 +2,6 @@
 
 Writes what the CLI reads about this body (its guard, its hooks, its tools), with this machine's paths in it. The body
 does the same at every start and before every breath, so this is for looking at it first. With --check nothing is written."""
-import shutil
 import sys
 from pathlib import Path
 
@@ -11,6 +10,8 @@ sys.path.insert(0, str(RUNTIME))
 
 from body import engines  # noqa: E402
 from body.config import load  # noqa: E402
+from body.machine import WINDOWS  # noqa: E402
+from body.sync import open_to_all  # noqa: E402
 
 
 def main() -> int:
@@ -20,16 +21,21 @@ def main() -> int:
     print(f"engine   {e.name} ({e.cli}); run against the real program: {e.can.checked or 'NEVER, see body/engines/' + e.name + '.py'}")
     print(f"minds    {cfg.self_model or 'its own choice'}, then {cfg.fallback_model or 'no other'}; clerks {cfg.housekeeping_model or 'its own choice'}")
     print(f"home     {cfg.home}")
-    if e.program and not (shutil.which(e.exe) or Path(e.exe).is_file()):
-        bad.append(f"{e.exe} is not here: install {e.cli}, or set AGENT_PROGRAM to where it is")
+    bad += e.todo()
     if not cfg.home.is_dir():
         bad.append(f"the home {cfg.home} does not exist: make it, or set AGENT_HOME")
     elif trouble := e.boot_trouble():
         bad.append(trouble)
     if not Path(cfg.python_bin).is_file():
-        bad.append(f"{cfg.python_bin} is not here: py -3.12 -m venv .venv, then .venv\\Scripts\\pip install -r requirements.txt")
+        bad.append(f"{cfg.python_bin} is not here: run {'setup.cmd' if WINDOWS else 'sh setup.sh'}")
     if not (cfg.telegram_token and cfg.telegram_chat_id):
         print("telegram not set in .env: the body can act, but not hear or speak")
+    elif not cfg.telegram_chat_id.isdigit():
+        bad.append("TELEGRAM_CHAT_ID is not a person's number: the body listens only to a private chat, since in a group others could speak for you")
+    if not WINDOWS and cfg.home.is_dir() and cfg.home.stat().st_mode & 0o077:
+        print(f"open     other users of this computer can look into {cfg.home}: chmod 700 closes it")
+    if cfg.home.is_dir() and (at := open_to_all(cfg.home)):
+        bad.append(f"anyone can read {at}, where the home would be pushed: make it private")
     if cfg.home.is_dir():
         wrote = [] if "--check" in sys.argv else e.install()
         for p in e.files():
@@ -40,7 +46,7 @@ def main() -> int:
         if not getattr(e.can, what):
             print(f"without  {what}: {instead}")
     if shut := [s for s in e.users_servers() if e.foreign(s)]:
-        print(f"refused  tools of {', '.join(shut)}: {e.cli} gives them to every session of this Windows user (AGENT_OTHER_SERVERS lets them in)")
+        print(f"refused  tools of {', '.join(shut)}: {e.cli} gives them to every session of this user (AGENT_OTHER_SERVERS lets them in)")
     for b in bad:
         print(f"TO DO    {b}")
     return 1 if bad else 0

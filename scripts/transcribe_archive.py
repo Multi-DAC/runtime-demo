@@ -2,7 +2,7 @@
 memory/telegram/voice-transcripts.jsonl, one line per file: {file, date, time, seconds, text}.
 Resumable: files already present in the jsonl are skipped. CPU, faster-whisper 'small'.
 
-    .venv\\Scripts\\python.exe scripts\\transcribe_archive.py [more dirs...]
+    python scripts/transcribe_archive.py [more dirs...]
 """
 from __future__ import annotations
 

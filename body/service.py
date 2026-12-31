@@ -126,7 +126,7 @@ def plists(runtime: Path, path: str) -> dict[str, dict]:
         log = str(runtime / "state" / "launchd.log")
         out[_label(which_one)] = {
             "Label": _label(which_one), "ProgramArguments": command(which_one, runtime), "WorkingDirectory": str(runtime),
-            "EnvironmentVariables": {"PATH": path}, "RunAtLoad": True, "AbandonProcessGroup": True, "Umask": 0o077,
+            "EnvironmentVariables": {"PATH": path}, "RunAtLoad": True, "AbandonProcessGroup": True,
             "StandardOutPath": log, "StandardErrorPath": log, **({"StartInterval": EVERY_MIN * 60} if which_one == PILOT else {})}
     return out
 

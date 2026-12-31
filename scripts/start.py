@@ -68,7 +68,8 @@ def main() -> int:
                 p.terminate()
 
     signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, lambda *_: ended.set() if os.name == "nt" else stop())     # there Ctrl+C reaches the body too
+    for s in ("SIGINT", "SIGBREAK") if os.name == "nt" else ("SIGINT",):
+        signal.signal(getattr(signal, s), lambda *_: ended.set() if os.name == "nt" else stop())   # there both reach the body too
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "AGENT_BODY_BREATH": "1"}
     while True:
         began = time.monotonic()

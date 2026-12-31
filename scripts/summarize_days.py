@@ -1,7 +1,7 @@
 """Generate prose daily summaries for a date range through the housekeeping path (Opus, not Agent).
 Skips days that already have a summary or no log.
 
-    .venv\\Scripts\\python.exe scripts\\summarize_days.py 2026-08-15 2026-09-04
+    python scripts/summarize_days.py 2026-08-15 2026-09-04
 """
 from __future__ import annotations
 

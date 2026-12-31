@@ -1,0 +1,5 @@
+# memory searched by meaning as well as by words
+-c base.txt
+numpy
+sentence-transformers
+torch

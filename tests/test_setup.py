@@ -1,0 +1,278 @@
+"""scripts/setup.py, with a made-up person at the keyboard and made-up programs, servers and bots."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+RUNTIME = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(RUNTIME), str(RUNTIME / "hooks"), str(RUNTIME / "tests")]
+
+from body import machine, paths  # noqa: E402
+from body.engines.base import Engine  # noqa: E402
+from body.engines.claude_code import ClaudeCode  # noqa: E402
+from body.engines.codex import Codex  # noqa: E402
+from body.engines.qwen import Qwen  # noqa: E402
+from here import WINDOWS, program  # noqa: E402
+
+spec = importlib.util.spec_from_file_location("setup_script", RUNTIME / "scripts" / "setup.py")
+S = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(S)
+TOKEN = "123456789:" + "AAbbCCddEEffGGhhIIjjKKllMMnnOOppQQr"
+
+
+@contextlib.contextmanager
+def _machine(**env):
+    """A computer on which nothing is set up. Its .env, home and state are thrown away."""
+    d = Path(tempfile.mkdtemp())
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_", "TELEGRAM_"))}
+    clean |= {"AGENT_ENV_FILE": str(d / ".env"), "AGENT_STATE_DIR": str(d / "state"), "RUNTIME_TESTS_RUNNING": "1", **env}
+    said = io.StringIO()
+    with mock.patch.dict(os.environ, clean, clear=True), mock.patch.object(paths, "ENV_FILE", d / ".env"), contextlib.redirect_stdout(said):
+        paths._dotenv.cache_clear()
+        # what is installed on the computer that runs the tests is nobody's business
+        with mock.patch.object(Engine, "here", classmethod(lambda cls, exe="": [str(x) for x in cls.places if Path(x).parent.name == "made-up" and Path(x).exists()][:1])):
+            yield d, said
+    paths._dotenv.cache_clear()
+
+
+def _stops(f, *a, **k) -> str:
+    try:
+        f(*a, **k)
+    except S.Stop as e:
+        return str(e)
+    raise AssertionError("it went on")
+
+
+def _typing(*lines):
+    left = list(lines)
+
+    def line(prompt=""):
+        print(prompt)
+        if not left:
+            raise EOFError
+        return left.pop(0)
+    return mock.patch("builtins.input", line)
+
+
+def test_settings_are_put_in_with_the_comments_kept():
+    was = "# about\nA=1\n#B=example\n# C=not me\nD = old # why\n"
+    now = S.with_settings(was, {"A": "2", "B": "C:\\x y", "D": "a#b", "E": "it's", "F": " x "})
+    assert now == "# about\nA=2\nB=C:\\x y\n# C=not me\nD=a#b\nE=it's\nF=\" x \"\n", now
+    read = {m[1]: (m[3] if m[2] else m[4] or "") for ln in now.splitlines() if (m := paths._LINE.fullmatch(ln)) and m[1]}
+    assert read == {"A": "2", "B": "C:\\x y", "D": "a#b", "E": "it's", "F": " x "}, read
+    assert S.with_settings("A=1\r\nB=2\r\n", {"B": "3"}) == "A=1\nB=3\n" and S.with_settings("", {"A": "1"}) == "A=1\n"
+    assert S.with_settings("#A=1\nA=2\n", {"A": "3"}) == "#A=1\nA=3\n"          # the one that counts
+    assert "line break" in _stops(S.with_settings, "", {"A": "1\nTELEGRAM_CHAT_ID=7"})
+
+
+def test_the_whole_way_without_a_mind():
+    with _machine() as (d, said):
+        ask = S.Asker({"understood": "yes", "engine": "stub", "home": str(d / "home"), "agent": "Robin", "operator": "Sam", "telegram": "no"}, auto=True)
+        real, ran = subprocess.call, []
+        with mock.patch.object(S.subprocess, "call", lambda a, **k: ran.append(a) or real(a, stdout=subprocess.DEVNULL, **k)):
+            assert S.steps(ask) == 0
+        assert [Path(a[1]).name for a in ran] == ["configure.py"]                    # nothing was started that nobody asked for
+        got = paths.from_file()
+        assert got["AGENT_ENGINE"] == "stub" and got["AGENT_HOME"] == str(d / "home") and got["AGENT_SERVICE"] == "Robin", got
+        assert "# --- Rhythm" in (d / ".env").read_text(encoding="utf-8") and not list(d.glob("*.new"))
+        if not WINDOWS:
+            assert (d / ".env").stat().st_mode & 0o777 == 0o600 and (d / "home").stat().st_mode & 0o777 == 0o700
+        boot = (d / "home" / "AGENTS.md").read_text(encoding="utf-8")
+        assert "You are Robin" in boot and "Sam is \"Operator\"" in boot and "{" not in boot
+        log = subprocess.run([machine.GIT, "-C", str(d / "home"), "log", "--name-only", "--format=%an"], capture_output=True, text=True).stdout
+        assert log.split() == ["Agent", ".gitignore", "AGENTS.md"], log
+        # and once more: the answers are the ones given, and the first page is left alone
+        (d / "home" / "AGENTS.md").write_text("mine\n", encoding="utf-8")
+        with mock.patch.object(S.subprocess, "call", lambda a, **k: real(a, stdout=subprocess.DEVNULL, **k)):
+            assert S.steps(S.Asker({"understood": "yes"}, auto=True)) == 0
+        assert paths.from_file() == got and (d / "home" / "AGENTS.md").read_text(encoding="utf-8") == "mine\n"
+
+
+def test_nothing_happens_without_a_yes():
+    with _machine() as (d, _):
+        assert _stops(S.steps, S.Asker(auto=True)) == "nothing was changed"
+        with _typing(""):
+            assert _stops(S.steps, S.Asker()) == "nothing was changed"
+        with _typing():
+            assert "nobody to answer" in _stops(S.steps, S.Asker())
+        assert not (d / ".env").exists() and not (d / "home").exists()
+        ask = S.Asker(auto=True)
+        assert ask.yes("x", "?", True) and not ask.yes("x", "?", True, acts=True)      # --auto starts and installs nothing
+
+
+def test_the_home_is_not_where_the_agent_could_reach_the_body():
+    with _machine() as (d, _):
+        for where in (S.RUNTIME, S.RUNTIME / "home", S.RUNTIME.parent, Path.home()):
+            assert _stops(S.the_home, S.Asker({"home": str(where)}, auto=True)), where
+
+
+def test_a_program_that_is_missing_is_installed_only_on_a_yes():
+    d = Path(tempfile.mkdtemp()) / "made-up"
+    d.mkdir()
+    ran = []
+
+    def install(command):
+        ran.append(command)
+        program(d, "codex", "codex 1.2.3")
+        return 0
+    with _machine() as (_, said), mock.patch.object(Codex, "places", (d / ("codex.cmd" if WINDOWS else "codex"),)), \
+            mock.patch.object(machine, "which", lambda n: str(d / n) if n in ("winget", "brew", "npm") else ""), \
+            mock.patch.object(S, "run_installer", install), mock.patch.object(Codex, "version", classmethod(lambda cls, exe="": "1.2.3")), \
+            mock.patch.object(Codex, "signed_in", classmethod(lambda cls, s: True)):
+        for ask in (S.Asker(auto=True), S.Asker({"install": "no"})):
+            assert "without" in _stops(S.a_program, ask, "codex") and not ran
+        S.a_program(S.Asker({"install": "yes"}), "codex")
+        assert ran == [["winget", "install", "--id", "OpenAI.Codex", "-e", "--source", "winget"] if WINDOWS else ["script", Codex.script]], ran
+        assert "codex" in said.getvalue()
+
+
+def test_each_system_has_its_own_ways_to_install():
+    def ways(e, windows, *there):
+        with mock.patch.object(machine, "WINDOWS", windows), mock.patch.object(machine, "which", lambda n: n if n in there else ""):
+            return [w[1][:3] for w in S.ways_to_install(e)]
+    assert ways(ClaudeCode, True, "winget", "npm") == [["winget", "install", "--id"]]
+    assert ways(ClaudeCode, True) == []
+    assert ways(ClaudeCode, False, "brew") == [["script", "https://claude.ai/install.sh"], ["brew", "install", "--cask"]]
+    assert ways(Qwen, False, "npm", "brew") == [["brew", "install", "qwen-code"], ["npm", "install", "-g"]]
+
+
+def test_an_install_script_is_run_whole_or_not_at_all():
+    import httpx
+    from body.machine import BASH
+    if not BASH:
+        return
+    seen = []
+
+    def get(body, url="https://x.example/install.sh"):
+        return lambda *a, **k: httpx.Response(200, text=body, request=httpx.Request("GET", url))
+    with _machine(), mock.patch.object(S.subprocess, "call", lambda a: seen.append((a[0], Path(a[1]).read_text())) or 0):
+        with mock.patch.object(httpx, "get", get("<html>sorry</html>")):
+            assert "not a script" in _stops(S.run_installer, ["script", "https://x.example/install.sh"]) and not seen
+        with mock.patch.object(httpx, "get", get("#!/bin/sh\necho hi\n", "http://x.example/install.sh")):
+            assert "not a script" in _stops(S.run_installer, ["script", "https://x.example/install.sh"]) and not seen
+        with mock.patch.object(httpx, "get", get("#!/bin/sh\necho hi\n")):
+            assert S.run_installer(["script", "https://x.example/install.sh"]) == 0 and seen == [("sh", "#!/bin/sh\necho hi\n")]
+
+
+def test_a_long_list_is_narrowed_by_typing():
+    rows = [(f"maker/model-{n}", "") for n in range(60)] + [("other/one", "The One")]
+    with _machine() as (_, said):
+        for typed, got in ((["2"], "maker/model-1"), (["maker/model-59"], "maker/model-59"), (["the one", "1"], "other/one"), ([""], "other/one"),
+                           (["99", "n", "zzz", "n", "3"], "maker/model-2"), (["my-own", "y"], "my-own")):
+            with _typing(*typed):
+                assert S.Asker().pick("mind", "Which?", rows, "other/one", others=True) == got, typed
+        assert "36 more" in said.getvalue()
+
+
+# ------------------------------------------------------------------ Telegram
+class _Bot:
+    def __init__(self, rounds, hook=""):
+        self.rounds, self.hook, self.calls, self.sent = list(rounds), hook, [], []
+
+    def call(self, tg, method, **params):
+        self.calls.append((method, params))
+        if method == "getUpdates":
+            return self.rounds.pop(0) if self.rounds and params.get("timeout") else []
+        return {"getMe": {"username": "robin_bot"}, "getWebhookInfo": {"url": self.hook}}.get(method, True)
+
+
+def _said(uid, text, chat=42, kind="private"):
+    return {"update_id": uid, "message": {"text": text, "chat": {"id": chat, "type": kind}, "from": {"id": 42, "first_name": "Sam"}}}
+
+
+def _telegram(bot, *typed, **given):
+    from body.telegram import Telegram
+    with mock.patch.object(Telegram, "_call", lambda tg, m, **p: bot.call(tg, m, **p)), _typing(*typed), \
+            mock.patch.object(Telegram, "send", lambda tg, text, chat_id=None: bot.sent.append((chat_id, text)) or (True, "")), \
+            mock.patch.object(S.getpass, "getpass", lambda q: TOKEN), mock.patch.object(S.secrets, "randbelow", lambda n: 311_111):
+        return S.telegram(S.Asker(given), wait_s=2)
+
+
+def test_only_whoever_sees_the_number_becomes_operator():
+    with _machine() as (_, said):
+        bot = _Bot([[_said(1, "hello", 666), _said(2, "123456", 666)], [_said(3, "411111", -100, "supergroup")], [_said(4, " 411111 ")]])
+        assert _telegram(bot, "y") == {"TELEGRAM_BOT_TOKEN": TOKEN, "TELEGRAM_CHAT_ID": "42"}
+        assert bot.sent == [("42", "This is the body of your agent. It hears you.")]
+        assert bot.calls[-1] == ("getUpdates", {"offset": 5, "timeout": 0})            # the number is not left for the agent to read
+        assert "411111" in said.getvalue() and TOKEN not in said.getvalue()
+    with _machine():
+        assert "did not come" in _stops(_telegram, _Bot([[_said(1, "hello", 666)]] * 3), "y")
+
+
+def test_a_bot_that_someone_else_holds_is_not_used():
+    with _machine() as (_, said):
+        assert "only one program" in _stops(_telegram, _Bot([], hook="https://evil.example/x"), "y", "")
+        assert "https://evil.example/x" in said.getvalue() and "/revoke" in said.getvalue()
+
+
+def test_a_group_can_not_be_operator():
+    with _machine():
+        assert "your own number" in _stops(_telegram, _Bot([]), "y", chat="-100123")
+        assert _telegram(_Bot([]), "y", chat="42")["TELEGRAM_CHAT_ID"] == "42"
+
+
+# ------------------------------------------------------------------ the standalone engine
+def test_an_api_is_asked_whether_it_takes_the_key():
+    from fake_model import Fake
+    models = [{"id": "big", "context_length": 200_000}, {"id": "small", "context_length": 100_000}]
+    with Fake(models=models) as f, _machine() as (d, said), mock.patch.object(S.getpass, "getpass", lambda q: "sk-secret-4711-4711"):
+        ask = S.Asker({"provider": "custom", "url": f.url, "mind": "big", "spare": "none", "clerk": "small"})
+        os.environ["AGENT_ENGINE"] = "direct"
+        new = {"AGENT_ENGINE": "direct"} | S.an_api(ask)
+        new |= S.the_minds(ask, "direct")
+        S.save(new)
+        got = paths.from_file()
+        assert "AGENT_API_KEY" in os.environ["AGENT_FROM_ENV_FILE"].split(",")      # so that no breath is given it
+        assert got["AGENT_API_KEY"] == "sk-secret-4711-4711" and got["AGENT_SELF_MODEL"] == "big" and got["AGENT_FALLBACK_MODEL"] == "" and \
+            got["AGENT_HOUSEKEEPING_MODEL"] == "small" and got["AUTOCOMPACT"] == "150000", got
+        assert "The key works" in said.getvalue() and "200,000" in said.getvalue() and "4711" not in said.getvalue(), said.getvalue()
+        # only another key
+        with mock.patch.object(S.getpass, "getpass", lambda q: "sk-other-key-0815"):
+            assert S.only_the_key(S.Asker()) == 0
+        now = paths.from_file()
+        assert now.pop("AGENT_API_KEY") == "sk-other-key-0815" and now.items() <= got.items()
+
+
+def test_a_key_that_is_refused_is_not_saved():
+    import httpx
+    from body.direct import providers
+
+    def no(*a):
+        r = httpx.Response(401, request=httpx.Request("GET", "https://x.example"))
+        raise httpx.HTTPStatusError("401", request=r.request, response=r)
+    with _machine(AGENT_API_PROVIDER="anthropic") as (d, said), mock.patch.object(S.getpass, "getpass", lambda q: "sk-wrong"), \
+            mock.patch.object(providers, "minds", no):
+        assert "refuses that key" in _stops(S.a_key, S.Asker(), providers.ALL["anthropic"]) and not (d / ".env").exists()
+
+
+# ------------------------------------------------------------------ before there is a virtual environment
+def test_packages_are_pinned_and_put_in_once():
+    d = Path(tempfile.mkdtemp())
+    ran = []
+
+    def call(args, **kw):
+        ran.append(args)
+        if "venv" in args:
+            (d / "bin").mkdir(parents=True, exist_ok=True)
+            (d / "bin" / "python").write_text("")
+        return 0
+    with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(S, "VENV", d), mock.patch.object(S, "PY", d / "bin" / "python"), \
+            mock.patch.object(S.subprocess, "call", call):
+        S.packages(S.Asker({"voice": "yes"}, auto=True))
+        assert ran[0][1:3] == ["-m", "venv"] and len(ran) == 3 and all("--require-hashes" in a for a in ran[1:]), ran
+        assert [Path(a[-1]).name for a in ran[1:]] == ["base.txt", "voice.txt"]
+        S.packages(S.Asker(auto=True))                     # what was chosen stays chosen, and nothing is fetched twice
+        assert len(ran) == 3
+        with mock.patch.object(S.sys, "version_info", (3, 11, 4)):
+            assert "3.12 or newer" in _stops(S.packages, S.Asker(auto=True))
+    for f in ("base", "voice", "recall"):
+        text = (RUNTIME / "requirements" / f"{f}.txt").read_text(encoding="utf-8")
+        pins = [ln for ln in text.splitlines() if ln and ln[0].isalnum()]
+        assert pins and all("==" in ln for ln in pins) and text.count("--hash=sha256:") >= len(pins), f
+    assert S.main(["--set", "x"]) == 2
