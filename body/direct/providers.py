@@ -130,6 +130,6 @@ def answering(p: Provider) -> bool:
     """Whether a server on this machine is there."""
     import httpx
     try:
-        return httpx.get(url(p) + "/models", timeout=1.5).status_code < 500
+        return httpx.get(url(p) + "/models", timeout=httpx.Timeout(1.5, connect=0.4)).status_code < 500
     except httpx.HTTPError:
         return False

@@ -39,7 +39,7 @@ def load_env() -> None:
     for k in mine:
         os.environ[k] = _dotenv()[k]
     if mine:
-        os.environ["AGENT_FROM_ENV_FILE"] = ",".join(mine)
+        os.environ["AGENT_FROM_ENV_FILE"] = ",".join(sorted({*mine, *filter(None, os.environ.get("AGENT_FROM_ENV_FILE", "").split(","))}))
 
 
 def renew(name: str) -> None:
@@ -53,7 +53,7 @@ def get(name: str, default: str = "") -> str:
 
 
 def _at(name: str, *parts: str) -> Path:
-    return Path(get(name, str(Path.home().joinpath(*parts))))
+    return Path(os.path.expanduser(get(name, str(Path.home().joinpath(*parts)))))
 
 
 def home() -> Path:

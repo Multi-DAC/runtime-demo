@@ -4,7 +4,7 @@ Each entry: {"id", "category", "question", "expect": {"text_contains" | "ref_con
              optional "as_of", "sources" (comma list), "k"}
 Prints recall@1/5/10 overall and per category, and lists the misses.
 
-    .venv\\Scripts\\python.exe scripts\\recall_battery.py [battery.json] [--sources daily,telegram]
+    python scripts/recall_battery.py [battery.json] [--sources daily,telegram]
 """
 from __future__ import annotations
 

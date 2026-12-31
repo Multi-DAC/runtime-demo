@@ -1,0 +1,591 @@
+"""Set this runtime up, one question at a time.   setup.cmd on Windows, sh setup.sh elsewhere (both find Python and come here)
+
+Run it again whenever you like: what is set already is offered as the answer. Nothing is installed, signed in to or
+started without a yes to that very thing.
+
+    --key               only put in a new key for the model's API
+    --set NAME=VALUE    answer a question beforehand (its name stands in brackets); as often as you like
+    --auto              the usual answer to every other question. It never says yes to installing, signing in or starting
+
+Keys are typed, and not shown, or come from the environment (AGENT_API_KEY, TELEGRAM_BOT_TOKEN). They are not taken from
+the command line, which other programs can read."""
+from __future__ import annotations
+
+import getpass
+import hashlib
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from pathlib import Path
+
+RUNTIME = Path(__file__).resolve().parent.parent
+VENV = RUNTIME / ".venv"
+PY = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+NEEDS = RUNTIME / "requirements"
+NOT_SUPPORTED = """Not on the list, and why:
+  OpenCode     only a plugin in JavaScript can refuse a tool call there, so this body's guard could not
+  Cursor CLI   its hooks were reported to be unreliable on Windows, and its headless mode is still changing
+  Aider, Goose, Crush and others: no hook that can refuse a tool call was found, or none was looked for yet
+  docs/ENGINES.md says what a program must be able to do, and how to add one."""
+
+
+class Stop(Exception):
+    """Told to the person, and the end."""
+
+
+# ------------------------------------------------------------------ asking
+class Asker:
+    def __init__(self, given: dict[str, str] | None = None, auto: bool = False):
+        self.given, self.auto = dict(given or {}), auto
+
+    def _line(self, prompt: str) -> str:
+        try:
+            return input(prompt).strip()
+        except EOFError:
+            raise Stop("there is nobody to answer; use --auto and --set NAME=VALUE") from None
+
+    def text(self, name: str, question: str, default: str = "") -> str:
+        if name in self.given:
+            return self.given[name]
+        if self.auto:
+            return default
+        return self._line(f"{question} [{name}]{f' ({default})' if default else ''}: ") or default
+
+    def yes(self, name: str, question: str, default: bool = False, acts: bool = False) -> bool:
+        """`acts`: a yes installs, signs in or starts something, or allows it. --auto never gives that one."""
+        if name in self.given:
+            return self.given[name].lower() in ("1", "y", "yes", "true", "on")
+        if self.auto:
+            return default and not acts
+        said = self._line(f"{question} [{name}] ({'Y/n' if default else 'y/N'}): ").lower()
+        return said in ("y", "yes") if said else default
+
+    def pick(self, name: str, question: str, rows: list[tuple[str, str]], default: str = "", others: bool = False) -> str:
+        """One of the rows (what it is called, what to say about it): by number, by name, or by a part of it that narrows the list.
+        `others`: a name that is not among them may be meant all the same."""
+        names = [r[0] for r in rows]
+        if name in self.given or self.auto:
+            return self.given.get(name, default)
+        shown = rows
+        while True:
+            for n, (value, about) in enumerate(shown[:25], 1):
+                print(f"  {n:>2}  {value}{'  ' + about if about and about != value else ''}{'   <- now' if value == default else ''}")
+            if len(shown) > 25:
+                print(f"      … and {len(shown) - 25} more; type a part of the name to see fewer")
+            said = self._line(f"{question} [{name}]{f' ({default})' if default else ''}: ") or default
+            if said.isdigit() and 1 <= int(said) <= min(len(shown), 25):
+                return shown[int(said) - 1][0]
+            if said in names:
+                return said
+            found = [r for r in rows if said and said.lower() in f"{r[0]} {r[1]}".lower()]
+            if said and not found and others and self.yes(name, f"  {said!r} is not on the list. Use it all the same?"):
+                return said
+            shown = found or rows
+            print(f"  {len(found)} with {said!r}:" if found else "  that is not one of them")
+
+    def secret(self, name: str, question: str) -> str:
+        if self.auto or os.environ.get(name) and name not in _from_file():
+            return os.environ.get(name, "")
+        try:
+            return getpass.getpass(f"{question} (what you type is not shown): ").strip()
+        except EOFError:
+            raise Stop(f"there is nobody to type it; set {name} in the environment") from None
+
+
+def _from_file() -> set[str]:
+    return set(filter(None, os.environ.get("AGENT_FROM_ENV_FILE", "").split(",")))
+
+
+def head(text: str) -> None:
+    print(f"\n--- {text} " + "-" * max(70 - len(text), 3))
+
+
+# ------------------------------------------------------------------ before there is a virtual environment
+def _pip(*args: str) -> None:
+    if subprocess.call([str(PY), "-m", "pip", "--disable-pip-version-check", *args], cwd=str(RUNTIME)):
+        raise Stop("pip could not install that; what it says above is why. Run the setup again when it is put right")
+
+
+def packages(ask: Asker) -> None:
+    """The runtime's own Python, with what it needs. Every package is pinned to a version and to its hash."""
+    if sys.version_info < (3, 12):
+        raise Stop(f"this is Python {sys.version.split()[0]}; 3.12 or newer is needed")
+    if not shutil.which("git"):
+        raise Stop("git is not here, and the agent's memory is kept with it. " + (
+            "winget install --id Git.Git -e" if os.name == "nt" else "xcode-select --install" if sys.platform == "darwin" else
+            "Install it with your system's package manager, such as: sudo apt install git"))
+    if not PY.is_file():
+        head("Python packages")
+        print(f"They go into {VENV}, and nothing outside it is touched.")
+        there = VENV.exists()
+        if subprocess.call([sys.executable, "-m", "venv", str(VENV)]):
+            if not there:
+                shutil.rmtree(VENV, ignore_errors=True)         # half of one would be taken for a whole one the next time
+            raise Stop("no virtual environment could be made. On Debian and Ubuntu: sudo apt install python3-venv. Then run this again")
+    done = VENV / "installed.txt"
+    had = set(done.read_text().split()) if done.is_file() else set()
+    want = {"base"}
+    if ask.yes("voice", "Replies spoken as well as written, and voice notes understood? About 400 MB more", _part_of(had, "voice")):
+        want.add("voice")
+    if ask.yes("recall", "Memory searched by meaning as well as by words? 1 to 5 GB more, and slow without a graphics card", _part_of(had, "recall")):
+        want.add("recall")
+    for part in sorted(want):
+        file = NEEDS / f"{part}.txt"
+        mark = f"{part}:{hashlib.sha256(file.read_bytes()).hexdigest()[:16]}"
+        if mark not in had:
+            print(f"installing requirements/{part}.txt …")
+            _pip("install", "-q", "--require-hashes", "-r", str(file))
+            had = {h for h in had if not h.startswith(part + ":")} | {mark}
+            done.write_text("\n".join(sorted(had)) + "\n")
+    if "recall" in want and os.name == "nt" and shutil.which("nvidia-smi"):
+        print("HINT  To search on your NVIDIA card, put its build of PyTorch in by hand (README, \"Search by meaning\").")
+
+
+def _part_of(had: set[str], part: str) -> bool:
+    return any(h.startswith(part + ":") for h in had)
+
+
+# ------------------------------------------------------------------ the .env
+def with_settings(text: str, new: dict[str, str]) -> str:
+    """The .env with these set, its comments and order kept. A setting that is commented out is switched on where it stands."""
+    lines, left = text.replace("\r\n", "\n").rstrip("\n").split("\n") if text.strip() else [], dict(new)
+    for off in (False, True):                       # one that is set comes before one that is only mentioned
+        for k, ln in enumerate(lines):
+            m = re.match(r"\s*#\s?([A-Z][A-Z0-9_]*)=" if off else r"\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=", ln)
+            if m and m[1] in left:
+                lines[k] = f"{m[1]}={_written(left.pop(m[1]))}"
+    return "\n".join(lines + [f"{k}={_written(v)}" for k, v in left.items()]) + "\n"
+
+
+def _written(v: str) -> str:
+    if re.search(r"[\r\n]", v) or '"' in v and "'" in v:
+        raise Stop("a setting can't hold a line break, or both kinds of quotation mark")
+    if '"' in v:
+        return f"'{v}'"
+    return f'"{v}"' if re.search(r"\s#|^\s|\s$|^['#]", v) else v
+
+
+def save(new: dict[str, str]) -> None:
+    """Into the .env, which only this user can read from its first byte on."""
+    from body import machine, paths
+    at = paths.ENV_FILE
+    old = at if at.is_file() else RUNTIME / ".env.example"
+    text = with_settings(old.read_text(encoding="utf-8-sig"), new)
+    tmp = at.with_name(at.name + ".new")
+    tmp.unlink(missing_ok=True)
+    os.close(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    machine.only_mine(tmp)
+    tmp.write_text(text, encoding="utf-8", newline="\n")
+    os.replace(tmp, at)
+    paths._dotenv.cache_clear()
+    read = paths.from_file()
+    if wrong := [k for k, v in new.items() if read.get(k, "") != v.strip()]:
+        raise Stop(f"{', '.join(wrong)} could not be written to {at} so that it reads the same")
+    os.environ.update(new)
+    # as load_env() would say it: the programs started from here must not take the keys for ones that the person has set
+    os.environ["AGENT_FROM_ENV_FILE"] = ",".join(sorted(_from_file() | set(new)))
+
+
+# ------------------------------------------------------------------ the mind
+def how_it_stands(name: str) -> tuple[str, str]:
+    """(what to say about an engine, "ready" | "signin" | "missing" | "direct")"""
+    from body import engines
+    e = engines.find(name)
+    tried = "" if e.can.checked else "; never run against the real program yet"
+    if not e.program:
+        return f"no other program: a model's API with your key, or a model on this computer{tried}", "direct"
+    start = e.here()
+    if not start:
+        return f"{e.cli}: not installed. Needs {e.account}{tried}", "missing"
+    return f"{e.cli}: installed" + {True: " and signed in", False: ", not signed in", None: ""}[(s := e.signed_in(start))] + tried, "ready" if s is not False else "signin"
+
+
+def ways_to_install(e) -> list[tuple[str, list[str]]]:
+    """(what is run, the command) for this system, the best first. ["script", address] stands for the maker's own script."""
+    from body.machine import WINDOWS, which
+    out = []
+    if WINDOWS:
+        if e.winget and which("winget"):
+            out.append((f"winget install --id {e.winget} -e", ["winget", "install", "--id", e.winget, "-e", "--source", "winget"]))
+    else:
+        if e.script:
+            out.append((f"the maker's script, {e.script}", ["script", e.script]))
+        if e.brew and which("brew"):
+            out.append((f"brew install {e.brew}", ["brew", "install", *e.brew.split()]))
+    if e.npm and which("npm"):
+        out.append((f"npm install -g {e.npm}", ["npm", "install", "-g", e.npm]))
+    return out
+
+
+def run_installer(command: list[str]) -> int:
+    from body.machine import which
+    if command[0] != "script":
+        return subprocess.call([which(command[0]) or command[0], *command[1:]])
+    import httpx
+    r = httpx.get(command[1], follow_redirects=True, timeout=60)
+    r.raise_for_status()
+    if r.url.scheme != "https" or not r.text.lstrip().startswith("#!"):
+        raise Stop(f"what came from {command[1]} is not a script; nothing was run")
+    with tempfile.TemporaryDirectory(prefix="agent-setup-") as d:       # whole before it is started, unlike curl | sh
+        f = Path(d) / "install.sh"
+        f.write_bytes(r.content)
+        return subprocess.call(["bash" if "bash" in r.text.splitlines()[0] and which("bash") else "sh", str(f)])
+
+
+def a_program(ask: Asker, name: str) -> None:
+    """The CLI there, and someone signed in to it."""
+    from body import engines
+    e = engines.find(name)
+    if not e.here():
+        ways = ways_to_install(e)
+        if not ways:
+            raise Stop(f"{e.cli} is not here, and no way to install it from here was found. See {e.page}, then run this again")
+        said, command = ways[0]
+        print(f"{e.cli} is not here. The maker's own way for this computer: {said}")
+        if not ask.yes("install", "Run that now?", acts=True):
+            raise Stop(f"without {e.cli} there is no mind. Install it ({e.page}), then run this again")
+        code = run_installer(command)
+        if not e.here():
+            raise Stop(f"that ended with code {code}, and {e.cli} is still not found. In a new terminal it may be; run this again there")
+    start = e.here()
+    print(f"{e.cli} {e.version('')}: {' '.join(start)}")
+    if (now := e.signed_in(start)) is True:
+        return
+    words = e.SIGN_IN.split()
+    if len(words) > 1 and all(re.fullmatch(r"[\w-]+", w) for w in words):
+        print(f"{'Nobody is signed in.' if now is False else 'Whether somebody is signed in can not be asked.'} It needs {e.account}.")
+        if ask.yes("signin", f"Start its own sign-in now ({e.SIGN_IN})?", now is False, acts=True):
+            subprocess.call([*start, *words[1:]])
+            if e.signed_in(start) is False:
+                raise Stop(f"nobody is signed in yet. Try {e.SIGN_IN} in a terminal, then run this again")
+    else:
+        print(f"To sign in: {e.SIGN_IN}")
+
+
+def an_api(ask: Asker) -> dict[str, str]:
+    """A company's API or a server on this machine, and the key for it."""
+    from body import paths
+    from body.direct import providers
+    with ThreadPoolExecutor() as at_once:
+        here = [p for p in providers.ALL.values() if p.local]
+        up = {p.name for p, there in zip(here, at_once.map(providers.answering, here)) if there}
+    rows = [(p.name, p.title + (" (running now)" if p.name in up else "") + (f": {p.note}" if p.note else "")) for p in providers.ALL.values()]
+    name = ask.pick("provider", "Whose model?", rows, paths.get("AGENT_API_PROVIDER") or next(iter(sorted(up)), "") or "anthropic")
+    if name not in providers.ALL:
+        raise Stop(f"{name!r} is not one of {', '.join(providers.ALL)}")
+    p = providers.ALL[name]
+    was = paths.get("AGENT_API_URL") if paths.get("AGENT_API_PROVIDER") == name else ""
+    new = {"AGENT_API_PROVIDER": name, "AGENT_API_URL": ask.text("url", "The server's address, with its /v1", was) if name == "custom" else was}
+    address = new["AGENT_API_URL"] or p.url
+    if not re.match(r"https?://", address):
+        raise Stop("the address has to begin with https:// or http://")
+    if address.startswith("http://") and not re.match(r"http://(localhost|127\.|\[::1\])", address):
+        print("NOTE  That address is not encrypted: the key and everything the agent says and reads can be seen on the way there.")
+    os.environ.update(new)
+    if not p.local:
+        new |= a_key(ask, p)
+        print("This is paid for by use, and an agent that lives all day uses a great deal: each step sends the whole conversation again.\n"
+              "Set a spending limit at the provider before you go on.")
+        if paths.get("AUTOCOMPACT", "300000") == "300000":
+            new["AUTOCOMPACT"] = "150000"
+            print("So that it costs less, the conversation is shortened at 150,000 tokens (AUTOCOMPACT in .env).")
+    return new
+
+
+def a_key(ask: Asker, p) -> dict[str, str]:
+    import httpx
+    from body import paths
+    from body.direct import providers
+    if (have := providers.key(p)) and not ask.yes("newkey", f"There is a key for {p.title}. Put in another?"):
+        os.environ["AGENT_API_KEY"] = have
+        return {"AGENT_API_KEY": have} if paths.from_file().get("AGENT_API_KEY") != have else {}
+    if p.key_page:
+        print(f"You make a key at {p.key_page}")
+    key = ask.secret("AGENT_API_KEY", "The key") or (os.environ.get(p.key_env, "") if p.key_env else "")
+    if not key and p.name != "custom":
+        raise Stop(f"{p.title} needs a key")
+    try:
+        providers.minds(p, providers.url(p), key, paths.get("AGENT_API_WIRE"))
+        print("The key works.")
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code in (401, 403):
+            raise Stop(f"{p.title} refuses that key ({e.response.status_code})") from None
+        print(f"NOTE  {p.title} answered {e.response.status_code}; the key could not be tried")
+    except (httpx.HTTPError, ValueError) as e:
+        print(f"NOTE  {p.title} can't be reached now ({type(e).__name__}); the key could not be tried")
+    os.environ["AGENT_API_KEY"] = key
+    return {"AGENT_API_KEY": key}
+
+
+def the_minds(ask: Asker, name: str) -> dict[str, str]:
+    from body import engines, paths
+    e = engines.find(name)
+    same = paths.from_file().get("AGENT_ENGINE") == name
+    offers = e.offers(e.here() if e.program else [])
+
+    def one(key: str, var: str, question: str, usual: str, none: str = "") -> str:
+        now = (paths.get(var) if same else "") or usual
+        rows = offers + ([("none", none)] if none else [])
+        if now and now not in [r[0] for r in rows]:
+            rows.append((now, ""))
+        said = ask.pick(key, question, rows, now or ("none" if none else ""), others=True) if offers else ask.text(key, question + " (its exact name)", now)
+        return "" if said == "none" else said
+    mind = one("mind", "AGENT_SELF_MODEL", "The agent's mind", e.default_mind)
+    if not mind and name == "direct":
+        raise Stop("the standalone engine has to be told which model (AGENT_SELF_MODEL)")
+    spare = one("spare", "AGENT_FALLBACK_MODEL", "Its spare, when the first is at its limit", e.spare_mind, "no spare")
+    clerk = one("clerk", "AGENT_HOUSEKEEPING_MODEL", "For summaries and other clerical work (a cheap one will do)", mind)
+    if name == "direct":
+        _look_at(mind)
+    return {"AGENT_SELF_MODEL": mind, "AGENT_FALLBACK_MODEL": spare, "AGENT_HOUSEKEEPING_MODEL": clerk}
+
+
+def _look_at(mind: str) -> None:
+    from body import paths
+    from body.direct import providers
+    p = providers.active()
+    if p.local:
+        print(f"Asking {p.title} how much {mind} can hold; a large model takes a while to load …")
+    holds = providers.window(p, providers.url(p), providers.key(p), mind)
+    if holds and holds < 64_000 and not paths.get("AGENT_CONTEXT_TOKENS"):
+        print(f"NOTE  It holds {holds:,} tokens as it is set up now, and an agent needs 64,000 or more. {p.note}")
+        if p.name == "ollama":
+            print("      Stop Ollama and start it with: OLLAMA_CONTEXT_LENGTH=64000 ollama serve")
+    elif holds:
+        print(f"It holds {holds:,} tokens.")
+
+
+# ------------------------------------------------------------------ the home
+def the_home(ask: Asker) -> dict[str, str]:
+    from body import machine, paths
+    from body.sync import AUTHOR
+    from body.machine import GIT
+    home = Path(os.path.expanduser(ask.text("home", "The agent's own folder", str(paths.home())))).absolute()
+    if home == RUNTIME or home.is_relative_to(RUNTIME) or RUNTIME.is_relative_to(home):
+        raise Stop("the agent's folder and the runtime have to be apart: the agent may write in the one and not in the other")
+    if home == Path.home():
+        raise Stop("that is your own folder; give the agent one of its own")
+    new = {"AGENT_HOME": str(home)}
+    fresh = not home.exists()
+    home.mkdir(parents=True, exist_ok=True)
+    if fresh:
+        machine.only_mine(home)
+    boot = next((home / n for n in ("AGENTS.md", "CLAUDE.md") if (home / n).is_file()), None)
+    if boot:
+        print(f"{boot} is there and stays as it is.")
+    else:
+        agent = " ".join(ask.text("agent", "What is the agent called?", "Agent").split()) or "Agent"
+        person = " ".join(ask.text("operator", "And what should it call you?", "Operator").split()) or "Operator"
+        text = (RUNTIME / "config" / "home" / "AGENTS.md").read_text(encoding="utf-8")
+        (home / "AGENTS.md").write_text(text.replace("{AGENT}", agent).replace("{OPERATOR}", person), encoding="utf-8", newline="\n")
+        for d in ("memory", "identity", "work"):
+            (home / d).mkdir(exist_ok=True)
+        new |= {"AGENT_DAY_ZERO": date.today().isoformat(), "AGENT_SERVICE": re.sub(r"[^A-Za-z0-9 _-]", "", agent).strip() or "Agent"}
+        print(f"Its first page is {home / 'AGENTS.md'}. Read it, and make it yours: the agent can't change it, and it starts every day with it.")
+    if not (home / ".git").exists():
+        ignore = home / ".gitignore"
+        if not ignore.exists():
+            shutil.copyfile(RUNTIME / "config" / "home" / "gitignore", ignore)
+        for a in (["init", "-q", "-b", "main"], ["add", "-A"], [*AUTHOR, "commit", "-q", "-m", "The first day"]):
+            subprocess.run([GIT, "-C", str(home), *a], stdin=subprocess.DEVNULL, capture_output=True)
+        print("It is a git repository, so nothing the agent changes is lost. For a copy elsewhere, make a PRIVATE one and add it as origin;\n"
+              "the body pushes after every breath, and not to one that anyone can read.")
+    return new
+
+
+# ------------------------------------------------------------------ Telegram
+def telegram(ask: Asker, wait_s: int = 300) -> dict[str, str]:
+    from body import paths
+    from body.telegram import Telegram
+    now = paths.get("TELEGRAM_CHAT_ID")
+    if now and paths.get("TELEGRAM_BOT_TOKEN") and not ask.yes("telegram", "Telegram is set up. Change it?"):
+        return {}
+    if not now and not ask.yes("telegram", "Talk with the agent over Telegram? Without it, it can act but neither hear nor speak",
+                               not ask.auto or bool(os.environ.get("TELEGRAM_BOT_TOKEN"))):
+        return {}
+    print("In Telegram, write /newbot to @BotFather and follow it. It ends by giving you the bot's token.\n"
+          "Whoever has the token can read what you write to the bot, so give it to nobody.")
+    token = ask.secret("TELEGRAM_BOT_TOKEN", "The token")
+    if not re.fullmatch(r"\d{6,}:[\w-]{30,}", token):
+        raise Stop("that doesn't look like a bot's token (numbers, a colon, then 35 letters and numbers)")
+    os.environ["TELEGRAM_BOT_TOKEN"] = token                          # so that no message below can show it
+    tg = Telegram(token, "", Path(tempfile.gettempdir()))
+    me = _bot(tg, "getMe")
+    if hook := _bot(tg, "getWebhookInfo").get("url"):
+        print(f"NOTE  Another program receives this bot's messages, at {hook}. If that isn't yours, somebody else has the token:\n"
+              "      write /revoke to @BotFather and start again with the new one.")
+        if not ask.yes("webhook", "It is mine; take the bot over from it?", acts=True):
+            raise Stop("a bot can serve only one program")
+        _bot(tg, "deleteWebhook")
+    if chat := ask.given.get("chat"):
+        if not chat.isdigit():
+            raise Stop("TELEGRAM_CHAT_ID has to be your own number: in a group, others could speak with your voice")
+        return {"TELEGRAM_BOT_TOKEN": token, "TELEGRAM_CHAT_ID": chat}
+    if ask.auto:
+        raise Stop("--auto needs --set chat=<your own Telegram number>")
+    code = f"{secrets.randbelow(900_000) + 100_000}"          # anyone can write to a bot; only you see this
+    print(f"\nNow open https://t.me/{me.get('username')} , press Start, and send it this number:   {code}\n(waiting, up to {wait_s // 60} minutes)")
+    offset, until = None, time.monotonic() + wait_s
+    while time.monotonic() < until:
+        for u in _bot(tg, "getUpdates", timeout=20, allowed_updates=["message"], **({"offset": offset} if offset else {})):
+            offset, m = u["update_id"] + 1, u.get("message") or {}
+            if code not in (m.get("text") or ""):
+                continue
+            if (m.get("chat") or {}).get("type") != "private":
+                print("That came from a group. Write to the bot itself: in a group, others could speak with your voice.")
+                continue
+            _bot(tg, "getUpdates", offset=offset, timeout=0)            # taken in: the agent must not find it in its inbox
+            tg.send("This is the body of your agent. It hears you.", chat_id=str(m["chat"]["id"]))
+            print(f"Heard {(m.get('from') or {}).get('first_name') or 'you'}. Nobody else will be listened to.")
+            return {"TELEGRAM_BOT_TOKEN": token, "TELEGRAM_CHAT_ID": str(m["chat"]["id"])}
+    raise Stop("the number did not come")
+
+
+def _bot(tg, method: str, **params):
+    import httpx
+    from body.secrets import redacted
+    try:
+        return tg._call(method, **params)
+    except (RuntimeError, httpx.HTTPError, ValueError) as e:
+        more = " Another program reads this bot's messages." if "409" in str(e) else ""
+        raise Stop(redacted(f"Telegram: {e}.{more}")) from None
+
+
+# ------------------------------------------------------------------ the whole of it
+def steps(ask: Asker) -> int:
+    from body import engines, paths, service
+    paths.load_env()
+    print("""
+This sets up a program that keeps an AI agent running on this computer, day and night.
+
+  - The agent works with its questions switched off, because nobody is there to answer them. Whatever your user can
+    do here, it can do: read your files, run programs, use the web, spend what its account allows.
+  - A guard stops a list of ways to destroy your files, its own memory or its body. It is a seatbelt, not a wall.
+  - What it reads can try to mislead it. Give it no more than you would give a stranger with good references.
+
+The safest place for it is a computer, a virtual machine or at least a user account of its own. SECURITY.md says more.""")
+    if not ask.yes("understood", "Go on?", acts=True):
+        raise Stop("nothing was changed")
+
+    head("The mind")
+    rows = [(n, how_it_stands(n)[0]) for n in engines.NAMES if n != "stub"] + [("stub", "no mind at all: it answers by rule, to see the body move")]
+    engine = ask.pick("engine", "What runs the agent's mind?", rows + [("why", "which programs are not here, and why")], _likely())
+    while engine == "why":
+        print(NOT_SUPPORTED)
+        engine = ask.pick("engine", "What runs the agent's mind?", rows, _likely())
+    e = engines.find(engine)
+    new = {"AGENT_ENGINE": e.name}
+    os.environ["AGENT_ENGINE"] = e.name
+    if e.name == "direct":
+        new |= an_api(ask)
+    elif e.name != "stub":
+        a_program(ask, e.name)
+    if e.name != "stub":
+        new |= the_minds(ask, e.name)
+    save(new)
+
+    head("Its home")
+    save(the_home(ask))
+
+    head("Telegram")
+    said = telegram(ask)
+    aloud = _has("edge_tts") and ask.yes("spoken", "Every reply spoken as well as written? The text goes to Microsoft's speech service for it",
+                                         paths.get("VOICE_ON_EVERY_MESSAGE", "0") == "1")
+    save(said | {"VOICE_ON_EVERY_MESSAGE": "1" if aloud else "0"})
+
+    head("What the engine reads")
+    code = subprocess.call([sys.executable, str(RUNTIME / "scripts" / "configure.py")])
+    if code:
+        raise Stop("see TO DO above; run this again when it is done")
+
+    if e.name != "stub":
+        head("A try")
+        print("scripts/check_engine.py asks the real mind about eight short questions in a throwaway folder: whether it wakes, remembers, has its\n"
+              "tools, and above all whether the guard can stop it. It costs a few cents, or a little of your plan.")
+        if not e.can.checked:
+            print(f"NOBODY has run this engine against the real {e.cli} yet. Don't start the agent before this has passed.")
+        if ask.yes("check", "Run it now?", True, acts=True):
+            mind = new.get("AGENT_SELF_MODEL") or paths.get("AGENT_SELF_MODEL")
+            if subprocess.call([sys.executable, str(RUNTIME / "scripts" / "check_engine.py"), e.name, *(["--mind", mind] if mind else [])]):
+                raise Stop("it did not pass. Don't start the agent on this engine; what failed stands above")
+
+    head("Starting")
+    by_hand = f"{_shown(PY)} {_shown(RUNTIME / 'scripts' / 'start.py')}"
+    if ask.yes("autostart", "Start it now, and by itself whenever you sign in?", acts=True):
+        subprocess.call([sys.executable, str(RUNTIME / "scripts" / "autostart.py"), "on"])
+        print(f"How it is: {_shown(PY)} scripts/status.py      To switch it off: {_shown(PY)} scripts/autostart.py off")
+    else:
+        print(f"By hand:   {by_hand}\nBy itself: {_shown(PY)} scripts/autostart.py on   ({service.name(service.BODY)})")
+    print("\nDone. Run this again to change an answer.")
+    return 0
+
+
+def _shown(p: Path) -> str:
+    return f'"{p}"' if " " in str(p) else str(p)
+
+
+def _likely() -> str:
+    """The engine that is set, or the first that is ready, one that has been tried before one that has not."""
+    from body import engines, paths
+    if set_ := paths.from_file().get("AGENT_ENGINE"):
+        return set_
+    there = [n for n in engines.NAMES if engines.find(n).program and engines.find(n).here()]
+    return next((n for n in there if engines.find(n).can.checked), there[0] if there else engines.DEFAULT)
+
+
+def _has(module: str) -> bool:
+    from importlib.util import find_spec
+    return find_spec(module) is not None
+
+
+def only_the_key(ask: Asker) -> int:
+    from body import paths
+    from body.direct import providers
+    paths.load_env()
+    p = providers.active()
+    if p is None:
+        raise Stop("no provider is set; run the setup without --key")
+    ask.given.setdefault("newkey", "yes")
+    save(a_key(ask, p))
+    print("Saved. A running body takes it at the next breath.")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    given, auto, key, k = {}, False, False, 0
+    while k < len(argv):
+        if argv[k] == "--set" and k + 1 < len(argv) and "=" in argv[k + 1]:
+            name, _, value = argv[k + 1].partition("=")
+            given[name], k = value, k + 1
+        elif argv[k] in ("--auto", "--key"):
+            auto, key = auto or argv[k] == "--auto", key or argv[k] == "--key"
+        else:
+            print(__doc__)
+            return 0 if argv[k] in ("-h", "--help") else 2
+        k += 1
+    ask = Asker(given, auto)
+    try:
+        if Path(sys.prefix).resolve() != VENV.resolve():         # not yet the runtime's own Python
+            packages(ask)
+            return subprocess.call([str(PY), str(Path(__file__).resolve()), *argv])
+        sys.path.insert(0, str(RUNTIME))
+        return only_the_key(ask) if key else steps(ask)
+    except Stop as e:
+        print(f"\nSTOPPED  {e}")
+        return 1
+    except KeyboardInterrupt:
+        print("\nSTOPPED  as you wished. What was saved so far stays; run this again to go on")
+        return 1
+
+
+if __name__ == "__main__":
+    for s in (sys.stdout, sys.stderr):
+        s.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+    sys.exit(main(sys.argv[1:]))

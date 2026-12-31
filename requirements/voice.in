@@ -1,0 +1,4 @@
+# replies that are spoken, and voice notes that are heard
+-c base.txt
+edge-tts
+faster-whisper

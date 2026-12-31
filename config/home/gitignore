@@ -1,0 +1,4 @@
+.env*
+index/
+scratch_*/
+*.tmp

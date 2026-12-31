@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import paths
 from .owed import Owed, stamp
 from .state import State
 from .store import Kept, read_json, write_json
@@ -121,6 +122,7 @@ class Scheduler:
         self._settle()
         today = now.date()
         out: list[Drive] = []
+        zero = paths.get("AGENT_DAY_ZERO", "")
         with State(self.state_dir) as db:
             snooze = db.get("snooze_until")
             snoozed = held or bool(snooze and snooze > now.isoformat())
@@ -133,7 +135,7 @@ class Scheduler:
                     hh, mm = map(int, d.at.split(":"))
                     start = datetime.combine(day, datetime.min.time()).replace(hour=hh, minute=mm)
                     end = start + timedelta(minutes=d.window_min)
-                    if day < today and end.date() <= day:
+                    if day < today and end.date() <= day or day.isoformat() < zero:
                         continue
                     if day.weekday() not in d.days or (d.dom and day.day != d.dom) or db.fired(d.name, day.isoformat()):
                         continue
@@ -145,7 +147,8 @@ class Scheduler:
                         db.mark_drive(d.name, day.isoformat(), "missed", f"window closed at {end.strftime('%H:%M')}")
                         key = replace(d, day=day.isoformat()).key
                         why = self.owed.get(key).get("why")
-                        self.missed.append(f"{d.name}, whose time was {d.at} to {end:%H:%M}{f' (its breath broke off: {why})' if why else ''}")
+                        if day.isoformat() > zero:             # on its first day the agent was not there yet
+                            self.missed.append(f"{d.name}, whose time was {d.at} to {end:%H:%M}{f' (its breath broke off: {why})' if why else ''}")
                         self.owed.over([key])
                         log.info("drive %s missed %s (window closed)", d.name, "today" if day == today else day.isoformat())
                         continue

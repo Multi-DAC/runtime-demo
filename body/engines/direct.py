@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .. import paths
 from ..direct import providers
+from ..machine import WINDOWS
 from . import stream
 from .base import RUNTIME, Can, Engine, Result, Turn
 
@@ -49,7 +50,7 @@ class Direct(Engine):
     IN_USE = re.compile(r"\Ainuse:")
     HOST = _Set(_host, None)
     CREDENTIALS = paths.ENV_FILE
-    SIGN_IN = r".venv\Scripts\python.exe scripts\setup.py --key"
+    SIGN_IN = "setup.cmd --key" if WINDOWS else "sh setup.sh --key"
     account = "an API key, or a model server on this machine"
     page = "docs/ENGINES.md"
 

@@ -815,7 +815,7 @@ def test_another_agents_tools_are_refused_where_the_cli_hands_them_to_everyone()
         got = _hook(script, payload, AGENT_HOME=d, AGENT_STATE_DIR=d, AGENT_ENGINE=engine, **more)
         return "deny" in got.stdout.decode() or got.returncode == 2
 
-    assert refused("agy", agy("another-memory")) and not refused("agy", agy("body_agent")) and not refused("agy", agy("body_papers"))
+    assert refused("agy", agy("another-memory")) and not refused("agy", agy("body_agent"))
     assert refused("agy", agy("agent"))                    # a server of ours goes by its plugin's name; this is someone else's
     assert not refused("agy", agy("mail"), AGENT_OTHER_SERVERS="calendar, mail")
     assert refused("codex", snake("another-memory")) and not refused("codex", snake("agent"))
@@ -900,6 +900,6 @@ def test_paths_come_from_the_environment_then_the_env_file_then_the_profile():
 
 def test_no_path_of_one_machine_is_left_in_the_code():
     import re
-    for f in [*RUNTIME.glob("body/**/*.py"), *RUNTIME.glob("hooks/*.py"), *RUNTIME.glob("memory_mcp/*.py"), *RUNTIME.glob("config/*")]:
+    for f in [*RUNTIME.glob("body/**/*.py"), *RUNTIME.glob("hooks/*.py"), *RUNTIME.glob("memory_mcp/*.py"), *(p for p in RUNTIME.glob("config/**/*") if p.is_file()), *RUNTIME.glob("scripts/*.py")]:
         found = re.findall(r"C:\\{1,2}Users\\{1,2}\w+", f.read_text(encoding="utf-8"))
         assert not found, (f.name, found)

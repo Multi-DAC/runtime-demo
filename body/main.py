@@ -983,7 +983,7 @@ class Body:
             remaining = self.cfg.conversation_grace_s - (datetime.now() - last).total_seconds()
             if remaining <= 0:
                 return
-            self.wake.wait(timeout=min(remaining, 30))
+            self.rest(min(remaining, 30))
             self.wake.clear()
             self.answer_inbox()   # refreshes last_exchange_at if something was answered
             self.apply_proposals()   # an `ok <id>` that landed during the wait is applied now, not after the drive
@@ -1073,10 +1073,16 @@ class Body:
             except Exception:  # noqa: BLE001
                 log.exception("loop iteration crashed; continuing")
                 time.sleep(10)
-            self.wake.wait(timeout=30)
+            self.rest(30)
             self.wake.clear()
         log.info("stop (exit %d)", self.exit_code)
         return self.exit_code
+
+    def rest(self, seconds: float) -> None:
+        """Until something wakes the body, or this long. In short waits, because on Windows a stop can't break into a long one."""
+        until = time.monotonic() + seconds
+        while (left := until - time.monotonic()) > 0 and not self.wake.wait(timeout=min(left, 1)):
+            pass
 
 
 def _flag_reason(path: Path) -> str:
@@ -1113,8 +1119,9 @@ def main() -> int:
         body.stop.set()
         body.wake.set()
 
-    signal.signal(signal.SIGINT, _stop)
-    signal.signal(signal.SIGTERM, _stop)
+    for s in ("SIGINT", "SIGTERM", "SIGBREAK"):           # the last: Ctrl+Break, or its window closed, on Windows
+        if hasattr(signal, s):
+            signal.signal(getattr(signal, s), _stop)
     try:
         return body.run(once=once)
     finally:

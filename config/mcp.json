@@ -4,11 +4,6 @@
       "command": "{PYTHON}",
       "args": ["{RUNTIME}/memory_mcp/server.py"],
       "env": {"PYTHONUTF8": "1", "AGENT_HOME": "{HOME}", "AGENT_REPOS": "{REPOS}", "AGENT_STATE_DIR": "{STATE}", "AGENT_ENGINE": "{ENGINE}"}
-    },
-    "papers": {
-      "command": "{PYTHON}",
-      "args": ["-m", "paper_search_mcp.server"],
-      "env": {"PYTHONUTF8": "1", "PAPER_SEARCH_MCP_UNPAYWALL_EMAIL": "agent@example.com"}
     }
   }
 }
