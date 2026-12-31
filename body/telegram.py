@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime
 from pathlib import Path
 
 import httpx
+
+from .secrets import redacted
 
 log = logging.getLogger("body.telegram")
 API = "https://api.telegram.org/bot{token}/{method}"
@@ -28,6 +31,14 @@ class Telegram:
         self.inbound_ok_again = False             # raised once when polling recovers after a fault
         self._fault_streak = 0
         self._faulted = False
+        self.strangers: set[str] = set()
+
+    def from_operator(self, update: dict) -> bool:
+        """Whether this is Operator, writing in the private chat with this bot. Anyone can write to a bot, and in a group
+        others would speak with Operator's voice: their `ok` would let a change into the body."""
+        m = update.get("message") or {}
+        chat, sender = m.get("chat") or {}, m.get("from") or {}
+        return chat.get("type") == "private" and str(chat.get("id")) == self.chat_id == str(sender.get("id"))
 
     def _call(self, method: str, **params):
         r = self.client.post(API.format(token=self.token, method=method), json=params)
@@ -47,7 +58,7 @@ class Telegram:
             data = r.json()
         except (httpx.HTTPError, ValueError) as e:
             log.warning("getUpdates failed: %s", e)
-            self._note_fault(f"{type(e).__name__}: {e}")
+            self._note_fault(redacted(f"{type(e).__name__}: {e}"))
             time.sleep(5)
             return []
         if not data.get("ok"):
@@ -81,9 +92,16 @@ class Telegram:
             return False
 
     def normalize(self, update: dict) -> dict | None:
-        """Turn a raw update into {update_id, message_id, date, sender, chat_id, text, media}. None if not for us."""
+        """Turn a raw update into {update_id, message_id, date, sender, chat_id, text, media, forwarded}. None if it is not
+        from Operator; then nothing of it is fetched or kept either."""
         m = update.get("message")
         if not m:
+            return None
+        if not self.from_operator(update):
+            who = str((m.get("chat") or {}).get("id"))
+            if who not in self.strangers and len(self.strangers) < 1000:       # once each: they may write a great deal
+                self.strangers.add(who)
+                log.warning("messages from chat %s are ignored: it is not the private chat with TELEGRAM_CHAT_ID", who)
             return None
         chat_id = str(m.get("chat", {}).get("id"))
         sender = (m.get("from") or {}).get("first_name") or (m.get("from") or {}).get("username") or "?"
@@ -107,7 +125,7 @@ class Telegram:
                 media.append(self._download(m["video_note"]["file_id"], "video_note", "video/mp4"))
         except Exception as e:  # noqa: BLE001
             log.warning("media download failed: %s", e)
-            media.append(f"[media download failed: {e}]")
+            media.append(f"[media download failed: {redacted(str(e))}]")
         return {
             "update_id": update["update_id"],
             "message_id": m.get("message_id"),
@@ -116,6 +134,7 @@ class Telegram:
             "chat_id": chat_id,
             "text": text,
             "media": media,
+            "forwarded": _forwarded_from(m),
         }
 
     def _hear(self, path: str) -> str:
@@ -163,7 +182,7 @@ class Telegram:
                                      files={field: (path.name, fh)}, timeout=httpx.Timeout(300.0, connect=15.0))
             resp = r.json()
         except (httpx.HTTPError, ValueError, OSError) as e:
-            return False, str(e)
+            return False, redacted(str(e))
         if resp.get("ok"):
             return True, f"{kind} sent ({path.name}, {size / 1024:.0f} KB)"
         return False, f"{method}: {resp.get('description')}"
@@ -177,7 +196,7 @@ class Telegram:
             self._call("sendSticker", chat_id=chat_id or self.chat_id, sticker=sticker)
             return True, "sticker sent"
         except Exception as e:  # noqa: BLE001
-            return False, str(e)
+            return False, redacted(str(e))
 
     DOWNLOAD_TRIES = 4
 
@@ -201,7 +220,7 @@ class Telegram:
         dest_dir = (self.media_dir or self.state_dir / "media") / day
         dest_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%H%M%S")
-        dest = dest_dir / (name or f"{kind}_{stamp}{ext}")
+        dest = _free(dest_dir / (_file_name(name) or f"{kind}_{stamp}{ext}"))
         with self.client.stream("GET", FILE.format(token=self.token, path=path)) as r:
             r.raise_for_status()
             with dest.open("wb") as fh:
@@ -273,6 +292,32 @@ class Telegram:
         # The record of what the body said to Operator lives here and nowhere else.
         log.info("sent to %s: %d chunk(s): %s", chat_id, sent, text[:120].replace("\n", " "))
         return True, f"{sent} message(s)"
+
+
+def _file_name(sent: str | None) -> str:
+    """The name a file came with, as one that is safe to give it: no folders, nothing a system reads as something else."""
+    name = re.sub(r'[\x00-\x1f\x7f<>:"|?*]', "_", re.split(r"[\\/]", sent or "")[-1]).strip(". ")
+    if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name):
+        name = f"_{name}"
+    stem, dot, ending = name.rpartition(".")
+    return f"{stem[:100]}.{ending[:15]}" if dot and stem else name[:115]
+
+
+def _free(p: Path) -> Path:
+    """This path, or the next that no file has: two photos can come in one second, and two files can have one name."""
+    n, out = 2, p
+    while out.exists():
+        out, n = p.with_name(f"{p.stem}_{n}{p.suffix}"), n + 1
+    return out
+
+
+def _forwarded_from(m: dict) -> str:
+    """Whose words these are, when Operator only passes them on; "" when they are Operator's."""
+    o = m.get("forward_origin")
+    if not o:
+        return "a bot" if m.get("via_bot") else ""
+    who = o.get("sender_user") or o.get("sender_chat") or o.get("chat") or {}
+    return " ".join(str(who.get("title") or who.get("first_name") or o.get("sender_user_name") or "someone").split())[:60]
 
 
 def _chunks(text: str, cap: int = CHUNK) -> list[str]:

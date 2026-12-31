@@ -399,6 +399,7 @@ def propose(title: str, body: str, needs: str = "operator", from_workshop: bool 
     or the live body changed a file you changed too, nothing is proposed and you are told why."""
     import shutil
     import tempfile
+    from body import approvals
     from body.config import load
     from body.proposals import create
     from body.telegram import Telegram
@@ -429,6 +430,9 @@ def propose(title: str, body: str, needs: str = "operator", from_workshop: bool 
         with path.open("a", encoding="utf-8") as fh:
             fh.write("\n".join(extra) + "\n")
         body = f"(from the workshop: {len(packaged['files'])} file(s), tests {packaged['tests']})\n" + body
+    approvals.told(cfg.state_dir, pid, path.parent / pid)
+    if packaged:
+        body += f"\n({approvals.said_of(path.parent / pid)})"
     note = f"[proposal {pid}] {title.strip()}\n{body.strip()[:400]}{'…' if len(body.strip()) > 400 else ''}\nReply: ok {pid} · no {pid} · later {pid}"
     sent = ""
     if cfg.telegram_token and cfg.telegram_chat_id:
@@ -447,8 +451,8 @@ def settle_proposal(pid: str, verdict: str, quote: str) -> str:
     """Record an answer Operator gave to a proposal in free text rather than as `ok <id>` (the body
     parses the plain forms itself; this is for the rest). `verdict` is approved, declined, later, or
     applied; `quote` is the answer as given, kept on the proposal's status line. An approval with replacement
-    files is applied by the body as soon as this breath ends. Only for an answer actually given:
-    a proposal is the operator's to decide."""
+    files changes the body only on Operator's own message, so the body asks them to confirm it with `ok <id>`.
+    Only for an answer actually given: a proposal is the operator's to decide."""
     from body.config import load
     from body.proposals import record_verdict
     cfg = load()
@@ -462,7 +466,7 @@ def settle_proposal(pid: str, verdict: str, quote: str) -> str:
     if outcome == "no such proposal":
         return f"No proposal {pid!r} (the open ones are in proposals/runtime/)."
     _daylog("Agent (proposal)", f"{pid} {outcome} — Operator: {words}")
-    return f"Proposal {pid}: {outcome}." + (" The body applies it when this breath ends." if outcome == "approved" else "")
+    return f"Proposal {pid}: {outcome}." + (" If it carries files, the body asks Operator for `ok " + pid + "` before it applies them." if outcome == "approved" else "")
 
 
 @mcp.tool()

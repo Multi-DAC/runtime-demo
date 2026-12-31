@@ -19,6 +19,8 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from . import approvals
+
 _VERB = r"ok|okay|yes|approve|approved|no|decline|declined|later|applied|done"
 _TAIL = r"[\s.!,;:)\u2600-\u27BF\U0001F300-\U0001FAFF\uFE0F]*"     # trailing punctuation or emoji
 _GROUP = (r"(?:all|both|them|these|those|proposals?|the\s+proposals?|"
@@ -148,7 +150,17 @@ def _prose_verdict(text: str) -> str | None:
     return None
 
 
-def settle_all(home: Path, message: str) -> tuple[list[tuple[str, str]], bool]:
+def _settled(home: Path, pid: str, outcome: str, note: str, state_dir: Path | None) -> tuple[str, str]:
+    """`state_dir`: the message is Operator's own, so an approval in it goes on record there (body/approvals.py)."""
+    path = find(home, pid)
+    if outcome == "approved" and state_dir and path and path.parent.name != "applied":
+        why = approvals.give(state_dir, pid, _dir(home) / pid)
+        if why:
+            return pid, why
+    return record_verdict(home, pid, outcome, note)
+
+
+def settle_all(home: Path, message: str, state_dir: Path | None = None) -> tuple[list[tuple[str, str]], bool]:
     """Every verdict in `message`, applied. Returns ([(pid, outcome), ...], bookkeeping_only).
     An empty list means the message holds no verdict. bookkeeping_only is True when the message is
     nothing but a verdict with an id or the word proposal (`ok 0907-x`, `yes to both proposals`):
@@ -161,7 +173,7 @@ def settle_all(home: Path, message: str) -> tuple[list[tuple[str, str]], bool]:
         verb, token = m.group(1).lower(), m.group(2)
         outcome = _OUTCOME[verb]
         if find(home, token):
-            return [record_verdict(home, token, outcome, _NOTE[outcome])], True
+            return [_settled(home, token, outcome, _NOTE[outcome], state_dir)], True
         if ID_SHAPE.match(token):
             return [(token, "no such proposal")], True
         # `ok cool`, `yes please`, `no worries`: conversation, handled below
@@ -173,7 +185,7 @@ def settle_all(home: Path, message: str) -> tuple[list[tuple[str, str]], bool]:
             targets = _candidates(home, outcome)
             if not targets:
                 return [], False
-            return [record_verdict(home, t.stem, outcome, _NOTE[outcome]) for t in targets], named
+            return [_settled(home, t.stem, outcome, _NOTE[outcome], state_dir) for t in targets], named
         # `ok both`, `yes all`, `no both`: a plain answer to whatever was asked; conversation
     outcome = _prose_verdict(text)
     if not outcome:
@@ -181,16 +193,16 @@ def settle_all(home: Path, message: str) -> tuple[list[tuple[str, str]], bool]:
     note = f"Operator: {' '.join(text.split())[:140]}"
     ids = [i for i in dict.fromkeys(ID_RE.findall(text)) if find(home, i)]
     if ids:
-        return [record_verdict(home, i, outcome, note) for i in ids], False
+        return [_settled(home, i, outcome, note, state_dir) for i in ids], False
     targets = _candidates(home, outcome)
     if not targets:
         return [], False
-    return [record_verdict(home, t.stem, outcome, note) for t in targets], False
+    return [_settled(home, t.stem, outcome, note, state_dir) for t in targets], False
 
 
-def settle(home: Path, message: str) -> tuple[str, str] | None:
+def settle(home: Path, message: str, state_dir: Path | None = None) -> tuple[str, str] | None:
     """The first verdict in `message`, applied (all of them are). None if it holds none."""
-    results, _ = settle_all(home, message)
+    results, _ = settle_all(home, message, state_dir)
     return results[0] if results else None
 
 
@@ -256,4 +268,4 @@ def digest_text(home: Path) -> str | None:
         return None
     return ("[proposals] Waiting on you:\n" + "\n".join(f"• {w}" for w in waiting)
             + "\nReply `ok <id>`, `no <id>`, `later <id>`, or `applied <id>` (or in your own words, naming the "
-            "proposal). Files: agent\\proposals\\runtime\\")
+            "proposal). Files: proposals/runtime/ in the agent's home.")

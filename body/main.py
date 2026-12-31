@@ -31,12 +31,14 @@ _BODY = Path(__file__).resolve().parent
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != _BODY]
 sys.path.insert(0, str(RUNTIME))
 
-from body import daylog, housekeeping, procs, proposals, store, sync  # noqa: E402
+from body import daylog, housekeeping, paths, procs, proposals, store, sync  # noqa: E402
 from body.config import Config, load  # noqa: E402
+from body.machine import only_mine  # noqa: E402
 from body.midbreath import Mail  # noqa: E402
 from body.outage import Outage, plain, signin_notice, tell  # noqa: E402
 from body.outbox import Outbox  # noqa: E402
 from body.owed import stamp  # noqa: E402
+from body.secrets import redacted  # noqa: E402
 from body.scheduler import RETRY_AFTER, Drive, Scheduler  # noqa: E402
 from body.session import BreathError, CapError, OutageError, Session, answers  # noqa: E402
 from body.state import State  # noqa: E402
@@ -60,7 +62,11 @@ INBOX_SETTLE_S = 3        # a message Telegram split, or a burst, lands within t
 
 
 def setup_logging(state_dir: Path) -> None:
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
+    class Discreet(logging.Formatter):
+        """A failed request's error holds its address, and Telegram's addresses hold the bot's token."""
+        def format(self, record):
+            return redacted(super().format(record))
+    fmt = Discreet("%(asctime)s %(levelname)s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
     fh = RotatingFileHandler(state_dir / "body.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
     sh = logging.StreamHandler(sys.stdout)
@@ -403,27 +409,27 @@ class Body:
                 # a disk or a database in use will be free again, and Telegram keeps the message until then
                 if left and troubles >= TAKE_IN_TRIES and not isinstance(e, (OSError, sqlite3.Error)):
                     offset, troubles = left[0] + 1, 0
-                    with may_fail("the daily log"):
-                        daylog.append("body", f"this from Telegram could not be taken in: {str(updates[-len(left)])[:2000]}")
-                    with may_fail("telling Operator"):
-                        self.tg.send("[body] A message of yours could not be taken in. Please send it again in other words.")
+                    with may_fail("saying that a message was lost"):
+                        if self.tg.from_operator(updates[-len(left)]):       # nobody else's words go into the memory
+                            daylog.append("body", f"this from Telegram could not be taken in: {str(updates[-len(left)])[:2000]}")
+                            self.tg.send("[body] A message of yours could not be taken in. Please send it again in other words.")
                 self.stop.wait(min(2 ** troubles, 30))
 
     def _take_in(self, u: dict) -> None:
         """One update from Telegram. Operator's `ok <id>` goes to its proposal, and all else he writes into the inbox. This
         may run again for the same update, and what goes wrong with a verdict must not cost him his message."""
         uid = u["update_id"]
-        msg = self.tg.normalize(u)
-        if msg and msg["chat_id"] != str(self.cfg.telegram_chat_id):
-            log.warning("ignored message from chat %s (%s)", msg["chat_id"], msg["sender"])
-            msg = None
+        msg = self.tg.normalize(u)           # None when it is not from Operator, in the private chat with them
         text = msg["text"] if msg else ""
         if msg and msg["media"]:
             text = (text + "\n" if text else "") + "\n".join(f"[attached: {m}]" for m in msg["media"])
-        if text.strip() and not msg["media"] and self.settled[0] != uid:
+        forwarded = msg.get("forwarded") if msg else ""
+        if forwarded:                        # somebody else's words, which approve nothing
+            text = f"[forwarded from {forwarded}] {text}"
+        if text.strip() and not msg["media"] and not forwarded and self.settled[0] != uid:
             self.settled = (uid, [], False)
             with may_fail("settling a proposal"):
-                self.settled = (uid, *proposals.settle_all(self.cfg.home, text))
+                self.settled = (uid, *proposals.settle_all(self.cfg.home, text, self.cfg.state_dir))
         verdicts, bookkeeping = self.settled[1:] if self.settled[0] == uid else ([], False)
         new = False
         if text.strip() and not bookkeeping:
@@ -1084,6 +1090,10 @@ def main() -> int:
     once = "--once" in sys.argv
     cfg = load()
     setup_logging(cfg.state_dir)
+    for private in (cfg.state_dir, paths.ENV_FILE):       # conversations, and keys
+        with may_fail("closing it to the other users of this computer"):
+            if private.exists():
+                only_mine(private)
     lock = take_lock(cfg.state_dir)
     if lock is None:
         return 2

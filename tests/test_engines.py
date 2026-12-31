@@ -427,7 +427,8 @@ def test_one_call_reads_the_same_from_every_cli():
     assert wire.parse(_agy_call("replace_file_content", TargetFile="a.txt")).paths == ["a.txt"]
     patch = "*** Begin Patch\n*** Update File: a.py\n@@\n-x\n+y\n*** Add File: b.py\n+z\n*** End Patch"
     assert wire.parse({"tool_name": "apply_patch", "tool_input": {"command": patch}}).paths == ["a.py", "b.py"]
-    assert wire.parse(_agy_call("read_file", Path="a.txt")).kind == "other"
+    c = wire.parse(_agy_call("read_file", Path="a.txt"))
+    assert (c.kind, c.paths) == ("read", ["a.txt"]) and wire.parse(_agy_call("list_dir", Path="a")).kind == "other"
 
 
 def _hook(script: str, payload, **env) -> subprocess.CompletedProcess:

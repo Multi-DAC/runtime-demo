@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import base, stream
+from .. import paths
 from ..machine import exe
 from .base import Can, Engine, Result, Turn
 from .stream import StreamFailed
@@ -25,6 +26,12 @@ CHANGELOG_RAW = "https://raw.githubusercontent.com/anthropics/claude-code/main/C
 CHANGELOG_PAGE = "https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md"
 REFUSED_MAX_BYTES = 1_000_000
 REFUSED_MIN_AGE = timedelta(hours=1)
+
+
+def _rule_path(p: Path) -> str:
+    """A path as its permission rules want it: //c/agents/x for a folder on drive C, and //home/x for /home/x."""
+    text = p.resolve().as_posix()
+    return f"//{text[0].lower()}{text[2:]}" if text[1:2] == ":" else f"/{text}"
 
 
 class ClaudeCode(Engine):
@@ -84,7 +91,7 @@ class ClaudeCode(Engine):
         own = {"AGENT_HOME": str(self.cfg.home), "AGENT_ENGINE": self.name}
         out = {
             self._local / "claude-settings.json": {
-                "includeCoAuthoredBy": False, "enableAllProjectMcpServers": True,
+                "includeCoAuthoredBy": False, "enableAllProjectMcpServers": True, "permissions": {"deny": [f"Read({_rule_path(paths.ENV_FILE)})"]},
                 "env": {**utf8, **own, "CLAUDE_CODE_SUBAGENT_MODEL": self.cfg.self_model or OPUS},
                 "hooks": {"SessionStart": on("session_start.py", 60), "PreCompact": on("pre_compact.py"),
                           "UserPromptSubmit": on("prompt_log.py"), "Stop": on("stop_log.py"),

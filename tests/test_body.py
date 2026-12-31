@@ -485,6 +485,9 @@ class _FakeTg:
         self.inbound_ok_again = False
         self.webhooks_deleted = 0
 
+    def from_operator(self, update):
+        return True
+
     def send(self, text, chat_id=None):
         self.sent.append(text)
         return True, "1 message(s)"
@@ -756,12 +759,13 @@ def test_apply_approved_proposal_with_files():
     sp.run([GIT, "-C", str(rt), "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], check=True)
     sp.run([GIT, "-C", str(rt), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"], check=True)
     cfg = replace(load(), home=home, runtime=rt, state_dir=home / "state")
+    cfg.state_dir.mkdir()
     pid, mdpath = pr.create(home, "Bump the thing", "Set v to 2.")
     folder = home / "proposals" / "runtime" / pid / "config"
     folder.mkdir(parents=True)
     (folder / "thing.json").write_text('{"v": 2}', encoding="utf-8")
     assert apply.apply_approved(cfg) == []                                        # not approved yet
-    pr.settle(home, f"ok {pid}")
+    pr.settle(home, f"ok {pid}", cfg.state_dir)
     test_cmd = [PY, str(rt / "tests" / "test_body.py"), str(rt / "config" / "thing.json")]
     sent = []
     res = apply.apply_approved(cfg, notify=sent.append, test_cmd=test_cmd)
@@ -774,14 +778,14 @@ def test_apply_approved_proposal_with_files():
     pid2, _ = pr.create(home, "Break the thing", "Set v to 3.")
     f2 = home / "proposals" / "runtime" / pid2 / "config"; f2.mkdir(parents=True)
     (f2 / "thing.json").write_text('{"v": 3}', encoding="utf-8")
-    pr.settle(home, f"ok {pid2}")
+    pr.settle(home, f"ok {pid2}", cfg.state_dir)
     res2 = apply.apply_approved(cfg, notify=sent.append, test_cmd=test_cmd)
     assert res2[0][1] is False and (rt / "config" / "thing.json").read_text(encoding="utf-8") == '{"v": 2}'
     assert pr.status_of(home / "proposals" / "runtime" / f"{pid2}.md") == "failed"
     # a proposal aiming outside the allowed tree is refused
     pid3, _ = pr.create(home, "Steal env", "…")
     (home / "proposals" / "runtime" / pid3).mkdir(); (home / "proposals" / "runtime" / pid3 / ".env").write_text("x", encoding="utf-8")
-    pr.settle(home, f"ok {pid3}")
+    pr.settle(home, f"ok {pid3}", cfg.state_dir)
     assert apply.apply_approved(cfg, test_cmd=test_cmd)[0][2].startswith("refused")
 
 
@@ -4762,6 +4766,7 @@ def test_an_older_proposal_cannot_undo_a_newer_one():
         ws, home = Path(tempfile.mkdtemp()) / "ws", Path(tempfile.mkdtemp())
         sp.run([GIT, "clone", "-q", str(live), str(ws)], check=True, capture_output=True)
         cfg = replace(load(), home=home, runtime=live, state_dir=home / "state")
+        cfg.state_dir.mkdir()
         real, workshop.run_tests = workshop.run_tests, lambda w, py: (True, "1 passed")
         try:
             pids = {}
@@ -4782,7 +4787,7 @@ def test_an_older_proposal_cannot_undo_a_newer_one():
             workshop.run_tests = real
         said = []
         for name in order:
-            pr.settle(home, f"ok {pids[name]}")
+            pr.settle(home, f"ok {pids[name]}", cfg.state_dir)
             said += [(name, ok, detail) for _, ok, detail, _ in apply.apply_approved(cfg, test_cmd=[PY, "-c", "pass"])]
         assert (live / "body" / "a.py").read_text(encoding="utf-8") == "ONE\nTWO\n", (order, said)
         assert [ok for _, ok, _ in said] == [True, order[1] == "second"], said

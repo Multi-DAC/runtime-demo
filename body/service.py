@@ -92,7 +92,7 @@ def units(runtime: Path, path: str) -> dict[str, str]:
         env = '"PATH=' + path.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
         return "\n".join([
             "[Unit]", f"Description={about}", "", "[Service]", f"ExecStart={' '.join(map(_quoted, command(which_one, runtime)))}",
-            f"WorkingDirectory={str(runtime).replace('%', '%%')}", f"Environment={env}", "KillMode=process", "UMask=0077", "NoNewPrivileges=yes", *more, ""])
+            f"WorkingDirectory={str(runtime).replace('%', '%%')}", f"Environment={env}", "KillMode=process", "NoNewPrivileges=yes", *more, ""])
     body, pilot = name(BODY), name(PILOT)
     return {
         f"{body}.service": service(BODY, "An agent's body", "TimeoutStopSec=60", "", "[Install]", "WantedBy=default.target"),
