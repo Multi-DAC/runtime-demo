@@ -37,6 +37,7 @@ from .workshop import moved_on
 log = logging.getLogger("body.apply")
 UNDO, TESTED, UNDONE = "undo.json", "tested.json", "undone.json"          # scripts/start.py knows the first and the last too
 STILL_NEW = "NOT ALL originals could be put back ({} still new); tried again at the next pass and at the next start"
+SUBJECT = "Agent proposal {}, approved by Operator"
 REPLACES = ".replaces.json"     # written by propose(from_workshop=True): the versions its files were written on top of
 FORBIDDEN_TOP = {".env", "state", ".venv", ".git"}
 CODE_DIRS = {"body", "memory_mcp", "hooks", "config", "scripts"}
@@ -177,7 +178,7 @@ def _commit(runtime: Path, pid: str, title: str, changed: list[str]) -> str:
     except GateFailed as e:
         raise RuntimeError(f"it could not be committed: {e}") from e
     if _git(runtime, "diff", "--cached", "--quiet")[0]:    # else it was committed before the body went down
-        run(*AUTHOR, "commit", "-q", "-m", f"Agent proposal {pid}, approved by Operator\n\n{title}")
+        run(*AUTHOR, "commit", "-q", "-m", f"{SUBJECT.format(pid)}\n\n{title}")
     if not has_remote(runtime):
         return gate
     went, why = push(runtime)                              # a clone of the public repository can't be, and is not spoken of each time
@@ -236,6 +237,11 @@ def _left_by_a_crash(cfg, notify) -> list[tuple[str, bool, str, bool]]:
             continue
         if pid and note.name == TESTED:
             try:
+                done = _git(cfg.runtime, "log", "-200", "--format=%s")[1].splitlines()
+                if SUBJECT.format(pid) in done:              # it got that far; what a person has done to these files since is theirs
+                    out.append(_finish(cfg, pid, True, "applied, tests pass; committed before the body ended", [], notify))
+                    shutil.rmtree(room, ignore_errors=True)
+                    continue
                 if not _same(cfg.runtime, room, had):
                     raise RuntimeError("its files are not the ones that were tested any more")
                 said = _commit(cfg.runtime, pid, _title(find(cfg.home, pid)) if find(cfg.home, pid) else "", list(had))

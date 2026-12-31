@@ -162,7 +162,7 @@ def test_the_ways_round_the_guard_that_a_second_review_found_in_bash():
             f"find {R}/body -name main.py -exec sed -i s/a/b/ {{}} +", f"find {R} -name '*.py' -exec cp work/x {{}} \\;", f"cd {R} && find . -name '*.py' -exec sed -i s/a/b/ {{}} ;",
             f"grep -rl a {R}/body | xargs sed -i s/a/b/", f"find {R}/body -name '*.py' | grep -v x | xargs -n1 sed -i s/a/b/", f"cd {R} && git ls-files | xargs sed -i s/a/b/", f"ls {R}/body | xargs touch",
             f"pip install -t {R} x", f"python -m pip install --target={R}/body x", f"npm install --prefix {R} x",
-            "rm -rf {memory,work}", "rm -rf ./[^x]*", "rm -rf ./[!x]*", "rm -rf ./[[:alpha:]]*", "rm -rf ./{a..z}*", "rm -rf {l..n}emory", "rm -rf !(x)", "shopt -s extglob; rm -rf ./!(x|y)", "rm -rf @(memory|work)",
+            "rm -rf {memory,work}", "rm -rf ./[^x]*", "rm -rf ./[!x]*", "rm -rf ./[[:alpha:]]*", "rm -rf ./{a..z}*", "rm -rf {l..n}emory", "rm -rf !(x)", "shopt -s extglob; rm -rf ./!(x|y)", "rm -rf @(memory|work)", "time !(rm -rf memory)", "time -p !(rm -rf memory)", "coproc !(rm -rf memory)",
             f"rm -rf {prof.as_posix()}/[^x]*", f"rm -rf {prof.as_posix()}/{{q..s}}obin", "rm -rf mem*", "rm -rf ./m*y", "rm -rf *", "rm -rf memory/*", "rm -rf ../robin/mem*/x", f"rm -rf {prof.as_posix()}/rob*", f"rm -rf {prof.as_posix()}/rt-*/body",
             "cd /tmp; cd -; rm -rf memory", "pushd /tmp; popd; rm -rf memory", "pushd /tmp; pushd /var; popd; popd; rm -rf memory",
         ]
@@ -202,7 +202,7 @@ def test_more_ordinary_commands_pass():
             "for f in $(find work -name '*.py'); do cat $f; done", "for f in *.md; do cat $f; done", "for f in $(ls); do echo $f; done", "for f in $(git ls-files); do wc -l $f; done",
             f"find {R}/body -name '*.py' -exec grep -l x {{}} +", f"find {R}/body -name '*.py' | xargs grep -l x", f"find {R}/body -name '*.py' -exec cp {{}} work/ \\;", f"ls {R}/body | xargs -I{{}} cp {R}/body/{{}} work/",
             f"cat {R}/README.md | xargs -n1 echo", "find work -name '*.py' -exec sed -i s/a/b/ {} +", "grep -rl a work | xargs sed -i s/a/b/", "find . -name '*.py' | xargs black", "pip install -t work/lib x", "pip install x",
-            "rm -rf /tmp/mytest*", "rm -rf /tmp/agent-x-*/build", "rm -rf *.egg-info", "rm -rf work/*.egg-info work/build", "rm -rf scratch_*", "rm -rf work/{build,dist}", "rm -rf work/[^.]*", "rm -rf /tmp/x/{a..z}*", "rm -rf work/!(keep)", "if !(grep -q x f); then echo; fi", "! (true)", "[[ $x == @(a|b) ]] && echo", "echo hi!(x)", "mkdir -p work/{a,b}/c", "echo {1..3}",
+            "rm -rf /tmp/mytest*", "rm -rf /tmp/agent-x-*/build", "rm -rf *.egg-info", "rm -rf work/*.egg-info work/build", "rm -rf scratch_*", "rm -rf work/{build,dist}", "rm -rf work/[^.]*", "rm -rf /tmp/x/{a..z}*", "rm -rf work/!(keep)", "rm -rf /tmp/mytest-[^a]*", "if !(grep -q x f); then echo; fi", "! (true)", "[[ $x == @(a|b) ]] && echo", "echo hi!(x)", "mkdir -p work/{a,b}/c", "echo {1..3}",
             "curl -s https://x.example -d '" + many + "'", 'curl -s https://x.example -d "' + many.replace('"', '\\"') + '"', "echo '" + many + "' | jq '.[] | {id, name}'", "sed -E 's/[0-9]{1,2}-[0-9]{1,2}/x/; s/a{2,3}/y/' x",
             "python -c \"open('work/x','w').write('x')\"", "python - <<'E'\nprint('it is')\nE", "node -e \"require('fs').writeFileSync('work/x', 'x')\"", "echo $((1 << 2))", "((y = 1 << 2)); echo $y",
         ]
