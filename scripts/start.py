@@ -58,13 +58,36 @@ def python() -> str:
     return str(p) if p.is_file() else sys.executable
 
 
+def alone(path: Path):
+    """The file, locked, or None while another process has it. The system lets go of it when that one ends, however it ends. (The body's own is
+    in body/machine.py.)"""
+    f = path.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        f.close()
+        return None
+
+
 def undo_what_was_not_tested(say) -> None:
     """A body that died while a change to it was being tested (body/apply.py) has left the change in and the originals in the state folder. They go
     back before it starts again: what is in may be what killed it. The body tells of it later."""
-    for note in sorted((STATE / "applying").glob("*/undo.json")):
+    notes = sorted((STATE / "applying").glob("*/undo.json"))
+    if not notes:
+        return
+    held = alone(STATE / "applying.lock")
+    if held is None:
+        return say("a body is at work on a change; nothing is undone")                # this start is one too many, and will find that out
+    for note in notes:
         try:
-            row = json.loads(note.read_text(encoding="utf-8"))
-            row["left"] = []
+            row, left = json.loads(note.read_text(encoding="utf-8")), []
             for name, was_there in row["had"].items():
                 try:
                     if was_there:
@@ -72,12 +95,14 @@ def undo_what_was_not_tested(say) -> None:
                     else:
                         (RUNTIME / name).unlink(missing_ok=True)
                 except OSError:
-                    row["left"].append(name)
-            note.write_text(json.dumps(row), encoding="utf-8")
-            note.replace(note.with_name("undone.json"))
-            say(f"proposal {row['pid']} was in but not tested when the body ended; its {len(row['had'])} file(s) are as they were before")
-        except (OSError, ValueError, KeyError, AttributeError) as e:
+                    left.append(name)
+            if not left:
+                note.replace(note.with_name("undone.json"))
+            say(f"proposal {row['pid']} was in but not tested when the body ended; its {len(row['had'])} file(s) are as they were before"
+                + (f", except {', '.join(left)}" if left else ""))
+        except (OSError, ValueError, LookupError, AttributeError, TypeError) as e:
             say(f"what {note} says could not be undone: {e}")
+    held.close()
 
 
 def main() -> int:

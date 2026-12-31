@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -527,6 +528,72 @@ def test_a_change_that_was_tested_when_the_body_died_is_finished():
     [(got, ok, detail, restart)] = go()
     log = subprocess.run([GIT, "-C", str(cfg.runtime), "log", "-1", "--format=%s"], capture_output=True, text=True).stdout
     assert (got, ok, restart) == (pid, True, False) and pid in log and proposals.find(cfg.home, pid).parent.name == "applied" and not sync.uncommitted(cfg.runtime)
+
+
+def test_a_second_supervisor_leaves_a_change_that_is_being_tested_alone():
+    cfg, pid, told, _ = _approved("pass")
+    guard, start = cfg.runtime / "hooks" / "guard.py", (RUNTIME / "scripts" / "start.py").as_posix()
+    second = f"""import importlib.util, pathlib
+s = importlib.util.spec_from_file_location('s', {start!r}); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+m.RUNTIME, m.STATE = pathlib.Path({cfg.runtime.as_posix()!r}), pathlib.Path({cfg.state_dir.as_posix()!r})
+said = []; m.undo_what_was_not_tested(said.append)
+assert len(said) == 1 and 'at work on a change' in said[0], said
+assert pathlib.Path({guard.as_posix()!r}).read_text() == 'new\\n'"""
+    [(got, ok, detail, _)] = apply.apply_approved(cfg, notify=told.append, test_cmd=[sys.executable, "-c", second])
+    assert ok and guard.read_text() == "new\n", detail
+
+
+def test_an_original_that_can_not_be_put_back_at_once_is_tried_again():
+    for by_the_starter in (True, False):
+        cfg, pid, told, go = _approved("raise SystemExit(1)")
+        guard, real = cfg.runtime / "hooks" / "guard.py", shutil.copyfile
+
+        def copy(a, b, **kw):
+            if "backup" in Path(a).parts:
+                raise PermissionError("somebody has it open")
+            return real(a, b, **kw)
+        with mock.patch.object(shutil, "copyfile", copy):
+            [(_, ok, detail, _)] = go()
+            assert not ok and "NOT ALL originals" in detail and guard.read_text() == "new\n" and len(told) == 1
+            _start_script(cfg).undo_what_was_not_tested(told.append)
+            assert "except hooks/guard.py" in told.pop() and go() == [] and go() == [] and len(told) == 2       # said once more, and not at every pass
+        if by_the_starter:
+            _start_script(cfg).undo_what_was_not_tested(lambda _: None)
+            assert guard.read_text() == "old\n"
+        [(got, ok, detail, restart)] = go()
+        assert not ok and "originals are back" in detail and guard.read_text() == "old\n" and restart is not by_the_starter
+        assert go() == [] and not list((cfg.state_dir / "applying").iterdir())
+
+
+def test_half_of_a_change_is_never_committed():
+    class Dead(BaseException):
+        pass
+    cfg, pid, told, go = _approved("pass")
+    guard = cfg.runtime / "hooks" / "guard.py"
+    head = lambda: subprocess.run([GIT, "-C", str(cfg.runtime), "rev-parse", "HEAD"], capture_output=True).stdout  # noqa: E731
+    was, real = head(), shutil.copyfile
+
+    def copy(a, b, **kw):
+        if "backup" in Path(a).parts:
+            raise Dead                                  # the power goes while the originals are being put back
+        return real(a, b, **kw)
+    with mock.patch.object(apply, "_commit", mock.Mock(side_effect=RuntimeError("no"))), mock.patch.object(shutil, "copyfile", copy):
+        try:
+            go()
+            raise AssertionError("it lived")
+        except Dead:
+            pass
+    assert [r[1] for r in go()] == [False] and guard.read_text() == "old\n" and head() == was
+    # and a file that was changed after the tests, while no body ran, was not tested
+    cfg, pid, told, go = _approved("pass")
+    with mock.patch.object(apply, "_commit", mock.Mock(side_effect=Dead)):
+        try:
+            go()
+        except Dead:
+            pass
+    (cfg.runtime / "hooks" / "guard.py").write_text("something else\n", encoding="utf-8")
+    [(_, ok, detail, _)] = go()
+    assert not ok and "not the ones that were tested" in detail and (cfg.runtime / "hooks" / "guard.py").read_text() == "old\n"
 
 
 def test_a_change_that_can_not_be_committed_is_not_kept():

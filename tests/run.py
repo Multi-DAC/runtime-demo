@@ -95,7 +95,7 @@ def main() -> int:
     n = min(4, max(1, (os.cpu_count() or 2) // 4))      # a home computer is doing other things too; -j for more
     if args[:1] == ["-j"]:
         n, args = int(args[1]), args[2:]
-    t = time.monotonic()
+    t, there = time.monotonic(), set(os.listdir(HERE.parent)) | {"state"}
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1", "RUNTIME_TESTS_RUNNING": "1"}
     env = {k: v for k, v in env.items() if not k.startswith(("AGENT_", "TELEGRAM_"))}
     with tempfile.TemporaryDirectory(prefix="agent-tests-", ignore_cleanup_errors=True) as tmp:
@@ -110,7 +110,9 @@ def main() -> int:
         print("\n".join(ln for o in out for ln in o.splitlines() if not ln.startswith(("PASS ", "RUN ", "SKIP "))).strip())
     short = len(find(args)) - passed - failed - skipped          # a worker that died takes its tests with it: say so
     print(f"{passed} passed, {failed} failed{f', {skipped} for another system' if skipped else ''}{f', {short} NOT RUN' if short else ''} in {time.monotonic() - t:.0f}s, {n} workers")
-    return 1 if failed or short else 0
+    if left := sorted(set(os.listdir(HERE.parent)) - there):
+        print(f"while the tests ran, {', '.join(left)} came into the runtime's folder: a test that writes should write into a folder of its own")
+    return 1 if failed or short or left and os.environ.get("CI") else 0
 
 
 if __name__ == "__main__":

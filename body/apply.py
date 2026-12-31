@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import approvals, store
-from .machine import git
+from .machine import alone, git
 from .proposals import ID_SHAPE, _dir, _set_status, find, status_of
 from .secrets import GateFailed, keyless, refuse_staged
 from .sync import AUTHOR, _git, has_remote, push
@@ -36,6 +36,7 @@ from .workshop import moved_on
 
 log = logging.getLogger("body.apply")
 UNDO, TESTED, UNDONE = "undo.json", "tested.json", "undone.json"          # scripts/start.py knows the first and the last too
+STILL_NEW = "NOT ALL originals could be put back ({} still new); tried again at the next pass and at the next start"
 REPLACES = ".replaces.json"     # written by propose(from_workshop=True): the versions its files were written on top of
 FORBIDDEN_TOP = {".env", "state", ".venv", ".git"}
 CODE_DIRS = {"body", "memory_mcp", "hooks", "config", "scripts"}
@@ -83,6 +84,8 @@ def _uncommitted(runtime: Path, rels: list[Path]) -> list[str]:
 
 def _put_back(runtime: Path, room: Path, had: dict[str, bool]) -> list[str]:
     """The originals, from the room's `backup`. Returns what could not be put back."""
+    if (room / TESTED).exists():
+        os.replace(room / TESTED, room / UNDO)             # half of it put back is nothing that was tested
     left = []
     for name, was_there in had.items():
         try:
@@ -92,7 +95,15 @@ def _put_back(runtime: Path, room: Path, had: dict[str, bool]) -> list[str]:
                 (runtime / name).unlink(missing_ok=True)
         except OSError:
             left.append(name)
+    if not left:
+        (room / UNDO).unlink(missing_ok=True)              # else it stands, and is tried again
     return left
+
+
+def _on_disk(path: Path) -> None:
+    """Not only in the system's memory: a power cut leaves it there."""
+    with path.open("r+b") as f:
+        os.fsync(f.fileno())
 
 
 def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bin: str, room: Path | None = None, pid: str = "",
@@ -119,13 +130,16 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
     if edited:
         return False, (f"refused: {', '.join(edited)} in the live body has changes that were never committed, and applying "
                        "this would overwrite them"), []
-    kept = room or Path(tempfile.mkdtemp(prefix="agent-apply-"))
+    kept, noted = room or Path(tempfile.mkdtemp(prefix="agent-apply-")), False
     had = {r.as_posix(): (runtime / r).exists() for r in rels}
     try:
         for name in (n for n, was_there in had.items() if was_there):
             (kept / "backup" / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(runtime / name, kept / "backup" / name)
+            _on_disk(kept / "backup" / name)
+        noted = True
         store.write_json(kept / UNDO, {"pid": pid, "had": had})             # from here on a crash is undone at the next start
+        _on_disk(kept / UNDO)
         for f, rel in zip(files, rels):
             target = runtime / rel
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -137,13 +151,12 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
             raise RuntimeError("tests failed:\n" + out[-800:])
         os.replace(kept / UNDO, kept / TESTED)
         note = commit(list(had)) if commit else ""
+        (kept / TESTED).unlink(missing_ok=True)
         return True, f"{len(files)} file(s) applied, tests pass" + (f" . {note}" if note else ""), list(had)
     except Exception as e:  # noqa: BLE001
-        left = _put_back(runtime, kept, had) if (kept / UNDO).exists() or (kept / TESTED).exists() else []
-        return False, ("restored originals" if not left else f"NOT ALL originals could be put back ({', '.join(left)} still new)") + f": {str(e)[-800:]}", []
+        left = _put_back(runtime, kept, had) if noted else []
+        return False, ("restored originals" if not left else STILL_NEW.format(", ".join(left))) + f": {str(e)[-800:]}", []
     finally:
-        for note in (UNDO, TESTED):
-            (kept / note).unlink(missing_ok=True)
         if not room:
             shutil.rmtree(kept, ignore_errors=True)
 
@@ -200,8 +213,15 @@ def _finish(cfg, pid: str, ok: bool, detail: str, changed: list[str], notify) ->
     return pid, ok, detail, needs_restart
 
 
+def _same(runtime: Path, room: Path, names) -> bool:
+    try:
+        return all((room / "files" / n).read_bytes() == (runtime / n).read_bytes() for n in names)
+    except OSError:
+        return False
+
+
 def _left_by_a_crash(cfg, notify) -> list[tuple[str, bool, str, bool]]:
-    """What an earlier body was in the middle of when it ended."""
+    """What an earlier body was in the middle of when it ended, and what could not be put back before."""
     out = []
     for room in sorted((cfg.state_dir / "applying").glob("*")):
         note = next((room / n for n in (TESTED, UNDONE, UNDO) if (room / n).is_file()), None)
@@ -209,16 +229,24 @@ def _left_by_a_crash(cfg, notify) -> list[tuple[str, bool, str, bool]]:
         pid, had = row.get("pid", ""), row.get("had", {})
         if pid and note.name == TESTED:
             try:
+                if not _same(cfg.runtime, room, had):
+                    raise RuntimeError("its files are not the ones that were tested any more")
                 said = _commit(cfg.runtime, pid, _title(find(cfg.home, pid)) if find(cfg.home, pid) else "", list(had))
                 out.append(_finish(cfg, pid, True, "applied, tests pass; finished after a restart" + (f" . {said}" if said else ""), [], notify))
             except RuntimeError as e:
                 left = _put_back(cfg.runtime, room, had)
-                out.append(_finish(cfg, pid, False, f"{'restored originals' if not left else f'NOT put back: {left}'}: {e}", list(had), notify))
+                out.append(_finish(cfg, pid, False, f"{'restored originals' if not left else STILL_NEW.format(', '.join(left))}: {e}", list(had), notify))
         elif pid:
-            left = _put_back(cfg.runtime, room, had) if note.name == UNDO else row.get("left", [])
-            out.append(_finish(cfg, pid, False, "the body ended while this was being tested, so the originals are back"
-                               + (f", except {', '.join(left)}" if left else "") + ". Propose it again if it is still wanted", list(had) if note.name == UNDO else [], notify))
-        shutil.rmtree(room, ignore_errors=True)
+            if left := _put_back(cfg.runtime, room, had) if note.name == UNDO else []:
+                log.error("proposal %s: %s", pid, STILL_NEW.format(", ".join(left)))
+                if not row.get("told") and notify:
+                    notify(f"[body] proposal {pid}: {STILL_NEW.format(', '.join(left))}")
+                store.write_json(note, {**row, "told": True})
+            else:
+                out.append(_finish(cfg, pid, False, "the originals are back. It was in and not through its tests when the body ended, or they could not be put back "
+                                   "at once. Propose it again if it is still wanted", list(had) if note.name == UNDO else [], notify))
+        if not (room / UNDO).exists():
+            shutil.rmtree(room, ignore_errors=True)
     return out
 
 
@@ -226,6 +254,11 @@ def apply_approved(cfg, notify: Callable[[str], object] | None = None, test_cmd:
                    tell: Callable[[str], int | None] | None = None) -> list[tuple[str, bool, str, bool]]:
     """Apply every approved proposal that has files. Returns [(pid, ok, detail, needs_restart)]. `tell` sends a question to Operator and says
     under which number it arrived."""
+    with alone(cfg.state_dir / "applying.lock") as mine:
+        return _apply_approved(cfg, notify, test_cmd, tell) if mine else []         # else a supervisor is just putting something back
+
+
+def _apply_approved(cfg, notify, test_cmd, tell) -> list[tuple[str, bool, str, bool]]:
     results = _left_by_a_crash(cfg, notify)
     for pid, mdpath, folder in _pending(cfg.home):
         # a copy where the agent does not write: what is looked at is then what goes in
@@ -243,6 +276,7 @@ def apply_approved(cfg, notify: Callable[[str], object] | None = None, test_cmd:
             ok, detail, changed = apply_one(cfg.runtime, held, test_cmd, cfg.python_bin, room, pid,
                                             lambda names, pid=pid, md=mdpath: _commit(cfg.runtime, pid, _title(md), names))
         finally:
-            shutil.rmtree(room, ignore_errors=True)
+            if not (room / UNDO).exists() and not (room / TESTED).exists():         # either is for the next pass, or the next body
+                shutil.rmtree(room, ignore_errors=True)
         results.append(_finish(cfg, pid, ok, detail, changed, notify))
     return results

@@ -6,7 +6,7 @@ The model behind the agent can be changed. The runtime drives the command-line p
 
 It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. It is published for reference. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
 
-About 16,500 lines of Python in 77 files, and 341 unit tests.
+About 16,500 lines of Python in 77 files, and 344 unit tests.
 
 ## Setting it up
 
@@ -98,7 +98,7 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `scripts/start.py` | Supervisor: restarts on crash with capped backoff |
 | `scripts/pilot_light.py` | Watchdog, started by the system every five minutes: restarts a dead or hung process |
 | `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
-| `tests/` | 341 unit tests that need no model and no network |
+| `tests/` | 344 unit tests that need no model and no network |
 
 ## Design points
 

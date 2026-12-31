@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 WINDOWS = os.name == "nt"
@@ -102,6 +103,26 @@ def search_path(first: list[str], path: str) -> str:
         if d and d not in out:
             out.append(d)
     return os.pathsep.join(out)
+
+
+@contextmanager
+def alone(path: Path):
+    """True while this process has the file locked, False when another has it. The system lets go of it when that one ends, however it ends.
+    (The supervisor has the same in scripts/start.py, since it uses nothing from here.)"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as f:
+        try:
+            if WINDOWS:
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
 
 
 def only_mine(path: Path) -> None:
