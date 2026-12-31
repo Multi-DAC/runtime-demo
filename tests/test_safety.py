@@ -204,7 +204,7 @@ def test_what_a_proposal_may_not_change_stays_shut_however_it_is_spelled():
     for name, watched in (("Hooks/guard.py", True), ("body/paths.py", True), ("config/mcp.json", True), ("memory_mcp/server.py", True), ("re.py", True),
                           ("body/json.py", True), ("body/voice.py", False), ("docs/FORMATS.md", False), ("README.md", False), ("tests/test_x.py", True), ("body/__init__.py", True),
                           ("body/session.py", True), ("requirements.txt", True), ("setup.sh", True), ("json/__init__.py", True), ("body/something_new.py", True)):
-        assert approvals._watched(name) is watched, name
+        assert approvals.watched(name) is watched, name
     for bad in ("json/__init__.py", "json.py", "hooks/re.py", "hooks/json/__init__.py", "docs/a\u202egpj.py"):      # read in place of Python's own; a name that lies
         assert apply._out_of_bounds(cfg.runtime, Path(bad)), bad
 
@@ -647,6 +647,11 @@ def test_operator_is_told_once_of_what_was_changed_in_the_runtime():
     assert look() == 2 and "hooks/guard.py, new.py" in said[1]
     b.changed = Kept(b.changed.path, {}, lambda found, have: {**found, **have})                 # the body starts again
     assert look() == 2
+    (rt / "docs").mkdir(exist_ok=True)
+    for i in range(40):
+        (rt / "docs" / f"a{i}.md").write_text("x", encoding="utf-8")
+    (rt / "hooks" / "wire.py").write_text("mine too\n", encoding="utf-8")
+    assert look() == 3 and "hooks/wire.py, docs/a0.md" in said[2] and "and 11 more" in said[2], said[2]           # not buried under the rest
 
 
 def test_who_is_listened_to_is_what_the_env_file_says():

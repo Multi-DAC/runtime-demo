@@ -303,11 +303,12 @@ class Body:
         now = None if paths.ruled("AGENT_WATCH_RUNTIME", "1") == "0" else sync.uncommitted(self.cfg.runtime)
         if now is None or now == self.changed.data:
             return
-        new = sorted(f for f, held in now.items() if self.changed.data.get(f) != held and (f != ".env" or f in self.changed.data))
+        new = sorted((f for f, held in now.items() if self.changed.data.get(f) != held and (f != ".env" or f in self.changed.data)),
+                     key=lambda f: (not approvals.watched(f), f))             # what keeps the agent in bounds comes first, so that it can't be buried
         self.changed.data = now
         self.changed.save()
         if new:
-            names = ", ".join(new[:8]) + (f" and {len(new) - 8} more" if len(new) > 8 else "")
+            names = ", ".join(new[:30]) + (f" and {len(new) - 30} more" if len(new) > 30 else "")
             log.warning("not as committed: %s", names)
             self.outbox.add(f"[body] Changed in the runtime and not committed: {names}. If that was you, all is well. If not, look at it "
                             f"(git -C {self.cfg.runtime} diff) before the body starts again.", datetime.now(), notice=True)

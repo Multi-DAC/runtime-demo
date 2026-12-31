@@ -311,14 +311,14 @@ class Engine:
 
     @classmethod
     def foreign(cls, server: str) -> bool:
-        """Whether this tool server came from the user's own settings, on a CLI that can't be told to leave those out. Two
+        """Whether this tool server came from the user's own settings or account, and Operator hasn't let it in. Two
         agents under one user would have each other's memory, messages and session. A mind asks for a tool by its
         name, so when its own server is down it takes the other's."""
         if not cls.others_servers:
             return False
         ours = json.loads((RUNTIME / "config" / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
         welcome = {s.strip() for s in paths.ruled("AGENT_OTHER_SERVERS").split(",")}
-        return server not in {cls.server_name.format(s) for s in ours} | welcome
+        return "*" not in welcome and server not in {cls.server_name.format(s) for s in ours} | welcome
 
     @classmethod
     def users_servers(cls) -> list[str]:

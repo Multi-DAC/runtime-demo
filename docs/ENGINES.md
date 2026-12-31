@@ -60,13 +60,13 @@ And what the body makes up for (`Can` in `body/engines/base.py`):
 
 The body puts the opening orientation into the first prompt itself instead of using a session-start hook. Claude Code passes on only 10,000 characters of a hook's text; of anything longer the mind sees a short preview. The hook is still used for sessions opened at the terminal and after a compaction.
 
-## Two agents under one Windows user
+## Two agents under one user
 
-Some programs give every session the tool servers in the user's own settings, and can't be told not to (`others_servers` in the engine; `agy` and `codex` here). If another agent keeps its memory server there, this one has that agent's memory, messages and session at hand, under the same tool names as its own. It needs no ill will to use them: a mind asks for `rotate_session`, its own server did not start, and it takes the one it finds, which closes the other agent's session.
+Some programs give every session the tool servers in the user's own settings, and can't be told not to (`agy` and `codex` here). If another agent keeps its memory server there, this one has that agent's memory, messages and session at hand, under the same tool names as its own. It needs no ill will to use them: a mind asks for `rotate_session`, its own server did not start, and it takes the one it finds, which closes the other agent's session.
 
-So on those engines the guard refuses every tool server that is not in `config/mcp.json`. `AGENT_OTHER_SERVERS` lets some in by name, and `scripts/configure.py` lists the ones it would refuse. In your own setup, register an agent's server in its home and not in the user's settings.
+So the guard refuses every tool server that is not in `config/mcp.json` (`others_servers` in the engine). `AGENT_OTHER_SERVERS` lets some in by name, or all with `*`, and `scripts/configure.py` lists the ones it would refuse. In your own setup, register an agent's server in its home and not in the user's settings.
 
-Claude Code can leave the others out, but isn't told to for the agent's own session, so that the connectors of the account (mail, calendar) stay usable. A clerk's session never gets any.
+Claude Code can leave the others out, and is told to. That goes for the connectors of the account too (mail, calendar, files): an agent that reads strangers' text should have them only because somebody chose so. Name them in `AGENT_OTHER_SERVERS` to let them in. A clerk's session never gets any.
 
 ## The hooks
 

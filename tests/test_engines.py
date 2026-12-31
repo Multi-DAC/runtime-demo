@@ -819,8 +819,17 @@ def test_another_agents_tools_are_refused_where_the_cli_hands_them_to_everyone()
     assert refused("agy", agy("agent"))                    # a server of ours goes by its plugin's name; this is someone else's
     assert not refused("agy", agy("mail"), AGENT_OTHER_SERVERS="calendar, mail")
     assert refused("codex", snake("another-memory")) and not refused("codex", snake("agent"))
-    assert not refused("claude_code", snake("claude_ai_mail"))          # the account's connectors stay, on purpose
+    assert refused("claude_code", snake("claude_ai_Gmail")) and not refused("claude_code", snake("agent"))
+    assert not refused("claude_code", snake("claude_ai_Gmail"), AGENT_OTHER_SERVERS="claude_ai_Gmail") and refused("claude_code", snake("other"), AGENT_OTHER_SERVERS="claude_ai_Gmail")
+    assert not refused("claude_code", snake("other"), AGENT_OTHER_SERVERS="*")
     assert refused("agy", agy("body_agent"), "housekeeping_guard.py") and refused("codex", snake("agent"), "housekeeping_guard.py")
+
+
+def test_claude_code_leaves_out_all_other_tool_servers_until_one_is_let_in():
+    e, turn = ClaudeCode(_cfg("claude_code")), base.Turn(prompt="hi", mind="m", effort="low", session="s", new=True)
+    for named, strict in (("", True), (" ", True), ("claude_ai_Gmail", False), ("*", False)):
+        with mock.patch.object(paths, "ruled", lambda name, default="", named=named: named if name == "AGENT_OTHER_SERVERS" else default):
+            assert ("--strict-mcp-config" in e._args(turn)) is strict, named
 
 
 def test_a_breath_without_the_bodys_tools_is_not_taken_at_its_word():

@@ -16,7 +16,7 @@ The previous runtime worked, but every invocation was a fresh process that paid 
 6. **If it can be a script, it is a script.** Reindexing, backup, log rotation and timeline generation are code. Work that needs judgment but not the agent runs in a throwaway session with a tight brief and its own, stricter guard.
 7. **Explicit configuration.** Settings, hooks and MCP servers are written by the runtime from one place and compared before every invocation, so neither a change in a program's defaults nor an edit in the home can silently alter behaviour.
 8. **The model is a part, not the foundation.** What depends on one program lives in one file. The rest of the code asks for it by name.
-9. **Irreplaceable data is on two disks.** The home directory is a git repository, committed and pushed after every invocation and again nightly, by scripts.
+9. **Irreplaceable data is on two disks.** The home directory is a git repository, committed and pushed after every invocation and again nightly, by scripts. The runtime's own repository is never committed by the clock: only a proposal that was approved is.
 
 ## Session model
 
@@ -45,9 +45,9 @@ The previous runtime worked, but every invocation was a fresh process that paid 
 
 1. The agent works in its own clone of the runtime and runs the tests there.
 2. It submits a proposal: a description, the changed files at their runtime paths, the diff, and the test result.
-3. The runtime tells the operator what the proposal is and which files it carries, and keeps a checksum of them.
-4. The operator replies `ok`, `no` or `later`, by message. The runtime settles the proposal without invoking the model. An `ok` counts only if the files are still the ones the operator was told of, and only for one attempt. The status in the proposal itself counts for nothing, since the agent could write it.
-5. On `ok`, the runtime backs up the originals, copies the files in, runs the tests, commits with the approval recorded, pushes, and restarts if code or configuration changed.
+3. The runtime tells the operator what the proposal is and names every file it carries, and keeps a checksum of them.
+4. The operator replies `ok`, `no` or `later` with the proposal's id, by message. The runtime settles the proposal without invoking the model. An `ok` counts only if the files are still the ones the operator was told of, if it came after that message, and only for one attempt. A sentence can take a yes back but never give one. The status in the proposal itself counts for nothing, since the agent could write it.
+5. On `ok`, the runtime backs up the originals, copies the files in, runs the tests, commits those files alone with the approval recorded, pushes, and restarts if code or configuration changed.
 6. On any failure it restores the originals and marks the proposal failed.
 
 A proposal that touches the guard, the approvals, the engines or the tests says so in the message. The environment file, the state directory, the virtual environment and the git directory are off limits to proposals.
@@ -55,13 +55,13 @@ A proposal that touches the guard, the approvals, the engines or the tests says 
 ## Safety
 
 - One PreToolUse hook blocks: writes into the runtime tree; killing the runtime, its supervisor, an invocation or the tool server; recursive deletes that would reach protected directories; disabling the scheduled tasks; changing the environment that every program of the user starts with; opening the file with the keys; force-push; and a short list of machine-level commands.
-- Where a program gives every session the user's own tool servers, it refuses those that are not the body's: they may belong to another agent.
+- It refuses the tool servers that are not the body's own, whether they come from the user's settings or their account, until the operator lets them in by name.
 - It also refuses writes to the boot file, to the settings that tell a program the hook exists, and to what the system runs by itself. It refuses any call it cannot read, and any it has not finished reading after ten seconds.
 - The hook reads commands instead of matching patterns: it splits Bash, PowerShell and cmd into statements, follows `cd`, expands known variables, opens nested command strings, and resolves junctions before judging a path. Where a `cd` may not have happened, what comes after is judged in both folders.
-- The hook is not a wall, since a script that the agent writes and runs can do all that the user can. So the runtime is compared with what was committed at the start and before every invocation, and the operator is told of a difference. [SECURITY.md](SECURITY.md) has the whole of it.
+- The hook is not a wall, since a script that the agent writes and runs can do all that the user can. So the runtime is compared with what was committed at the start and before every invocation, and the operator is told of a difference (the installed packages excepted). [SECURITY.md](SECURITY.md) has the whole of it.
 - The body's own keys are in a file outside both trees. Nothing the body runs is given them: no program, git, test or script.
 - Clerical sessions have a separate guard: no shell at all, reads only in the home, and writes only into their output folders.
-- A credential gate runs between `git add` and `git commit` on both automatic commit paths. It unstages a file whose purpose is to hold a credential, takes out of the committed copy what can only be one, and reports what looks like one. If it can't run, there is no commit. Most of what looks like a credential in an agent's notes is not one, and a gate that dropped every such file would lose the agent's memory.
+- A credential gate runs between `git add` and `git commit` on both automatic commit paths. It unstages a file whose purpose is to hold a credential, or that holds one of the body's keys and can't be cleaned, takes out of the committed copy what can only be one, and reports what looks like one. If it can't run, there is no commit. Most of what looks like a credential in an agent's notes is not one, and a gate that dropped every such file would lose the agent's memory.
 - A size gate leaves oversized files out of commits, so one large download cannot block every later push.
 
 ## Resilience

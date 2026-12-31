@@ -63,7 +63,7 @@ def shadows(name: str) -> bool:
     return any(p in sys.stdlib_module_names for p in parts)
 
 
-def _watched(name: str) -> bool:
+def watched(name: str) -> bool:
     """Whether it is part of what keeps the agent in bounds, or runs beside it."""
     low = name.casefold()
     return not (low.startswith(ORDINARY[0]) or low in ORDINARY or "/" not in low and low.endswith(".md"))
@@ -71,8 +71,8 @@ def _watched(name: str) -> bool:
 
 def _in_words(names: list[str]) -> str:
     """All of them, however many: what isn't named here has not been shown."""
-    names = [n if n.isprintable() else repr(n) for n in sorted(names, key=lambda n: (not _watched(n), n))]
-    watch = [n for n in names if _watched(n)]
+    names = [n if n.isprintable() else repr(n) for n in sorted(names, key=lambda n: (not watched(n), n))]
+    watch = [n for n in names if watched(n)]
     return (f"{len(names)} file(s): {', '.join(names)}"
             + (f". NOTE: {'the first ' + str(len(watch)) if 1 < len(watch) < len(names) else 'all' if len(watch) > 1 else watch[0]} "
                f"{'keep' if len(watch) > 1 else 'keeps'} the agent in bounds, or run{'s' if len(watch) == 1 else ''} where the bounds are kept" if watch else ""))
