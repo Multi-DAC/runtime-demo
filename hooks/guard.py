@@ -403,7 +403,9 @@ def _delete_reason(st, protected) -> str | None:
             trailing = w.text.endswith(("/", "\\") if WINDOWS else "/") and len(p) > (3 if WINDOWS else 1)
             if has_glob(p):
                 pre = glob_prefix(p)
-                why = protected.refusal(pre, glob=True) or protected.refusal(real(pre, True), glob=True)
+                rest = p[len(pre):].lstrip("/\\" if WINDOWS else "/")
+                name = re.split(r"[\\/]" if WINDOWS else "/", rest)[0]
+                why = protected.refusal_of_pattern(pre, name) or protected.refusal_of_pattern(real(pre, True), name)
             else:
                 why = protected.refusal(p) or protected.refusal(real(p, trailing))
             if why:
@@ -416,6 +418,33 @@ def _only_shows(st) -> bool:
     given = {w.text.lower() for w in st.args}
     return bool(given & {"-whatif", "-whatif:$true"}) or st.verb in ("robocopy", "xcopy") and "/l" in given \
         or st.verb == "rsync" and bool(given & {"-n", "--dry-run"})
+
+
+INSTALLS = {"pip", "pip3", "uv", "npm", "pnpm", "yarn"}
+
+
+def _through(st, before: list):
+    """The same statement with the folders in it that its files come from: find X -exec sed -i s/a/b/ {} + and grep -rl a X | xargs sed -i."""
+    from dataclasses import replace
+    from body.shell import Word, is_flag
+    if st.verb == "find" and st.mode == "bash":
+        k = next((k for k, w in enumerate(st.words) if w.text in ("-exec", "-execdir", "-ok", "-okdir")), 0)
+        run = st.words[k + 1:] if k else []
+        run = run[:next((k for k, w in enumerate(run) if w.text in (";", "+")), len(run))]
+        starts = []
+        for w in st.args:
+            if w.text.startswith("-") or w.text in ("(", "!"):
+                break
+            starts.append(w)
+    elif st.xargs and before and before[-1].verb in LISTS | SEARCHES | {"git", "cat"}:
+        run, starts = st.words, [w for w in before[-1].args if not is_flag(w.text)]
+        if not any("{}" in w.text for w in run) and (st.verb not in WRITE_DEST or _destination(st)):
+            run = [*run, Word("{}")]
+    else:
+        return None
+    if not run:
+        return None
+    return replace(st, words=[x for w in run for x in ((starts or [Word(".")]) if w.text == "{}" else [w])], redirects=[])
 
 
 def _write_targets(st):
@@ -459,13 +488,17 @@ def _write_targets(st):
         elif v in ("tar", "unzip"):
             into = _values(args, "Cd" if v == "tar" else "d", "", {"--directory"})
             out += [(w, st.cwd) for w in into or ([here] if _unpacks(v, args) else [])]
-        out += [(w, st.cwd) for w in _ps_values(args, "outfile", "destinationpath")]
+        elif v == "expand-archive":
+            out += [(w, st.cwd) for w in _unpacks_into(st)]
+        out += [(w, st.cwd) for w in _ps_values(args, "outfile")]
     elif v == "git":
         sub, rest, repo = _git_sub(st)
         out += [(w, repo) for w in _values(rest, "o" if sub in ("archive", "format-patch") else "", "", {"--output", "--output-directory", "--separate-git-dir"})]
         named = [w for w in rest if not is_flag(w.text)]
         if sub in ("clone", "init", "bundle") or sub == "worktree" and named and named[0].text == "add":
             out += [(w, repo) for w in named[1 if sub != "init" else 0:]]
+    elif v in INSTALLS or v in ("python", "python3", "py") and any(a.text == "-m" and b.text == "pip" for a, b in zip(args, args[1:])):
+        out += [(w, st.cwd) for w in _values(args, "t", "rceimCp", {"--target", "--prefix", "--root"})]
     elif v in TIDIES and re.search(rf"(^|\s)({TIDIES[v] or '.*'})(\s|$)", " ".join(w.text for w in args)):
         out += [(w, st.cwd) for w in [x for x in plain if x.text not in ("format", "fmt", "check")] or [here]]
     elif v == "sort":
@@ -475,6 +508,16 @@ def _write_targets(st):
     elif v == "rsync" or v in ("scp", "sftp"):
         out += [(w, st.cwd) for w in plain[-1:]]
     return out
+
+
+def _unpacks_into(st) -> list:
+    """Expand-Archive x.zip out: the second word without a name is where to, and without one it is the folder it runs in."""
+    from body.shell import Word, is_flag
+    if named := _ps_values(st.args, "destinationpath"):
+        return named
+    of = _ps_values(st.args, "path", "literalpath")
+    loose = [w for w in st.args if not is_flag(w.text) and not any(w is x for x in of)]
+    return loose[0 if of else 1:][:1] or [Word(".")]
 
 
 def _unpacks(v: str, args) -> bool:
@@ -552,7 +595,7 @@ def _landing_reason(st) -> str | None:
     if v in UNPACKS:
         if v != "expand-archive" and not _unpacks(v, args):
             return None                 # it packs, or lists
-        for w in _values(args, "Cd" if v == "tar" else "d", "", {"--directory"}) + _ps_values(args, "destinationpath") or [Word(".")]:
+        for w in _unpacks_into(st) if v == "expand-archive" else _values(args, "Cd" if v == "tar" else "d", "", {"--directory"}) or [Word(".")]:
             for p in where(w):
                 why = kept_inside(norm(p), home)
                 if why:
@@ -886,7 +929,8 @@ def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
     if why:
         return why
     listers = [st for st in stmts if st.verb in LISTS]
-    for st, before in zip(stmts, [None, *stmts]):
+    for k, st in enumerate(stmts):
+        before = stmts[k - 1] if k else None
         ENV = whole if st.env is None else st.env
         v = st.verb
         why = None if st.guest else _machine(st)
@@ -895,7 +939,7 @@ def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
         if is_encoded(st):
             return "an encoded PowerShell command, which the guard cannot read"
         if _force_push(st):
-            return "force push"
+            return "force push (git push --force-with-lease origin <a branch of your own> is let through)"
         if v in NAME_KILL_VERBS and not st.guest:
             return f"{v} kills by name; use a kill with literal pids"
         if v in KILL_VERBS and not st.guest:
@@ -910,7 +954,11 @@ def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
         why = _keys_reason(st, before, listers) or _code_reason(st) or _git_write_reason(st) or _venv_reason(st) or (None if st.guest else _landing_reason(st) or _link_reason(st))
         if why:
             return why
-        for w, base in _write_targets(st):
+        came = k                         # where the files that are piped to it were listed: find x | grep -v y | xargs …
+        while came and stmts[came].piped_in and (stmts[came] is st or stmts[came].xargs or stmts[came].verb in SEARCHES | {"head", "tail", "sort", "uniq"}):
+            came -= 1
+        also = _through(st, stmts[:came + 1] if came < k else [])
+        for w, base in [*_write_targets(st), *(_write_targets(also) if also else [])]:
             if w.text.lower() in ("/dev/null", "nul", "$null", "nul:"):
                 continue
             if st.mode == "ps" and re.match(r"(?i)\$\{?profile\b", w.text):

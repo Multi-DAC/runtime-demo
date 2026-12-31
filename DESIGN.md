@@ -47,8 +47,8 @@ The previous runtime worked, but every invocation was a fresh process that paid 
 2. It submits a proposal: a description, the changed files at their runtime paths, the diff, and the test result.
 3. The runtime tells the operator what the proposal is and names every file it carries, and keeps a checksum of them.
 4. The operator replies `ok`, `no` or `later` with the proposal's id, by message. The runtime settles the proposal without invoking the model. An `ok` counts only if the files are still the ones the operator was told of, if it came after that message, and only for one attempt. A sentence can take a yes back but never give one. The status in the proposal itself counts for nothing, since the agent could write it.
-5. On `ok`, the runtime backs up the originals, copies the files in, runs the tests, commits those files alone with the approval recorded, pushes, and restarts if code or configuration changed.
-6. On any failure it restores the originals and marks the proposal failed.
+5. On `ok` (with the id; without one it counts only while a single proposal waits), the runtime backs up the originals, copies the files in, runs the tests, commits those files alone with the approval recorded, pushes, and restarts if code or configuration changed.
+6. On any failure it restores the originals and marks the proposal failed. The originals wait in the state folder until the change is committed: if the body dies during the tests, the supervisor puts them back before it starts the body again, and needs none of the body's code for it.
 
 A proposal that touches the guard, the approvals, the engines or the tests says so in the message. The environment file, the state directory, the virtual environment and the git directory are off limits to proposals.
 
@@ -62,6 +62,7 @@ A proposal that touches the guard, the approvals, the engines or the tests says 
 - The body's own keys are in a file outside both trees. Nothing the body runs is given them: no program, git, test or script.
 - Clerical sessions have a separate guard: no shell at all, reads only in the home, and writes only into their output folders.
 - A credential gate runs between `git add` and `git commit` on both automatic commit paths. It unstages a file whose purpose is to hold a credential, or that holds one of the body's keys and can't be cleaned, takes out of the committed copy what can only be one, and reports what looks like one. If it can't run, there is no commit. Most of what looks like a credential in an agent's notes is not one, and a gate that dropped every such file would lose the agent's memory.
+- Before each push the same look goes through every commit that the remote doesn't have yet, since the agent commits too. The runtime names the remote and the branch itself, so that what was looked at is what is pushed.
 - A size gate leaves oversized files out of commits, so one large download cannot block every later push.
 
 ## Resilience
@@ -69,6 +70,7 @@ A proposal that touches the guard, the approvals, the engines or the tests says 
 - A lock file holds the process id; a second instance exits immediately. If the last one died in the middle of an invocation, the program it left running is ended first, so that two never share a session.
 - The supervisor restarts on crash with a capped, backed-off loop and stops on a clean exit.
 - The watchdog is started by the system every five minutes (a scheduled task, a systemd timer or a launchd agent) and imports nothing from the runtime. It starts the process if it is dead, and kills and restarts it if the heartbeat is more than 15 minutes old. The heartbeat goes on during an invocation of any length, and stops when the main loop hangs between invocations.
+- A mistake in the agent's own `drives.json` costs the one entry it is in, or that file's drives when it can't be read at all. The body's own go on, and the daily log says what is left out and why.
 - After pushes that failed, the next ones wait longer and longer, so that one that can't get through does not hold up every invocation.
 - The system starts everything again when the user signs in. On Linux, `loginctl enable-linger` does it without a sign-in.
 

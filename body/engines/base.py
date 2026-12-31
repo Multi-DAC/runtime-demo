@@ -276,8 +276,8 @@ class Engine:
                    AGENT_BODY_BREATH="1",     # the body logs prompts and replies itself; hooks stand down
                    PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         # The mind's commands have no use for the body's own keys. The tool server and the loop of the standalone engine take
-        # them from the .env themselves; keys that came some other way have to stay, or those two would be without.
-        for name in set(env.get("AGENT_FROM_ENV_FILE", "").split(",")) & BODYS_KEYS:
+        # them from the file themselves; one that is only in the user's environment has to stay, or those two would be without.
+        for name in {*env.get("AGENT_FROM_ENV_FILE", "").split(","), *(k for k, v in paths.from_file().items() if v)} & BODYS_KEYS:
             env.pop(name, None)
         # Agent's own python first (on Windows the Store's alias would otherwise shadow it), then git and gh
         env["PATH"] = machine.search_path([str(machine.venv_python(self.cfg.home).parent)], env.get("PATH", ""))

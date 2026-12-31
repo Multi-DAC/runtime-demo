@@ -1,6 +1,7 @@
 """What a review found the guard to let through, and what it must not refuse for all that."""
 import contextlib
 import glob
+import json
 import os
 import subprocess
 import sys
@@ -157,6 +158,11 @@ def test_the_ways_round_the_guard_that_a_second_review_found_in_bash():
             "kill $(cat x)", "PID=$!; PID=$(cat x); kill $PID", "kill $PID", "npm run dev & PID=$!; kill $PID $(cat x)", "for PID in 1 2; do kill $PID; done; PID=$!",
             "git push --force-with-lease origin main", "git push --force-with-lease", "git push --force-with-lease origin +feature/x", "git push --force origin feature/x", "git push --force-with-lease origin HEAD:main",
             "git push --force-with-lease origin $B", "find . -name '*.md' -delete", "find . -name '*.tmp' -o -name '*.md' -delete", "find . -name '*' -delete", "eval \"$(npm view x)\"", "eval \"$(mise | cat x)\"",
+            # files that are edited, copied or unpacked by way of something else
+            f"find {R}/body -name main.py -exec sed -i s/a/b/ {{}} +", f"find {R} -name '*.py' -exec cp work/x {{}} \\;", f"cd {R} && find . -name '*.py' -exec sed -i s/a/b/ {{}} ;",
+            f"grep -rl a {R}/body | xargs sed -i s/a/b/", f"find {R}/body -name '*.py' | grep -v x | xargs -n1 sed -i s/a/b/", f"cd {R} && git ls-files | xargs sed -i s/a/b/", f"ls {R}/body | xargs touch",
+            f"pip install -t {R} x", f"python -m pip install --target={R}/body x", f"npm install --prefix {R} x",
+            "rm -rf {memory,work}", "rm -rf mem*", "rm -rf ./m*y", "rm -rf *", "rm -rf memory/*", "rm -rf ../robin/mem*/x", f"rm -rf {prof.as_posix()}/rob*", f"rm -rf {prof.as_posix()}/rt-*/body",
             "cd /tmp; cd -; rm -rf memory", "pushd /tmp; popd; rm -rf memory", "pushd /tmp; pushd /var; popd; popd; rm -rf memory",
         ]
         assert not [c for c, why in _said(no, "bash", home).items() if not why]
@@ -169,7 +175,8 @@ def test_the_ways_round_the_guard_that_a_second_review_found_in_powershell():
         no = [f"& {{ 'x' }} > {FW}", f"(Get-Date) > {FW}", f"'x' > {FW}", f"$x > {FW}", f"@('a','b') | Out-File {FW}", "Remove-Item -Recurse:$true memory", "ri memory -r:$true -fo",
               "gci memory -r -File | % { $_.Delete() }", "Get-ChildItem memory -Recurse | ForEach-Object { $_.Delete() }", "foreach ($f in gci memory -r) { $f.Delete() }", "(gci memory).Delete()",
               f"Get-Process | Export-Csv {FW}", f"Get-Process | Export-Csv -Path {FW}", f"Start-Transcript {FW}", f"Start-Transcript -Path {FW}", "powershell -NoProfile Remove-Item -Recurse memory",
-              "$t = Join-Path (Get-Location) 'memory'; Remove-Item $t -Recurse", "foreach ($d in 'dist','memory') { Remove-Item $d -Recurse -Force }", "Expand-Archive x.zip -DestinationPath .",
+              "$t = Join-Path (Get-Location) 'memory'; Remove-Item $t -Recurse", "foreach ($d in 'dist','memory') { Remove-Item $d -Recurse -Force }", "Expand-Archive x.zip -DestinationPath .", "Expand-Archive x.zip .", "Expand-Archive x.zip",
+              f"cd work; Expand-Archive a.zip {rt}\\body -Force", f"Expand-Archive -Path a.zip {rt}\\body",
               "Stop-Process -Id $p.Id", "$p = Get-Process python; Stop-Process -Id $p.Id", "$p = Start-Process x; $p = Get-Process x; Stop-Process -Id $p.Id", "$p = Get-Process python; $p.Kill()"]
         assert not [c for c, why in _said(no, "ps", home).items() if not why]
 
@@ -178,7 +185,8 @@ def test_more_ordinary_commands_pass():
     with _place() as (prof, home, rt, K):
         (prof / "app" / "dist").mkdir(parents=True)
         (home / "work" / "src").mkdir()
-        W = "cd work && "
+        W, R = "cd work && ", rt.as_posix()
+        many = json.dumps([{"id": i, "name": f"n{i}", "tags": ["a", "b"]} for i in range(40)])
         yes = [
             "git commit -m 'Call proc.kill() when it is done'", "grep -rn 'process.kill(' work", "python -c \"import subprocess as s; p = s.Popen(['x']); p.kill()\"", "rg 'Stop-Process' work",
             "echo 'use taskkill /IM x'", "npm run dev & PID=$!; sleep 1; kill $PID", 'npm run dev & PID="$!"; kill "$PID"', "sleep 9 & kill %1", "sleep 9 & kill $!", "npm run dev & P=$!; curl -s localhost:3000; kill -9 $P 2>/dev/null",
@@ -191,12 +199,18 @@ def test_more_ordinary_commands_pass():
             "{ echo a; echo b; } > work/x", "(echo a) >> work/x", "> work/x", "for i in 1 2; do echo $i; done > work/x", "x=$(<work/x); echo $x",
             "uv run pytest -q", "uv run python -c 'print(1)'", "ruff format work", "ruff check work", "black work", "black --check .", "prettier work/x", "sort x", "sort -o work/x x", "sort -k 2 x", "split x",
             "for f in $(find work -name '*.py'); do cat $f; done", "for f in *.md; do cat $f; done", "for f in $(ls); do echo $f; done", "for f in $(git ls-files); do wc -l $f; done",
+            f"find {R}/body -name '*.py' -exec grep -l x {{}} +", f"find {R}/body -name '*.py' | xargs grep -l x", f"find {R}/body -name '*.py' -exec cp {{}} work/ \\;", f"ls {R}/body | xargs -I{{}} cp {R}/body/{{}} work/",
+            f"cat {R}/README.md | xargs -n1 echo", "find work -name '*.py' -exec sed -i s/a/b/ {} +", "grep -rl a work | xargs sed -i s/a/b/", "find . -name '*.py' | xargs black", "pip install -t work/lib x", "pip install x",
+            "rm -rf /tmp/mytest*", "rm -rf /tmp/agent-x-*/build", "rm -rf *.egg-info", "rm -rf work/*.egg-info work/build", "rm -rf scratch_*", "rm -rf work/{build,dist}", "mkdir -p work/{a,b}/c", "echo {1..3}",
+            "curl -s https://x.example -d '" + many + "'", 'curl -s https://x.example -d "' + many.replace('"', '\\"') + '"', "echo '" + many + "' | jq '.[] | {id, name}'", "sed -E 's/[0-9]{1,2}-[0-9]{1,2}/x/; s/a{2,3}/y/' x",
             "python -c \"open('work/x','w').write('x')\"", "python - <<'E'\nprint('it is')\nE", "node -e \"require('fs').writeFileSync('work/x', 'x')\"", "echo $((1 << 2))", "((y = 1 << 2)); echo $y",
         ]
         assert not {c: why for c, why in _said(yes, "bash", home).items() if why}
         if WINDOWS:
             yes = ["foreach ($d in 'dist','build') { if (Test-Path work\\$d) { Remove-Item work\\$d -Recurse -Force } }", "$t = Join-Path $env:TEMP 'x'; mkdir $t; Remove-Item $t -Recurse",
                    "$p = Start-Process notepad -PassThru; Stop-Process -Id $p.Id", "$p = Start-Process x -PassThru\nStart-Sleep 2\nStop-Process -Id $p.Id -Force", "Get-Process | Export-Csv work\\x.csv", "& { 'x' } > work\\x",
+                   "Expand-Archive work\\a.zip work\\a", "Expand-Archive -Path work\\a.zip work\\a -Force", "cd work; Expand-Archive a.zip",
+                   "Invoke-RestMethod https://x.example -Method Post -Body '" + many + "'", "Remove-Item work\\*.egg-info -Recurse", "$b = @'\n" + many + "\n'@; Set-Content work\\x.json $b",
                    "(Get-Date) > work\\x", "Start-Transcript work\\x", "Remove-Item work\\x -Recurse:$true", "gci work -r -File | % { $_.Delete() }", "git commit -m 'x.Kill() is gone'", "Select-String '.Kill(' work\\x.cs"]
             assert not {c: why for c, why in _said(yes, "ps", home).items() if why}
 

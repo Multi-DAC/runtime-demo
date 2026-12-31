@@ -304,6 +304,20 @@ def test_packages_are_pinned_and_put_in_once():
     assert S.main(["--set", "x"]) == 2
 
 
+def test_a_folder_that_has_been_in_use_is_looked_through_before_its_first_commit():
+    from body.machine import GIT
+    with _machine() as (d, said):
+        home = d / "robin"
+        home.mkdir()
+        (home / "id_rsa").write_text("-----BEGIN OPENSSH " + "PRIVATE KEY-----\n" + "b3BlbnNzaC1rZXktdjEAAAAA\n" * 8 + "-----END OPENSSH " + "PRIVATE KEY-----\n", encoding="utf-8")
+        (home / "notes.md").write_text("ghp_" + "Ab1" * 12 + "\n", encoding="utf-8")
+        (home / "plan.md").write_text("x\n", encoding="utf-8")
+        S.the_home(S.Asker({"home": str(home), "agent": "Robin", "operator": "Sam"}, auto=True))
+        names = subprocess.run([GIT, "-C", str(home), "ls-files"], capture_output=True, text=True).stdout.split()
+        held = subprocess.run([GIT, "-C", str(home), "show", "HEAD:notes.md"], capture_output=True, text=True).stdout
+        assert "plan.md" in names and "id_rsa" not in names and "ghp_" not in held and "NOTE  credentials: pulled" in said.getvalue(), (names, said.getvalue())
+
+
 def test_the_first_steps_need_nothing_but_python():
     """Before the packages are in: Python alone, started from another folder, with nothing of the runtime on its path."""
     d = Path(tempfile.mkdtemp())

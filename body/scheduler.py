@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -23,6 +24,8 @@ from .state import State
 from .store import Kept, read_json, write_json
 
 log = logging.getLogger("body.scheduler")
+AT = re.compile(r"([01]?\d|2[0-3]):[0-5]\d")
+KINDS = ("self", "housekeeping", "script")
 RETRY_AFTER = (5, 20)     # minutes before a wake whose breath failed is tried again; after the last it is given up
 
 
@@ -54,11 +57,26 @@ class Drive:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Drive":
-        kind = d.get("kind", "self")
+        """One entry of a drives.json. The agent writes one of these files, and a slip in it must cost that one drive and nothing else: whatever
+        would only show when the drive is due is refused here, with a ValueError that says what is wrong."""
+        if not isinstance(d, dict):
+            raise ValueError("it is not an object with a name and a time")
+        kind, days, dom = d.get("kind", "self"), d.get("days", [0, 1, 2, 3, 4, 5, 6]), d.get("dom")
+        for wrong, why in (
+                (not isinstance(d.get("name"), str) or not d["name"].strip(), "it has no name"),
+                (not AT.fullmatch(str(d.get("at"))), f'"at" is {d.get("at")!r}, and has to be a time like "08:30"'),
+                (kind not in KINDS, f'"kind" is {kind!r}, and has to be one of {", ".join(KINDS)}'),
+                (not isinstance(days, list) or not days or any(x not in range(7) for x in days), f'"days" is {days!r}, and has to be a list of numbers from 0 (Monday) to 6'),
+                (dom and str(dom) not in map(str, range(1, 32)), f'"dom" is {dom!r}, and has to be a day of the month'),
+                (not re.fullmatch(r"[1-9]\d{0,4}", str(d.get("window_min", 90))), f'"window_min" is {d.get("window_min")!r}, and has to be a number of minutes'),
+                (kind == "script" and not isinstance(d.get("script"), str), "it is of the kind script and names none"),
+                (any(not isinstance(d.get(k), str | None) for k in ("prompt", "effort", "script", "task")), '"prompt", "effort", "script" and "task" have to be texts')):
+            if wrong:
+                raise ValueError(why)
         return cls(
             name=d["name"], at=d["at"], window_min=int(d.get("window_min", 90)),
             days=tuple(d.get("days", [0, 1, 2, 3, 4, 5, 6])), kind=kind,
-            effort=d.get("effort"), prompt=d.get("prompt", ""), script=d.get("script"),
+            effort=d.get("effort"), prompt=d.get("prompt") or "", script=d.get("script"),
             task=d.get("task"), rotate_after=bool(d.get("rotate_after", False)),
             dom=int(d["dom"]) if d.get("dom") else None,
             needs_model=bool(d.get("needs_model", kind != "script")),
@@ -91,26 +109,37 @@ class Scheduler:
                 mtimes[f] = f.stat().st_mtime
             except FileNotFoundError:
                 mtimes[f] = 0.0
-        if mtimes == self._mtimes and self.drives:
+        if mtimes == self._mtimes:
             return
         merged: dict[str, Drive] = {}
+
+        def left_out(f: Path, what: str) -> None:
+            log.warning("%s: %s", f, what)
+            self.missed.append(f"{what} (in {f})")
         for f in self.drives_files:
             if not mtimes.get(f):
                 continue
             try:
-                for d in json.loads(f.read_text(encoding="utf-8")):
+                rows = json.loads(f.read_text(encoding="utf-8"))
+                if not isinstance(rows, list):
+                    raise ValueError("it has to be a list: [ {...}, {...} ]")
+                for k, d in enumerate(rows, 1):
                     try:
                         drive = Drive.from_dict(d)
-                    except (KeyError, ValueError, TypeError) as e:
-                        log.warning("bad drive in %s skipped: %s", f.name, e)
+                    except (KeyError, ValueError, TypeError, AttributeError) as e:
+                        name = d.get("name") if isinstance(d, dict) else None
+                        left_out(f, f"the drive {str(name or f'number {k}')[:60]!r} is left out: {str(e)[:200]}")
                         continue
                     if drive.kind == "script" and f != self.drives_files[0] and not self._bodys_own(drive):
                         self.missed.append(f"{drive.name} in {f}: only the body's own scripts can be drives of the kind script, since the body "
                                            "runs them where no guard looks. Give it the kind self and a prompt that says what to run")
                         continue
                     merged[drive.name] = drive
-            except (OSError, ValueError) as e:
+            except OSError as e:                         # held by another program: looked at again at the next pass
                 log.warning("could not read %s: %s", f, e)
+                mtimes[f] = -1.0
+            except (ValueError, RecursionError) as e:
+                left_out(f, f"none of its drives will run until it can be read again: {str(e)[:200]}")
         self.drives = list(merged.values())
         self._mtimes = mtimes
         log.info("loaded %d drives from %s", len(self.drives), ", ".join(f.name for f in self.drives_files if mtimes.get(f)))

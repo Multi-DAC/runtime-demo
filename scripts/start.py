@@ -9,7 +9,9 @@
 It needs nothing of the body's own code, so that it runs when that is broken."""
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -56,6 +58,28 @@ def python() -> str:
     return str(p) if p.is_file() else sys.executable
 
 
+def undo_what_was_not_tested(say) -> None:
+    """A body that died while a change to it was being tested (body/apply.py) has left the change in and the originals in the state folder. They go
+    back before it starts again: what is in may be what killed it. The body tells of it later."""
+    for note in sorted((STATE / "applying").glob("*/undo.json")):
+        try:
+            row = json.loads(note.read_text(encoding="utf-8"))
+            row["left"] = []
+            for name, was_there in row["had"].items():
+                try:
+                    if was_there:
+                        shutil.copyfile(note.parent / "backup" / name, RUNTIME / name)
+                    else:
+                        (RUNTIME / name).unlink(missing_ok=True)
+                except OSError:
+                    row["left"].append(name)
+            note.write_text(json.dumps(row), encoding="utf-8")
+            note.replace(note.with_name("undone.json"))
+            say(f"proposal {row['pid']} was in but not tested when the body ended; its {len(row['had'])} file(s) are as they were before")
+        except (OSError, ValueError, KeyError, AttributeError) as e:
+            say(f"what {note} says could not be undone: {e}")
+
+
 def main() -> int:
     console, crashes = Console(), 0
     child: list[subprocess.Popen] = []
@@ -75,6 +99,7 @@ def main() -> int:
         env.pop("AGENT_ENV_FILE", None)          # it is for the tests; whoever could set it would name another Operator
     while True:
         began = time.monotonic()
+        undo_what_was_not_tested(console.say)
         console.say("the body starts")
         # without a console here, it gets one that nobody sees, and so does all that it starts
         hidden = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" and sys.stdout is None else {}
