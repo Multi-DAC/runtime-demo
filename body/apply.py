@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -22,10 +24,10 @@ from pathlib import Path
 from typing import Callable
 
 from . import approvals
-from .machine import GIT
-from .proposals import _dir, _set_status, status_of
-from .secrets import refuse_staged
-from .sync import open_to_all
+from .machine import git
+from .proposals import PID, _dir, _set_status, status_of
+from .secrets import GateFailed, keyless, refuse_staged
+from .sync import AUTHOR, may_not_push
 from .workshop import moved_on
 
 log = logging.getLogger("body.apply")
@@ -38,7 +40,7 @@ def _pending(home: Path) -> list[tuple[str, Path, Path]]:
     d = _dir(home)
     out = []
     for p in sorted(d.glob("*.md")):
-        if p.name.lower() == "readme.md" or status_of(p) != "approved":
+        if p.name.lower() == "readme.md" or not PID.fullmatch(p.stem) or status_of(p) != "approved":
             continue
         folder = d / p.stem
         if folder.is_dir() and not (folder / ".attempted").exists():
@@ -50,9 +52,25 @@ def _files(folder: Path) -> list[Path]:
     return [f for f in folder.rglob("*") if f.is_file() and f.name not in (".attempted", REPLACES)]
 
 
+def _out_of_bounds(runtime: Path, rel: Path) -> str | None:
+    """Why a proposal may not write there. Many disks take .ENV for .env, and Windows takes `state.` or STATE~1 for state too."""
+    if any(p in ("..", ".") or re.search(r"[:\x00-\x1f]|~\d|[. ]$", p) for p in rel.parts):
+        return "has a name that not every system reads the same way"
+    if rel.parts[0].casefold() in FORBIDDEN_TOP:
+        return "is outside what a proposal may change"
+    at = runtime
+    for p in rel.parts:
+        if os.path.lexists(at / p) and p not in os.listdir(at):
+            return f"is spelled {', '.join(n for n in os.listdir(at) if n.casefold() == p.casefold()) or 'in another way'} in the body"
+        at = at / p
+    if not (runtime / rel).resolve().is_relative_to(runtime.resolve()):
+        return "leads out of the body"
+    return None
+
+
 def _uncommitted(runtime: Path, rels: list[Path]) -> list[str]:
-    p = subprocess.run([GIT, "-C", str(runtime), "status", "--porcelain", "-z", "--", *[r.as_posix() for r in rels]],
-                       capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+    p = subprocess.run(git(runtime, "status", "--porcelain", "-z", "--", *[r.as_posix() for r in rels]),
+                       capture_output=True, timeout=120, stdin=subprocess.DEVNULL, env=keyless())
     return [e[3:] for e in p.stdout.decode("utf-8", "replace").split("\0") if e] if p.returncode == 0 else []
 
 
@@ -66,8 +84,8 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
         rel = f.relative_to(folder)
         if f.is_symlink() or not f.resolve().is_relative_to(folder.resolve()):
             return False, f"refused: {rel.as_posix()} is a link to somewhere else", []
-        if rel.parts[0] in FORBIDDEN_TOP or ".." in rel.parts:
-            return False, f"refused: {rel.as_posix()} is outside what a proposal may change", []
+        if why := _out_of_bounds(runtime, rel):
+            return False, f"refused: {rel.as_posix()} {why}", []
         rels.append(rel)
     if (folder / REPLACES).exists():      # files are replaced whole, so an older proposal would undo a newer one
         moved = moved_on(runtime, json.loads((folder / REPLACES).read_text(encoding="utf-8")))
@@ -93,7 +111,7 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, target)     # with a time of its own: git goes by size and second to see that a file changed
         cmd = test_cmd or [python_bin, str(runtime / "tests" / "run.py")]
-        p = subprocess.run(cmd, capture_output=True, timeout=900, cwd=str(runtime))
+        p = subprocess.run(cmd, capture_output=True, timeout=900, cwd=str(runtime), stdin=subprocess.DEVNULL, env=keyless())
         out = (p.stdout.decode("utf-8", "replace") + p.stderr.decode("utf-8", "replace"))
         if p.returncode != 0:
             raise RuntimeError("tests failed:\n" + out[-800:])
@@ -118,10 +136,11 @@ def apply_approved(cfg, notify: Callable[[str], object] | None = None,
     results = []
     for pid, mdpath, folder in _pending(cfg.home):
         # a copy where the agent does not write: what is looked at is then what goes in
-        held = cfg.state_dir / "applying" / pid
-        shutil.rmtree(held, ignore_errors=True)
-        shutil.copytree(folder, held, symlinks=True)
+        (cfg.state_dir / "applying").mkdir(parents=True, exist_ok=True)
+        room = Path(tempfile.mkdtemp(dir=cfg.state_dir / "applying"))
+        held = room / "files"
         try:
+            shutil.copytree(folder, held, symlinks=True)
             if not approvals.given(cfg.state_dir, pid, held):
                 question = approvals.ask(cfg.state_dir, pid, held)
                 if question:
@@ -129,22 +148,26 @@ def apply_approved(cfg, notify: Callable[[str], object] | None = None,
                     if notify:
                         notify(question)
                 continue
-            (folder / ".attempted").write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
+            approvals.withdraw(cfg.state_dir, pid)            # one yes, one attempt
+            (folder / approvals.ATTEMPTED).write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
             ok, detail, changed = apply_one(cfg.runtime, held, test_cmd, cfg.python_bin)
         finally:
-            shutil.rmtree(held, ignore_errors=True)
+            shutil.rmtree(room, ignore_errors=True)
         needs_restart = False
         if ok:
             title = mdpath.read_text(encoding="utf-8", errors="replace").splitlines()[0].lstrip("# ").strip()
-            subprocess.run([GIT, "-C", str(cfg.runtime), "add", "-A"], capture_output=True, timeout=120)
-            _, gate = refuse_staged(cfg.runtime)
+            def run(*args: str) -> None:
+                subprocess.run(git(cfg.runtime, *args), capture_output=True, timeout=300, stdin=subprocess.DEVNULL, env=keyless())
+            run("add", "-A")
+            try:
+                _, gate = refuse_staged(cfg.runtime)
+                run(*AUTHOR, "commit", "-q", "-m", f"Agent proposal {pid}, approved by Operator\n\n{title}")
+                if not may_not_push(cfg.runtime):        # a clone of the public repository: this change is nobody else's
+                    run("push", "-q")
+            except GateFailed as e:
+                gate = f"NOT COMMITTED: {e}"
             if gate:
                 detail = f"{detail} . {gate}"
-            subprocess.run([GIT, "-C", str(cfg.runtime), "-c", "user.name=Agent", "-c", "user.email=agent@example.com",
-                            "commit", "-q", "-m", f"Agent proposal {pid}, approved by Operator\n\n{title}"],
-                           capture_output=True, timeout=120)
-            if not open_to_all(cfg.runtime):         # a clone of the public repository: this change is nobody else's
-                subprocess.run([GIT, "-C", str(cfg.runtime), "push", "-q"], capture_output=True, timeout=300, stdin=subprocess.DEVNULL)
             _set_status(mdpath, "applied", f"applied by the body: {detail}")
             applied_dir = _dir(cfg.home) / "applied"
             applied_dir.mkdir(exist_ok=True)

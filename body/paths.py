@@ -14,11 +14,10 @@ ENV_FILE = Path(os.environ.get("AGENT_ENV_FILE") or RUNTIME / ".env")      # the
 _LINE = re.compile(r"""\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(?:(["'])(.*?)\2\s*(?:\#.*)?|(.*?)(?:\s+\#.*)?|\#.*)\s*""")
 
 
-@lru_cache(maxsize=1)
-def _dotenv() -> dict[str, str]:
+def _read(file: Path) -> dict[str, str]:
     out = {}
     try:
-        lines = ENV_FILE.read_text(encoding="utf-8-sig").splitlines()
+        lines = file.read_text(encoding="utf-8-sig").splitlines()
     except OSError:
         return out
     for ln in lines:
@@ -28,9 +27,29 @@ def _dotenv() -> dict[str, str]:
     return out
 
 
+@lru_cache(maxsize=1)
+def _dotenv() -> dict[str, str]:
+    """The .env, and the file it names for the keys. That one lies apart from the runtime, which the agent may read and search."""
+    out = _read(ENV_FILE)
+    at = os.environ.get("AGENT_KEYS_FILE") or out.get("AGENT_KEYS_FILE")
+    return {**out, **{k: v for k, v in _read(Path(os.path.expanduser(at))).items() if v}} if at else out
+
+
 def from_file() -> dict[str, str]:
-    """What the .env says."""
+    """What the .env and the file with the keys say."""
     return dict(_dotenv())
+
+
+def with_keys() -> list[Path]:
+    """The files that hold the body's keys, or may."""
+    at = get("AGENT_KEYS_FILE")
+    return [ENV_FILE, *([Path(os.path.expanduser(at))] if at else [])]
+
+
+def ruled(name: str, default: str = "") -> str:
+    """For what decides whose word counts and what the agent may do: where there is a .env, it alone says so. The environment
+    of this user can be changed by any program that runs as them."""
+    return (_dotenv().get(name) if ENV_FILE.is_file() else os.environ.get(name)) or default
 
 
 def load_env() -> None:

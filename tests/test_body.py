@@ -375,7 +375,8 @@ def test_secrets_classify_splits_action_from_reach():
     from body.secrets import classify
     blob = ("TELEGRAM_BOT_TOKEN=" + TOKEN).encode()
     assert classify(".env.local", blob) == ("unstage", "telegram bot token")
-    assert classify("memory/2026-09-16.md", blob) == ("report", "telegram bot token")
+    assert classify("memory/2026-09-16.md", blob) == ("redact", "telegram bot token")
+    assert classify("memory/2026-09-16.md", b"api_key = " + b"x9f3kq81mzp7" * 3)[0] == "report"          # it may be one
     assert classify("work/drives/x/notes.md", b"nothing here") is None
 
 
@@ -399,8 +400,10 @@ def test_secrets_gate_unstages_a_carrier_and_keeps_a_document():
     staged = sp.run([GIT, "-C", str(d), "diff", "--cached", "--name-only"],
                     capture_output=True, text=True).stdout.split()
     assert ".env.local" not in staged                    # pulled
-    assert "memory/note.md" in staged                    # a document that QUOTES one still commits
-    assert [(a, pth) for a, pth, _ in found] == [("unstage", ".env.local"), ("report", "memory/note.md")]
+    assert "memory/note.md" in staged                    # a document that QUOTES one still commits, without it
+    kept = sp.run([GIT, "-C", str(d), "show", ":memory/note.md"], capture_output=True, text=True).stdout
+    assert kept == "he pasted TELEGRAM_BOT_TOKEN=<telegram bot token>" and TOKEN in (d / "memory" / "note.md").read_text(encoding="utf-8")
+    assert [(a, pth) for a, pth, _ in found] == [("unstage", ".env.local"), ("redact", "memory/note.md")]
     assert ".env.local" in summary and "memory/note.md" in summary
     # exactly one finding per path: sweep_tracked_carriers reads HEAD, not the index, or a
     # freshly staged carrier is reported as "tracked but not ignored" on top of being unstaged
@@ -747,7 +750,7 @@ def test_faded_feeling_and_resurface():
 def test_apply_approved_proposal_with_files():
     import subprocess as sp
     from dataclasses import replace
-    from body import apply, proposals as pr
+    from body import apply, approvals, proposals as pr
     from body.config import load
     from body.sync import GIT
     home = Path(tempfile.mkdtemp())
@@ -764,6 +767,7 @@ def test_apply_approved_proposal_with_files():
     folder = home / "proposals" / "runtime" / pid / "config"
     folder.mkdir(parents=True)
     (folder / "thing.json").write_text('{"v": 2}', encoding="utf-8")
+    approvals.told(cfg.state_dir, pid, folder.parent)
     assert apply.apply_approved(cfg) == []                                        # not approved yet
     pr.settle(home, f"ok {pid}", cfg.state_dir)
     test_cmd = [PY, str(rt / "tests" / "test_body.py"), str(rt / "config" / "thing.json")]
@@ -778,6 +782,7 @@ def test_apply_approved_proposal_with_files():
     pid2, _ = pr.create(home, "Break the thing", "Set v to 3.")
     f2 = home / "proposals" / "runtime" / pid2 / "config"; f2.mkdir(parents=True)
     (f2 / "thing.json").write_text('{"v": 3}', encoding="utf-8")
+    approvals.told(cfg.state_dir, pid2, f2.parent)
     pr.settle(home, f"ok {pid2}", cfg.state_dir)
     res2 = apply.apply_approved(cfg, notify=sent.append, test_cmd=test_cmd)
     assert res2[0][1] is False and (rt / "config" / "thing.json").read_text(encoding="utf-8") == '{"v": 2}'
@@ -785,6 +790,7 @@ def test_apply_approved_proposal_with_files():
     # a proposal aiming outside the allowed tree is refused
     pid3, _ = pr.create(home, "Steal env", "…")
     (home / "proposals" / "runtime" / pid3).mkdir(); (home / "proposals" / "runtime" / pid3 / ".env").write_text("x", encoding="utf-8")
+    approvals.told(cfg.state_dir, pid3, home / "proposals" / "runtime" / pid3)
     pr.settle(home, f"ok {pid3}", cfg.state_dir)
     assert apply.apply_approved(cfg, test_cmd=test_cmd)[0][2].startswith("refused")
 
@@ -807,6 +813,9 @@ def test_housekeeping_guard_confines_clerical_sessions():
     assert run("Write", file_path=str(RUNTIME / "body" / "main.py")) == 2
     assert run("Bash", command="echo hi") == 2
     assert run("Read", file_path=r"C:\Users\user\agent\identity\BOOT_IDENTITY.md") == 0
+    assert run("Read", file_path=r"C:\Users\user\.ssh\id_ed25519") == 2
+    assert run("Read", file_path=r"C:\Users\user\agent\..\other\x.md") == 2
+    assert run("Grep", pattern="x", path=r"C:\Users\user") == 2
 
 
 def test_parse_when():
@@ -1173,11 +1182,12 @@ def test_inbound_block_is_announced_on_the_channel_that_still_works():
 
 
 def test_poller_settles_verdicts_and_wakes_the_loop():
-    from body import proposals as pr
+    from body import approvals, proposals as pr
     from body.state import State
     b = _fake_body()
     p1, f1 = pr.create(b.cfg.home, "First", "…")
     p2, f2 = pr.create(b.cfg.home, "Second", "…")
+    approvals.told(b.cfg.state_dir, p2, f2.parent / p2)
 
     class Tg(_FakeTg):
         calls = 0
@@ -4240,7 +4250,7 @@ def _files_free_up(f, names, when):
 
 def test_a_verdict_that_cannot_be_settled_costs_no_message():
     """Its words must be neither dropped nor left standing in the way of all that comes after."""
-    from body import daylog, proposals as pr
+    from body import approvals, daylog, proposals as pr
     from body.state import State
     words = "I approve the proposals. Also: please move the backup to Saturday."
 
@@ -4251,6 +4261,7 @@ def test_a_verdict_that_cannot_be_settled_costs_no_message():
     for wrong in (UnicodeDecodeError("utf-8", b"x", 0, 1, "invalid start byte"), PermissionError(13, "read-only"), KeyError("x")):
         with _Failing() as f:
             pid, path = pr.create(f.b.cfg.home, "First", "…")
+            approvals.told(f.b.cfg.state_dir, pid, path.parent / pid)
             real, pr._set_status = pr._set_status, lambda *a, w=wrong: (_ for _ in ()).throw(w)
             try:
                 tg = poll(f, words, f"no {pid}", "hello?")
@@ -4260,6 +4271,7 @@ def test_a_verdict_that_cannot_be_settled_costs_no_message():
             assert f.waiting() == [1, 2, 3] and f.log().count("the backup") == 1, (wrong, f.waiting())
     with _Failing() as f:                              # the inbox is in use for a while: given once, said once
         pid, path = pr.create(f.b.cfg.home, "First", "…")
+        approvals.told(f.b.cfg.state_dir, pid, path.parent / pid)
         real, n, gave = State.enqueue, [], []
         keep, pr.record_verdict = pr.record_verdict, lambda *a: gave.append(a[1]) or keep(*a)
 
@@ -4756,7 +4768,7 @@ def test_an_older_proposal_cannot_undo_a_newer_one():
     import os
     import subprocess as sp
     from dataclasses import replace
-    from body import apply, proposals as pr, workshop
+    from body import apply, approvals, proposals as pr, workshop
     from body.config import load
     from body.sync import GIT
     me = ["-c", "user.name=T", "-c", "user.email=t@t"]
@@ -4779,6 +4791,7 @@ def test_an_older_proposal_cannot_undo_a_newer_one():
                 folder = home / "proposals" / "runtime" / pid
                 got = workshop.package(live, sys.executable, folder, folder.with_suffix(".diff"), ws=ws)
                 (folder / apply.REPLACES).write_text(json.dumps(got["replaces"]), encoding="utf-8")
+                approvals.told(cfg.state_dir, pid, folder)
                 pids[name] = pid
                 for f in (live / "body" / "a.py", folder / "body" / "a.py"):
                     os.utime(f, (1.7e9, 1.7e9))        # one size and one second: git takes such a file for unchanged

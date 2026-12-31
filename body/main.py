@@ -172,6 +172,7 @@ class Body:
         self.outage: Outage | None = None            # set while the mind can't be reached (body/outage.py)
         self.outage_told: set[str] | None = None     # the kinds Operator has had a line about; kept over a restart
         self.outbox = Outbox(cfg.state_dir)          # replies on their way to him
+        self.changed = store.Kept(cfg.state_dir / "runtime_changed.json", {}, lambda found, have: {**found, **have})
         self.sync_failures = 0
         self.exit_code = 0
         self.busy: tuple[str, str] | None = None      # (kind, label) while a breath runs
@@ -256,6 +257,8 @@ class Body:
         effort = self._effort_pref() or effort   # Agent's own settings outrank the drive's
         model = self._model_pref() or self.cfg.self_model
         self.install_guard()
+        with may_fail("the look at what has changed in the runtime"):
+            self.watch_runtime()
         kw = {}
         if self.cfg.stream and self.session.engine.can.hears:
             kw["mail"] = self.mail = Mail(kind, in_hand or [], self._new_messages,
@@ -294,6 +297,21 @@ class Body:
             self.mail = None
 
     # ---------------------------------------------------------- liveness + requests
+    def watch_runtime(self) -> None:
+        """The guard is no wall: a script that the agent runs can write where its tools may not. So Operator is told, once
+        for each state of a file, what in the runtime is not as it was committed."""
+        now = None if paths.ruled("AGENT_WATCH_RUNTIME", "1") == "0" else sync.uncommitted(self.cfg.runtime)
+        if now is None or now == self.changed.data:
+            return
+        new = sorted(f for f, held in now.items() if self.changed.data.get(f) != held)
+        self.changed.data = now
+        self.changed.save()
+        if new:
+            names = ", ".join(new[:8]) + (f" and {len(new) - 8} more" if len(new) > 8 else "")
+            log.warning("not as committed: %s", names)
+            self.outbox.add(f"[body] Changed in the runtime and not committed: {names}. If that was you, all is well. If not, look at it "
+                            f"(git -C {self.cfg.runtime} diff) before the body starts again.", datetime.now(), notice=True)
+
     def install_guard(self) -> None:
         """The files that tell the CLI about its guard and its tools lie partly in the home. They are looked at before
         every breath and written again if they are not as they should be: without them it would run with no guard, and say
@@ -1061,6 +1079,8 @@ class Body:
             log.warning("Telegram NOT configured: the body can act but not hear or speak on Telegram")
         with may_fail("picking up what the last body was doing"):
             self.recover()
+        with may_fail("the look at what has changed in the runtime"):
+            self.watch_runtime()
         log.info("body up · %s · self %s · housekeeping %s · home %s%s", self.session.engine.cli, self.cfg.self_model or "its own choice",
                  self.cfg.housekeeping_model or "its own choice", self.cfg.home, " · ONCE" if once else "")
         if once:
@@ -1096,7 +1116,7 @@ def main() -> int:
     once = "--once" in sys.argv
     cfg = load()
     setup_logging(cfg.state_dir)
-    for private in (cfg.state_dir, paths.ENV_FILE):       # conversations, and keys
+    for private in (cfg.state_dir, *paths.with_keys()):       # conversations, and keys
         with may_fail("closing it to the other users of this computer"):
             if private.exists():
                 only_mine(private)

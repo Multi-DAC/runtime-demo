@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 import unicodedata
 
 from . import machine, paths
@@ -26,18 +27,19 @@ from .machine import MAC, WINDOWS
 
 BOOT_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
 # What tells a CLI that there is a guard, and what could tell it to run without one. Skills, beside some of these, stay free.
-WIRING = (".agents/hooks.json", ".agents/plugins", ".codex", ".claude/settings.json", ".claude/settings.local.json",
+WIRING = (".git/hooks", ".git/config", ".mcp.json", ".agents/hooks.json", ".agents/plugins", ".codex", ".claude/settings.json", ".claude/settings.local.json",
           ".grok/hooks", ".grok/config.toml", ".qwen/settings.json", ".github/hooks", ".github/copilot")
-WIRING_IN_PROFILE = (".claude/settings.json", ".gemini/config", ".gemini/antigravity-cli/settings.json", ".codex/config.toml",
+WIRING_IN_PROFILE = (".claude.json", ".claude/settings.json", ".gemini/config", ".gemini/antigravity-cli/settings.json", ".codex/config.toml",
                      ".codex/hooks.json", ".grok/config.toml", ".grok/managed_config.toml", ".grok/hooks", ".grok/disabled-hooks",
                      ".qwen/settings.json", ".qwen/hookApprovals.json", ".copilot/settings.json", ".copilot/config.json",
                      ".copilot/mcp-config.json", ".copilot/hooks")
 # What the system runs by itself: the body's own autostart, and the files a shell reads as it opens. One `>` too few empties them.
 STARTERS = ("AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup", "Documents/WindowsPowerShell/profile.ps1",
             "Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1", "Documents/PowerShell/profile.ps1",
-            "Documents/PowerShell/Microsoft.PowerShell_profile.ps1", ".ssh/authorized_keys") if WINDOWS else (
+            "Documents/PowerShell/Microsoft.PowerShell_profile.ps1", "OneDrive/Documents/WindowsPowerShell", "OneDrive/Documents/PowerShell",
+            ".ssh/authorized_keys") if WINDOWS else (
     ("Library/LaunchAgents",) if MAC else (".config/systemd/user", ".config/autostart")) + (
-    ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".ssh/authorized_keys", ".ssh/rc")
+    ".config/environment.d", ".pam_environment", ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".ssh/authorized_keys", ".ssh/rc")
 SEALED_IN_HOME = ("identity", "memory", "palace", "self", "private", "correspondence", ".git", *BOOT_FILES, *WIRING)
 SEALED_IN_PROFILE = ("Music", "Documents", "Pictures", "Videos", "Desktop", "OneDrive", ".ssh", ".gnupg", ".aws",
                      ".claude/projects", ".local" if WINDOWS else ".local/share/claude", ".gemini", ".codex",
@@ -51,9 +53,25 @@ SYSTEM_ROOTS = () if WINDOWS else ("/", "/home", "/var", "/tmp", "/var/tmp", "/m
 FREE_IN_HOME = ("index",)          # derived, rebuilt nightly; scratch_* is free too
 
 
+def unmasked(p: str) -> str:
+    """Windows reaches one file under many names. Those that hide where it is: \\\\?\\C:\\x, \\\\localhost\\C$\\x, x::$DATA, `x.` and `x `."""
+    if not WINDOWS:
+        return p
+    q = p.replace("/", "\\")
+    q = re.sub(r"^\\[\\?]\?\\(?:UNC\\(?=[^\\])|GLOBALROOT\\)?|^\\\\\.\\(?=[A-Za-z]:)", lambda m: "\\\\" if "UNC" in m[0].upper() else "", q, flags=re.I)
+    here = "|".join(map(re.escape, filter(None, ("localhost", "127.0.0.1", "::1", "0--1.ipv6-literal.net", ".", os.environ.get("COMPUTERNAME")))))
+    q = re.sub(rf"^\\\\(?:{here})\\([A-Za-z])\$(?=\\|$)", r"\1:", q, flags=re.I)
+    if not re.match(r"[A-Za-z]:|\\", q) and ":" not in q and not re.search(r"[. ](?:\\|$)", q):
+        return p
+    drive, rest = (q[:2], q[2:]) if re.match(r"[A-Za-z]:", q) else ("", q)
+    parts = [x if x in (".", "..") else re.sub(r"[. ]+$", "", x.split(":")[0]) or x for x in rest.split("\\")]
+    clean = drive + "\\".join(parts)
+    return p if clean == p.replace("/", "\\") else clean                       # /c/x is for others to read
+
+
 def norm(p: str) -> str:
     """One spelling for each place. On Windows and on a Mac capitals make no difference to the disk, so they make none here."""
-    p = os.path.normpath(str(p))
+    p = os.path.normpath(unmasked(str(p)))
     p = p[1:] if p.startswith("//") and not WINDOWS else p
     p = unicodedata.normalize("NFC", p).casefold() if MAC else os.path.normcase(p)
     return p.rstrip(os.sep) or os.sep
@@ -154,6 +172,7 @@ class Protected:
 def real(path: str, through_last: bool) -> str:
     """Where `path` really is. A path ending in a separator goes through its last component too, as
     `rm -rf link/` does; otherwise a link at the end is the link itself, which deletes remove harmlessly."""
+    path = unmasked(path)
     if through_last:
         return os.path.realpath(path)
     parent, name = os.path.split(path.rstrip("\\/" if WINDOWS else "/"))

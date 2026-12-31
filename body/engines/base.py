@@ -24,9 +24,9 @@ from pathlib import Path
 
 from .. import machine, paths
 from ..paths import RUNTIME
+from ..secrets import KEYS as BODYS_KEYS
 
 log = logging.getLogger("body.engine")
-BODYS_KEYS = {"TELEGRAM_BOT_TOKEN", "AGENT_API_KEY"}
 LAST_WORD_S = 30          # how long a CLI that has closed its output may take to exit
 RESET_RE = re.compile(r"resets?\s+(?:at\s+)?([^\n.]+?)(?:\.|$|\n)", re.I)
 
@@ -316,7 +316,7 @@ class Engine:
         if not cls.others_servers:
             return False
         ours = json.loads((RUNTIME / "config" / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
-        welcome = {s.strip() for s in paths.get("AGENT_OTHER_SERVERS", "").split(",")}
+        welcome = {s.strip() for s in paths.ruled("AGENT_OTHER_SERVERS").split(",")}
         return server not in {cls.server_name.format(s) for s in ours} | welcome
 
     @classmethod

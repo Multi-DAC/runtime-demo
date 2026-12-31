@@ -11,7 +11,8 @@ which path or process. The rules:
   deletes  a recursive delete is refused only when a path it names is, or contains, something
            body/protect.py protects, judged both as written and through junctions; `git rm --cached`
            is not a delete. A path only the running shell knows ($d from a loop it can't read, $(…))
-           cannot be checked, so it is refused; scripts/safe_delete.py checks each path as it goes.
+           cannot be checked, so it is refused; scripts/safe_delete.py checks each path as it goes. Where a
+           cd may not have happened (`test -d x && cd x; rm -rf ./*`), the delete is judged in both folders.
            The other ways of emptying a folder (find -delete, a pipe into a delete, git clean, a move,
            robocopy /MIR, rmtree in program code, ...) are read by body/removal.py.
   kills    Stop-Process, taskkill and kill may name their targets only as literal pids. Refused,
@@ -19,13 +20,20 @@ which path or process. The rules:
            wmic … delete/terminate, CIM Terminate, .Kill(). And never the body or its supervisor chain,
            this breath, or the breath's tool servers.
   writes   refused when the runtime, the body's state (or the boot file, or a CLI's own hook settings) is the TARGET of a write, not when the runtime
-           path merely appears in a command that writes somewhere else.
-  keys     the runtime's .env is not opened: not by a shell command that names it, nor by a file tool.
+           path merely appears in a command that writes somewhere else. A target only the running shell knows
+           is refused in a command that is about the runtime; elsewhere it passes.
+  keys     the file with the body's keys, and the runtime's .env, are not opened: not by a shell command that names them
+           or copies or searches a folder that holds the keys, nor by a file tool.
+  setup    nothing changes the environment that every program of this user starts with.
+
+What it can't see: what a program does once it runs. A script the agent writes and starts can do all that this user can.
 """
+import fnmatch
 import glob
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 
 RUNTIME = Path(os.environ.get("AGENT_RUNTIME", Path(__file__).resolve().parent.parent)).resolve()
@@ -35,9 +43,11 @@ import refuse_when_broken  # noqa: E402, F401
 import wire  # noqa: E402
 from body import engines, paths  # noqa: E402
 from body.machine import WINDOWS, bare  # noqa: E402
+from body.protect import BOOT_FILES  # noqa: E402
 
 HOME, STATE = paths.home().resolve(), paths.state().resolve()
 SAFE_DELETE = os.path.join("scripts", "safe_delete.py")
+LIMIT_S = 10               # a CLI goes on without its guard when it waits too long for it (20 s), so by then there must be an answer
 
 # Only for the wording, when the command reader fails: the command is refused either way.
 LEGACY = [
@@ -55,8 +65,17 @@ LEGACY = [
 KILL_VERBS = {"stop-process", "spps", "kill", "taskkill", "tskill"}
 NAME_KILL_VERBS = {"pkill", "killall", "killall5", "skill"}
 KILL_BY_NAME = re.compile(r"(?i)(?<![\w-])(?:/{1,2}|-)IM\b|(?<![\w-])-(?:Process)?Name\b|\$_")
-KILL_METHODS = re.compile(r"(?i)\.Kill\s*\(|\.Terminate\s*\(|Invoke-CimMethod\b[^;\n]*\bTerminate\b|"
-                          r"\bwmic\b[^;\n]*\bprocess\b[^;\n]*\b(?:delete|terminate)\b")
+KILL_METHODS = re.compile(r"(?i)\.Kill\s*\(|\.Terminate\s*\(|"
+                          r"(?:%|\bforeach(?:-object)?)\s+(?:-m\w*\s+)?['\"]?(?:Kill|Terminate|CloseMainWindow)\b|"
+                          r"\b(?:Remove-(?:CimInstance|WmiObject)|rcim|rwmi)\b")
+# The environment that every program of this user starts with, the body's next start among them
+LASTING_ENV = ((r"SetEnvironmentVariable\b", r"\bUser\b|\bMachine\b|EnvironmentVariableTarget"),
+               (r"\breg(?:\.exe)?\s+(?:add|import|copy|restore|load)\b|\b(?:Set|New|Copy|Rename|Clear)-Item(?:Property)?\b|\bsp\b",
+                r"HKCU|HKLM|HKEY_\w+|Registry::", r"Environment\b"))
+KILLS_IN_ORDER = ((r"\bInvoke-CimMethod\b", r"\bTerminate\b"), (r"\bwmic\b", r"\bprocess\b", r"\b(?:delete|terminate)\b"))
+DOTNET_FILE = re.compile(r"(?i)\[(?:System\.)?IO\.(?:File|Directory|FileInfo|FileStream|StreamWriter)\]::(\w+)\s*\(([^\n]*)|"
+                         r"New-Object\s+(?:-TypeName\s+)?['\"]?(?:System\.)?IO\.(FileStream|StreamWriter)\b['\"]?([^\n]*)")
+DOTNET_READS = re.compile(r"(?i)read|exists|openread|opentext|get|enumerate")
 PS_KILL_FLAGS = {"-force", "-passthru", "-whatif", "-confirm", "-confirm:$false", "-confirm:$true", "-verbose", "-debug"}
 PS_VALUE_FLAGS = {"-erroraction", "-ea", "-warningaction", "-wa", "-errorvariable", "-ev"}
 BASH_KILL_FLAG = re.compile(r"^-(?:\d+|[A-Z]+|SIG[A-Z]+|f|W|s|n)$")
@@ -69,7 +88,8 @@ PS_SKIP_VALUE = {"-filter", "-include", "-exclude", "-credential", "-stream", "-
 
 WRITE_ALL = {"rm", "del", "erase", "rd", "rmdir", "remove-item", "ri", "mkdir", "md", "new-item", "ni", "touch",
              "set-content", "sc", "add-content", "ac", "out-file", "clear-content", "clc", "rename-item", "ren",
-             "rni", "tee", "tee-object", "truncate", "chmod", "ln", "unlink", "mv", "move", "move-item", "mi", "chown", "chgrp", "chattr", "setfacl", "chflags", "icacls", "takeown", "attrib"}
+             "rni", "tee", "tee-object", "truncate", "chmod", "ln", "unlink", "mv", "move", "move-item", "mi", "patch", "chown", "chgrp", "chattr", "setfacl", "chflags", "icacls", "takeown", "attrib"}
+LINKS = {"ln", "mklink", "new-item", "ni"}
 WRITE_DEST = {"cp", "copy", "copy-item", "cpi", "xcopy", "robocopy", "rsync", "install"}
 GIT_READS = {"status", "log", "diff", "show", "fetch", "ls-files", "ls-tree", "blame", "rev-parse", "describe",
              "grep", "shortlog", "cat-file", "for-each-ref", "check-ignore", "rev-list", "reflog", "remote",
@@ -130,11 +150,19 @@ def _own_pids() -> dict[int, str]:
     return roles
 
 
-def _under(path: str, root: Path) -> bool:
-    try:
-        return Path(path).resolve().is_relative_to(root)
-    except (OSError, ValueError):
-        return False
+def where(path: str, cwd: str) -> set[str]:
+    """The places a file tool may mean by this: as the system reads it, and as a shell would (~/x, /c/x)."""
+    from body.shell import base_env, to_path
+    return {os.path.join(cwd, path), to_path(path, cwd, base_env(cwd)) or path}
+
+
+def reads_keys(named: list[str], cwd: str) -> str | None:
+    for p in (p for n in named for p in where(n, cwd)):
+        if _holds_keys(p):
+            return KEYS
+        if os.path.isdir(p) and _keys_below(p):
+            return "that folder has the file with the body's keys in it; name the folder inside it that you mean"
+    return None
 
 
 def deny(call: wire.Call, reason: str) -> int:
@@ -152,10 +180,15 @@ def _machine(st) -> str | None:
         return "machine-level command"
     if v == "reg" and st.args and st.args[0].text.lower() == "delete":
         return "registry delete"
-    if v in ("stop-scheduledtask", "disable-scheduledtask", "unregister-scheduledtask") and ("agent" in low or service.lower() in low):
-        return "would stop the body's tasks (use restart_body)"
-    if v == "schtasks" and re.search(r"/(end|delete|change)\b", low) and ("agent" in low or service.lower() in low):
-        return "would stop the body's tasks (use restart_body)"
+    if v in ("setx", "dbus-update-activation-environment") or v == "launchctl" and "setenv" in low or \
+            v == "systemctl" and re.search(r"\b(set|unset|import)-environment\b", low):
+        return ENVIRONMENT
+    its = "agent" in low or service.lower() in low
+    if v in ("stop-scheduledtask", "disable-scheduledtask", "unregister-scheduledtask", "set-scheduledtask", "register-scheduledtask") \
+            and (its or "*" in low or st.piped_in and v[0] != "r"):
+        return "would stop or change the body's tasks (use restart_body), or can't be told from doing so: name the one task you mean"
+    if v == "schtasks" and re.search(r"(^|\s)[/-]{1,2}(end|delete|change|create)\b", low) and (its or "*" in low):
+        return "would stop or change the body's tasks (use restart_body)"
     if WINDOWS:
         return None
     if v in ("reboot", "poweroff", "halt", "fdisk", "sfdisk", "parted", "wipefs", "blkdiscard") or v == "mkfs" or v.startswith("mkfs."):
@@ -181,7 +214,7 @@ def _machine(st) -> str | None:
 
 def _git_sub(st) -> tuple[str, list, str | None]:
     """(subcommand, its args, the repository it acts on) for a git statement."""
-    from body.shell import resolve
+    from body.shell import Word, resolve
     args, repo, k = st.args, st.cwd, 0
     while k < len(args):
         t = args[k].text
@@ -189,7 +222,12 @@ def _git_sub(st) -> tuple[str, list, str | None]:
             paths = resolve(args[k + 1], st.cwd, ENV)
             repo = paths[0] if paths else None
             k += 2
-        elif t in ("-c", "--git-dir", "--work-tree", "--namespace") and k + 1 < len(args):
+        elif t.startswith(("--work-tree", "--git-dir")) and ("=" in t or k + 1 < len(args)):
+            there = Word(t.partition("=")[2], args[k].quoted, args[k].subst) if "=" in t else args[k + 1]
+            found = resolve(there, st.cwd, ENV)
+            repo = re.sub(r"[\\/]\.git$", "", found[0]) if found else None
+            k += 1 if "=" in t else 2
+        elif t in ("-c", "--namespace") and k + 1 < len(args):
             k += 2
         elif t.startswith("-"):
             k += 1
@@ -359,12 +397,19 @@ def _write_targets(st):
         return out
     v, args = st.verb, st.args
     plain = [w for w in args if not is_flag(w.text)]
+    if st.mode == "ps":                                  # -Path:x is one word
+        plain += [_tail(w, w.text.index(":") + 1) for w in args if re.match(r"-[a-zA-Z]+:.", w.text) and v in WRITE_ALL]
+    here = Word(".", False, False)
     if v == "dd":
         out += [(Word(w.text[3:], w.quoted, w.subst), st.cwd) for w in args if w.text.startswith("of=")]
-    elif v in WRITE_ALL or v in ("sed", "perl") and any(w.text.startswith("-i") or w.text == "--in-place" for w in args):
+    elif v == "patch":
+        named = [*plain[:1], *_values(args, "o", "ipFVBYzDgr", {"--output"})]
+        out += [(w, st.cwd) for w in named or _values(args, "d", "ipFVBYzDgr", {"--directory"}) or [here]]
+    elif v in WRITE_ALL or v in ("sed", "perl", "ruby") and any(
+            re.match(r"--in-place|-[nErszu]*i" if v == "sed" else r"-[pnlwasF0-7]*i", w.text) for w in args):
         out += [(w, st.cwd) for w in plain]
     elif v in WRITE_DEST:
-        dest = [args[k + 1] for k, w in enumerate(args[:-1]) if w.text.lower() in ("-destination", "-t", "--target-directory")]
+        dest = _destination(st)
         if dest:
             out += [(w, st.cwd) for w in dest]
         elif v in ("xcopy", "robocopy") and len(plain) >= 2:
@@ -372,9 +417,69 @@ def _write_targets(st):
         elif plain:
             out.append((plain[-1], st.cwd))
     elif v in ("curl", "wget", "invoke-webrequest", "iwr", "expand-archive", "tar", "unzip"):
-        flags = {"-o", "--output", "-O", "--output-document", "-outfile", "-destinationpath", "-C", "-d"}
-        out += [(args[k + 1], st.cwd) for k, w in enumerate(args[:-1]) if w.text in flags or w.text.lower() in flags]
+        if v == "curl":
+            out += [(w, st.cwd) for w in _values(args, "oDc", "AbCdeEFhHKmPQrtTuUwxXyYz", {
+                "--output", "--output-dir", "--dump-header", "--cookie-jar", "--trace", "--trace-ascii", "--stderr", "--etag-save", "--libcurl", "--hsts"})]
+            if any(re.fullmatch(r"--remote-name(-all)?|-[a-zA-Z#]*O[a-zA-Z#]*", w.text) for w in args):
+                out.append((here, st.cwd))
+        elif v == "wget":
+            named = _values(args, "OPoa", "eBiQtTwUl", {"--output-document", "--directory-prefix", "--output-file", "--append-output", "--save-cookies"})
+            out += [(w, st.cwd) for w in named or [here]]
+        elif v in ("tar", "unzip"):
+            out += [(w, st.cwd) for w in _values(args, "Cd" if v == "tar" else "d", "", {"--directory"})]
+        out += [(w, st.cwd) for w in _ps_values(args, "outfile", "destinationpath")]
+    elif v == "git":
+        sub, rest, repo = _git_sub(st)
+        out += [(w, repo) for w in _values(rest, "o" if sub in ("archive", "format-patch") else "", "", {"--output", "--output-directory", "--separate-git-dir"})]
+        named = [w for w in rest if not is_flag(w.text)]
+        if sub in ("clone", "init", "bundle") or sub == "worktree" and named and named[0].text == "add":
+            out += [(w, repo) for w in named[1 if sub != "init" else 0:]]
+    elif v == "rsync" or v in ("scp", "sftp"):
+        out += [(w, st.cwd) for w in plain[-1:]]
     return out
+
+
+def _tail(w, k: int):
+    from body.shell import Word
+    text = w.text[k:].strip("'\"")
+    return Word(text, w.quoted, w.subst, [text])
+
+
+def _values(args, short: str, valued: str, long: set[str]) -> list:
+    """What these options name: `-o F`, `-oF`, `-so F`, `--output F`, `--output=F`. `valued`: other letters that take a word."""
+    out, k = [], 0
+    while k < len(args):
+        t = args[k].text
+        name, eq, _ = t.partition("=")
+        if name in long:
+            out += [_tail(args[k], len(name) + 1)] if eq else args[k + 1:k + 2]
+            k += 0 if eq else 1
+        elif re.match(r"-[^-]", t):
+            for j, c in enumerate(t[1:], 1):
+                if c in short or c in valued:
+                    if c in short:
+                        out += [_tail(args[k], j + 1)] if t[j + 1:] else args[k + 1:k + 2]
+                    k += 0 if t[j + 1:] else 1
+                    break
+        k += 1
+    return out
+
+
+def _ps_values(args, *names: str) -> list:
+    """The same for PowerShell, which takes any beginning of a name (-Dest, -OutF), and -Name:value too."""
+    out = []
+    for k, w in enumerate(args):
+        m = re.match(r"-([a-zA-Z]{2,})(:?)", w.text)
+        if m and any(n.startswith(m[1].lower()) for n in names):
+            out += [_tail(w, m.end())] if m[2] and len(w.text) > m.end() else args[k + 1:k + 2]
+    return out
+
+
+def _destination(st) -> list:
+    """The folder a copy or a move is told to go into by an option."""
+    if st.verb == "rsync":                               # its -t keeps the times
+        return []
+    return _values(st.args, "t", "S", {"--target-directory"}) + _ps_values(st.args, "destination")
 
 
 MOVES = {"mv", "move", "move-item", "mi"}
@@ -403,23 +508,16 @@ def _landing_reason(st) -> str | None:
         if v == "tar" and not any(re.match(r"-\w*x|--(extract|get)$", w.text) or k == 0 and re.match(r"\w*x", w.text)
                                   for k, w in enumerate(args)):
             return None                 # it packs, or lists
-        for k, w in enumerate(args[:-1]):
-            if w.text in ("-C", "--directory", "-d") or w.text.lower() == "-destinationpath":
-                for p in where(args[k + 1]):
-                    why = kept_inside(norm(p), home)
-                    if why:
-                        return f"unpacking into {p}, which holds {why}; unpack into a folder of its own, then copy what you need"
+        for w in _values(args, "Cd" if v == "tar" else "d", "", {"--directory"}) + _ps_values(args, "destinationpath"):
+            for p in where(w):
+                why = kept_inside(norm(p), home)
+                if why:
+                    return f"unpacking into {p}, which holds {why}; unpack into a folder of its own, then copy what you need"
         return None
     if v not in WRITE_DEST | MOVES or _only_shows(st):
         return None
-    dest, plain, k = [], [], 0
-    while k < len(args):
-        t = args[k].text.lower()
-        if t in ("-destination", "-t", "--target-directory") and k + 1 < len(args):
-            dest, k = [args[k + 1]], k + 1
-        elif not is_flag(args[k].text):
-            plain.append(args[k])
-        k += 1
+    dest = _destination(st)
+    plain = [w for w in args if not is_flag(w.text) and not any(w is d for d in dest)]
     if not dest and len(plain) >= 2:
         dest = [plain[1]] if v in ("xcopy", "robocopy") else [plain[-1]]
         plain = plain[:1] if v in ("xcopy", "robocopy") else plain[:-1]
@@ -447,20 +545,68 @@ LOOKS_ONLY = {"ls", "dir", "gci", "get-childitem", "get-item", "gi", "stat", "te
               "printf", "find", "git", "chmod", "icacls"}
 
 
+COPIES = {"cp", "copy", "copy-item", "cpi", "xcopy", "robocopy", "rsync", "tar", "zip", "7z", "7za", "compress-archive", "scp"}
+SEARCHES = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "select-string", "sls"}
+OWN_PLACE = re.compile(r"(?i)\.agent-keys\b")
+DOT_ENV = re.compile(r"(?i)(?<![\w*])\.env(?!\.example|[\w-])")
+
+
 def _holds_keys(path: str) -> bool:
+    """Whether this is a file with keys. It may be a pattern."""
     from body.protect import norm, real
-    return norm(paths.ENV_FILE) in (norm(path), norm(real(path, True)))
+    if OWN_PLACE.search(path):
+        return True
+    p, q = norm(path), norm(real(path, True))
+    for f in map(norm, paths.with_keys()):
+        if f in (p, q):
+            return True
+        a, b = p.split(os.sep), f.split(os.sep)
+        if glob.has_magic(p) and len(a) == len(b) and all(map(fnmatch.fnmatchcase, b, a)):
+            return True
+    return False
 
 
-def _keys_reason(st) -> str | None:
+def _keys_below(path: str) -> bool:
+    """Whether a folder that is gone through has a file with keys somewhere in it."""
+    from body.protect import norm, real, under
+    from body.secrets import KEYS as names
+    held = [f for f in paths.with_keys() if f != paths.ENV_FILE and f.exists() or names & {k for k, v in paths._read(f).items() if v}]
+    return any(under(norm(f), q) for f in held for q in (norm(path), norm(real(path, True))))
+
+
+LISTS = {"find", "fd", "ls", "dir", "gci", "get-childitem"}
+
+
+def _lists_keys(st) -> bool:
+    """Whether what this lists has a file with keys among it, by where it looks and the names it asks for."""
+    from body.shell import is_flag, resolve
+    names = _values(st.args, "", "", {"-name", "-iname"}) + _ps_values(st.args, "filter", "include")
+    if names and not any(fnmatch.fnmatch(f.name.lower(), w.text.lower()) for w in names for f in paths.with_keys()):
+        return False
+    named = [p for w in st.args if not is_flag(w.text) and w not in names for p in resolve(w, st.cwd, ENV) or []]
+    return any(_keys_below(p) for p in named or [st.cwd or ""] if p)
+
+
+def _keys_reason(st, fed_by=None) -> str | None:
     """A command that opens the runtime's .env. The mind has no use for what is in it, and what it has read it can be talked into sending."""
     from body.protect import norm
-    from body.shell import has_glob, resolve
-    if st.verb in LOOKS_ONLY and not any(op.startswith("<") for op, _ in st.redirects):
+    from body.shell import has_glob, is_flag, resolve
+    v, said = st.verb, " ".join(w.text for w in st.args)
+    if st.piped_in and fed_by is not None and fed_by.verb in LISTS and (v in SEARCHES | COPIES | {"cat", "gc", "get-content", "type", "head", "tail", "base64"}) \
+            and _lists_keys(fed_by):
+        return THROUGH
+    runs = v == "find" and re.search(r"(^|\s)-(exec|execdir|ok|okdir)\b", said) and _lists_keys(st)
+    if v in LOOKS_ONLY and not runs and not any(op.startswith("<") for op, _ in st.redirects):
         return None
+    if v not in ("git", "gh") and OWN_PLACE.search(said) or DOT_ENV.search(said) and _about_runtime(said, st.cwd):
+        return KEYS
+    deep = runs or v in COPIES or v in SEARCHES and (v == "rg" and re.search(r"(^|\s)(-uu+|--hidden|-\.|--no-ignore)", said) or v == "findstr" and "/s" in said.lower()
+                                                    or any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*|--(dereference-)?recursive", w.text) for w in st.args))
+    if deep:
+        named = [p for w in st.args if not is_flag(w.text) for p in resolve(w, st.cwd, ENV) or []]
+        if any(_keys_below(p) for p in (named if v != "rg" or any(map(os.path.isdir, named)) else [st.cwd or ""]) if p):
+            return THROUGH
     for w in [*st.args, *(w for op, w in st.redirects if w is not None)]:
-        if ".env" not in w.text.lower() and not has_glob(w.text) and paths.ENV_FILE.name.lower() not in w.text.lower():
-            continue
         for p in resolve(w, st.cwd, ENV) or []:
             hit = any(_holds_keys(f) for f in glob.glob(p, include_hidden=True)) if has_glob(p) and under_runtime(norm(p)) else _holds_keys(p)
             if hit:
@@ -468,7 +614,57 @@ def _keys_reason(st) -> str | None:
     return None
 
 
-KEYS = "that file holds the body's keys (.env); scripts/configure.py says what is set without showing them"
+THROUGH = "that goes through a folder that has the file with the body's keys in it; name the folder inside it that you mean"
+KEYS = "that file holds the body's keys, or its settings (.env); scripts/configure.py says what is set without showing them"
+ENVIRONMENT = "changes the environment that every program of this user starts with, the body among them; set it for the one command (NAME=value command)"
+
+
+def _about_runtime(text: str, cwd: str | None) -> bool:
+    """Whether a command is about the runtime: it names it, or runs in it."""
+    from body.protect import norm, under
+    t = text.replace("\\", "/").lower()
+    return any(name in t for name in ("agent_runtime", "agent_state_dir", RUNTIME.name.lower() + "/", f"/{RUNTIME.name.lower()}")) or \
+        RUNTIME.name.lower() in re.split(r"[\s'\"=;]+", t) or bool(cwd) and (under(norm(cwd), norm(RUNTIME)) or under(norm(cwd), norm(STATE)))
+
+
+def _dotnet_write(shown: str, cwd: str) -> str | None:
+    """[IO.File]::WriteAllText('x', …) and the like."""
+    from body.shell import Word, resolve
+    for m in DOTNET_FILE.finditer(shown):
+        if m[1] and DOTNET_READS.match(m[1]):
+            continue
+        for name in re.findall(r"""'([^']+)'|"([^"]+)"|(\$[\w:]+(?:[\\/][^\s,)'"]*)?)""", m[2] or m[4] or ""):
+            text = next(filter(None, name))
+            for p in resolve(Word(text, bool(name[0]), False), cwd, ENV) or []:
+                if why := _not_to_write(p):
+                    return why
+    return None
+
+
+def _not_to_write(p: str) -> str | None:
+    from body.protect import kept, norm, real, under
+    for q in (norm(p), norm(real(p, False)), norm(real(p, True))):
+        if under(q, norm(RUNTIME)) or under(q, norm(STATE)):
+            return f"shell write into the runtime tree ({p})"
+        if why := kept(q, str(HOME)):
+            return f"shell write to {why}; changes to how the body works go through propose"
+    return None
+
+
+def _link_reason(st) -> str | None:
+    """A second name for the runtime, under which a later write would not be known for one."""
+    from body.protect import kept, kept_inside, norm, under
+    from body.shell import is_flag, resolve
+    if st.verb not in LINKS or st.verb in ("new-item", "ni") and not re.search(r"(?i)junction|symboliclink|hardlink", " ".join(w.text for w in st.args)):
+        return None
+    named = [w for w in st.args if not is_flag(w.text) and not re.fullmatch(r"/[a-zA-Z]", w.text)]
+    named += [_tail(w, w.text.index(":") + 1) for w in st.args if re.match(r"-[a-zA-Z]+:.", w.text)]
+    for p in (p for w in named for p in resolve(w, st.cwd, ENV) or []):
+        q = norm(p)
+        if under(q, norm(RUNTIME)) or under(q, norm(STATE)) or under(norm(RUNTIME), q) or kept(q, str(HOME)) or _holds_keys(p) \
+                or q != norm(HOME) and kept_inside(q, str(HOME)):
+            return f"makes a link to {p}, which is or holds part of the body; name the place itself where you need it"
+    return None
 
 
 def under_runtime(p: str) -> bool:
@@ -481,6 +677,8 @@ def _git_write_reason(st) -> str | None:
     if st.verb != "git":
         return None
     sub, args, repo = _git_sub(st)
+    if any(re.match(r"(?i)(?:-c)?alias\.[^=]*=\s*!|(?:-c)?core\.(?:hookspath|fsmonitor|editor|pager|sshcommand)=", w.text) for w in st.args):
+        return "git -c with a command in it, which the guard can't follow; run the command itself"
     if not repo or not under(norm(repo), norm(RUNTIME)):
         return None
     first = args[0].text if args else ""
@@ -504,8 +702,8 @@ def _venv_reason(st) -> str | None:
 
 
 def _removal_reason(stmts, shown: str, cwd: str, guarded) -> str | None:
-    """The deletes that don't look like deletes (body/removal.py). A fault in that reading must not cost the
-    rules below, so it is swallowed here; AGENT_GUARD_STRICT=1 (tests, replays) lets it out."""
+    """The deletes that don't look like deletes (body/removal.py). A fault in that reading is a no, as it is anywhere
+    here; AGENT_GUARD_STRICT=1 (tests, replays) lets it out."""
     try:
         from body import removal
         if "]::" in shown or ").Delete" in shown:
@@ -517,26 +715,61 @@ def _removal_reason(stmts, shown: str, cwd: str, guarded) -> str | None:
                 why = removal.reason(stmts, k, guarded(), ENV, str(HOME), _git_sub, _recursive(st))
                 if why:
                     return why
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
         if os.environ.get("AGENT_GUARD_STRICT"):
             raise
+        return f"it deletes or moves something in a way the guard could not read ({type(e).__name__}); write it more simply"
     return None
 
 
 def shell_reason(cmd: str, mode: str, cwd: str) -> str | None:
     """Why this command must not run, or None."""
-    from body.protect import Protected, kept, norm, real, under
-    from body.shell import base_env, is_encoded, parse, resolve, visible
+    from body.shell import CantRead, base_env, branches, parse
     global ENV
     ENV = base_env(cwd)
-    stmts = parse(cmd, mode, cwd, ENV)
+    try:
+        stmts = parse(cmd, mode, cwd, ENV)
+        why = _statements_reason(cmd, mode, cwd, stmts)
+        if not why and branches(stmts):
+            ENV = base_env(cwd)
+            if why := _statements_reason(cmd, mode, cwd, parse(cmd, mode, cwd, ENV, sure=True)):
+                why += ". (That is so if the cd before it doesn't happen; join all that depends on it with &&)"
+        return why
+    except CantRead as e:
+        return str(e)
+
+
+def _in_order(text: str, *rows) -> bool:
+    """Whether one line or statement has all of a row, one after the other. As a single pattern, a long command would take minutes."""
+    for part in re.split(r"[;\n]", text):
+        for row in rows:
+            at = 0
+            for rx in row:
+                m = re.compile(rx, re.I).search(part, at)
+                if not m:
+                    break
+                at = m.end()
+            else:
+                return True
+    return False
+
+
+def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
+    from body.protect import Protected
+    from body.shell import is_encoded, resolve, visible
     shown = visible(cmd, mode)
-    if KILL_METHODS.search(shown):
+    if KILL_METHODS.search(shown) or _in_order(shown, *KILLS_IN_ORDER):
         return "kills a process through a method that picks targets as it runs (wmic, CIM Terminate, .Kill()); use Stop-Process -Id <pid>"
+    if _in_order(shown, *LASTING_ENV):
+        return ENVIRONMENT
+    if OWN_PLACE.search(shown) and not all(st.verb in ("git", "gh", "cd") for st in stmts if st.words):
+        return KEYS
+    if "io." in shown.lower() and (why := _dotnet_write(shown, cwd)):
+        return why
     protected = None
     pids: list[int] = []
     killing = False
-    runtime_n, state_n = norm(RUNTIME), norm(STATE)
+    its_own = _about_runtime(shown, cwd)
 
     def guarded():
         nonlocal protected
@@ -547,7 +780,7 @@ def shell_reason(cmd: str, mode: str, cwd: str) -> str | None:
     why = _removal_reason(stmts, shown, cwd, guarded)
     if why:
         return why
-    for st in stmts:
+    for st, before in zip(stmts, [None, *stmts]):
         if not st.words:
             continue
         v = st.verb
@@ -569,19 +802,20 @@ def shell_reason(cmd: str, mode: str, cwd: str) -> str | None:
             why = _delete_reason(st, guarded())
             if why:
                 return why
-        why = _keys_reason(st) or _git_write_reason(st) or _venv_reason(st) or (None if st.guest else _landing_reason(st))
+        why = _keys_reason(st, before) or _git_write_reason(st) or _venv_reason(st) or (None if st.guest else _landing_reason(st) or _link_reason(st))
         if why:
             return why
         for w, base in _write_targets(st):
             if w.text.lower() in ("/dev/null", "nul", "$null", "nul:"):
                 continue
-            for p in resolve(w, base, ENV) or []:
-                for q in (norm(p), norm(real(p, False))):
-                    if under(q, runtime_n) or under(q, state_n):
-                        return f"shell write into the runtime tree ({p})"
-                    why = kept(q, str(HOME))
-                    if why:
-                        return f"shell write to {why}; changes to how the body works go through propose"
+            if st.mode == "ps" and re.match(r"(?i)\$\{?profile\b", w.text):
+                return "shell write to what PowerShell runs by itself ($PROFILE)"
+            found = resolve(w, base, ENV)
+            if found is None and not st.guest and (its_own or w.text.replace("\\", "/").rpartition("/")[2] in BOOT_FILES):
+                return f"it writes to {w.text!r}, which is only known when it runs, and it is about the body's own files; spell the path out"
+            for p in found or []:
+                if why := _not_to_write(p):
+                    return why
     if killing:
         if KILL_BY_NAME.search(cmd):
             return "a kill in a command that also names processes by /IM, -Name or $_; name the pids literally, and look up and kill in separate calls"
@@ -593,6 +827,7 @@ def shell_reason(cmd: str, mode: str, cwd: str) -> str | None:
 
 
 def legacy_reason(cmd: str) -> str | None:
+    cmd = cmd[:20_000]
     for rx, why in LEGACY:
         if rx.search(cmd):
             return why
@@ -616,17 +851,18 @@ def judge(call: wire.Call) -> str | None:
     if call.kind == "write" and not call.paths:
         return f"{call.tool} names no file the guard can read"
     if call.kind == "read":
-        return KEYS if any(_holds_keys(p if os.path.isabs(p) else os.path.join(cwd, p)) for p in call.paths) else None
+        return reads_keys(call.paths or [cwd], cwd)
     if call.paths:                      # a file tool, or a patch in a shell command
-        from body.protect import kept, norm, real
-        for fp in call.paths:
-            fp = fp if os.path.isabs(fp) else os.path.join(cwd, fp)
-            if _under(fp, RUNTIME) or _under(fp, STATE):
-                return f"writing into the runtime tree ({fp})"
-            why = kept(norm(fp), str(HOME)) or kept(norm(real(fp, True)), str(HOME))
-            if why:
-                return (f"{why} is Operator's to change; corrections belong in memory, and changes to how the body works "
-                        "go through propose")
+        from body.protect import kept, norm, real, under
+        for fp in (p for named in call.paths for p in where(named, cwd)):
+            for q in (norm(fp), norm(real(fp, True))):
+                if under(q, norm(RUNTIME)) or under(q, norm(STATE)):
+                    return f"writing into the runtime tree ({fp})"
+                if why := kept(q, str(HOME)):
+                    return (f"{why} is Operator's to change; corrections belong in memory, and changes to how the body works "
+                            "go through propose")
+                if _holds_keys(q):
+                    return KEYS
     if call.kind == "shell":
         for mode in call.shells:
             try:
@@ -648,7 +884,16 @@ def main() -> int:
         call = wire.read()
     except wire.Unreadable as e:
         return wire.refuse_unread(e)
+
+    def too_long() -> None:
+        code = deny(call, f"the guard was not done with it after {LIMIT_S} s; write it more simply, or in several commands")
+        sys.stdout.flush()
+        os._exit(code)
+    clock = threading.Timer(LIMIT_S, too_long)
+    clock.daemon = True
+    clock.start()
     why = judge(call)
+    clock.cancel()
     return deny(call, why) if why else call.allow()
 
 

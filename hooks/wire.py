@@ -86,7 +86,14 @@ class Call:
 
 
 def _strings(args: dict, *parts: str) -> list[str]:
-    return [v for k, v in args.items() if isinstance(v, str) and v and any(p in k.lower() for p in parts)]
+    """The texts under names like these; some tools take a list of files, or of {"path": …}."""
+    out = []
+    for k, v in args.items():
+        if any(p in k.lower() for p in parts):
+            out += [s for s in (v if isinstance(v, list) else [v]) if isinstance(s, str) and s]
+        if isinstance(v, list):
+            out += [s for one in v if isinstance(one, dict) for s in _strings(one, *parts)]
+    return out
 
 
 def _command(said, shells: tuple[str, ...]) -> tuple[tuple[str, ...], str]:

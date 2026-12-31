@@ -16,7 +16,7 @@ if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
 from body import engines, paths  # noqa: E402
-from body.machine import GIT  # noqa: E402
+from body.machine import git  # noqa: E402
 from memory_mcp import index  # noqa: E402
 
 HANDOFF_LONG = 20000   # never truncated; above this the orientation just notes the size
@@ -309,7 +309,7 @@ def _home_changes(home: Path, since_iso: str | None) -> list[str]:
     if not since_iso or not (home / ".git").exists():
         return []
     try:
-        p = subprocess.run([GIT, "-C", str(home), "log", f"--since={since_iso}", "--format=%an\x1f%ad %an: %s",
+        p = subprocess.run([*git(home, "log"), f"--since={since_iso}", "--format=%an\x1f%ad %an: %s",
                             "--date=format:%m-%d %H:%M"], capture_output=True, text=True, encoding="utf-8", timeout=15)
     except (OSError, subprocess.SubprocessError):
         return []
@@ -326,7 +326,7 @@ def _runtime_changes(runtime: Path, since_iso: str | None) -> list[str]:
         return []
     since = since_iso
     try:
-        p = subprocess.run([GIT, "-C", str(runtime), "log", f"--since={since}", "--format=%ad %s", "--date=format:%m-%d %H:%M"],
+        p = subprocess.run([*git(runtime, "log"), f"--since={since}", "--format=%ad %s", "--date=format:%m-%d %H:%M"],
                            capture_output=True, text=True, timeout=15)
         return [l for l in p.stdout.splitlines() if l.strip()][:12] if p.returncode == 0 else []
     except (OSError, subprocess.SubprocessError):

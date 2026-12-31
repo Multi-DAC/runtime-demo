@@ -56,6 +56,12 @@ GIT = _windows_git() if WINDOWS else ""
 GIT = GIT or which("git") or "git"
 
 
+def git(repo, *args: str) -> list[str]:
+    """A git command of the body's own. The agent works in these repositories, and a hook that lies in one would be run by
+    the body, where no guard looks."""
+    return [GIT, "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-C", str(repo), *args]
+
+
 def _bash() -> str:
     """Bash, or "". On Windows only Git's: the bash.exe in System32 is another system's (WSL), with other paths."""
     if not WINDOWS:

@@ -67,8 +67,8 @@ def _nowhere(d: Path) -> dict[str, str]:
     for name in ("home", "state", "repos", "archive", "post", "tmp"):
         (d / name).mkdir(parents=True)
     return {"AGENT_HOME": str(d / "home"), "AGENT_STATE_DIR": str(d / "state"), "AGENT_REPOS": str(d / "repos"),
-            "AGENT_ARCHIVE": str(d / "archive"), "AGENT_POSTBOX": str(d / "post"), "AGENT_ENV_FILE": str(d / "none"),
-            "AGENT_PROGRAM": "no-such-program", **{k: str(d / "tmp") for k in ("TEMP", "TMP", "TMPDIR")}}
+            "AGENT_ARCHIVE": str(d / "archive"), "AGENT_POSTBOX": str(d / "post"), "AGENT_ENV_FILE": str(d / "none"), "AGENT_KEYS_FILE": str(d / "no-keys"),
+            "AGENT_PROGRAM": "no-such-program", "AGENT_WATCH_RUNTIME": "0", **{k: str(d / "tmp") for k in ("TEMP", "TMP", "TMPDIR")}}
 
 
 def _heard(p: subprocess.Popen, until: float) -> str:

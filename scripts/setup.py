@@ -173,24 +173,43 @@ def _written(v: str) -> str:
 
 
 def save(new: dict[str, str]) -> None:
-    """Into the .env, which only this user can read from its first byte on."""
-    from body import machine, paths
-    at = paths.ENV_FILE
-    old = at if at.is_file() else RUNTIME / ".env.example"
-    text = with_settings(old.read_text(encoding="utf-8-sig"), new)
+    """Into the .env, and the keys into a file of their own, apart from the runtime: the agent may read and search the
+    runtime, and would meet them there. Keys that somebody has put into the .env go over too."""
+    from body import paths
+    from body.secrets import KEYS
+    env = paths.ENV_FILE
+    text = (env if env.is_file() else RUNTIME / ".env.example").read_text(encoding="utf-8-sig")
+    keys = {k: v for k, v in {**(paths._read(env) if env.is_file() else {}), **new}.items() if k in KEYS and v}
+    rest = {k: v for k, v in new.items() if k not in KEYS}
+    if keys:
+        at = Path(os.path.expanduser(paths.get("AGENT_KEYS_FILE"))) if paths.get("AGENT_KEYS_FILE") else \
+            Path.home() / ".agent-keys" / f"{RUNTIME.name}-{hashlib.sha256(str(RUNTIME).encode()).hexdigest()[:6]}.env"
+        _write(at, with_settings(at.read_text(encoding="utf-8-sig") if at.is_file() else
+                                 "# The keys of an agent's body. Whoever has them can speak to the agent, or spend your money.\n", keys))
+        rest |= {"AGENT_KEYS_FILE": str(at), **{k: "" for k in KEYS if k in paths._read(env)}}
+        os.environ["AGENT_KEYS_FILE"] = str(at)
+    _write(env, with_settings(text, rest))
+    paths._dotenv.cache_clear()
+    read = paths.from_file()
+    if wrong := [k for k, v in new.items() if read.get(k, "") != v.strip()]:
+        raise Stop(f"{', '.join(wrong)} could not be written to {env} so that it reads the same")
+    os.environ.update(new)
+    # as load_env() would say it: the programs started from here must not take the keys for ones that the person has set
+    os.environ["AGENT_FROM_ENV_FILE"] = ",".join(sorted(_from_file() | set(new)))
+
+
+def _write(at: Path, text: str) -> None:
+    """A file that only this user can read, from its first byte on."""
+    from body import machine
+    if not at.parent.exists():
+        at.parent.mkdir(parents=True)
+        machine.only_mine(at.parent)
     tmp = at.with_name(at.name + ".new")
     tmp.unlink(missing_ok=True)
     os.close(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     machine.only_mine(tmp)
     tmp.write_text(text, encoding="utf-8", newline="\n")
     os.replace(tmp, at)
-    paths._dotenv.cache_clear()
-    read = paths.from_file()
-    if wrong := [k for k, v in new.items() if read.get(k, "") != v.strip()]:
-        raise Stop(f"{', '.join(wrong)} could not be written to {at} so that it reads the same")
-    os.environ.update(new)
-    # as load_env() would say it: the programs started from here must not take the keys for ones that the person has set
-    os.environ["AGENT_FROM_ENV_FILE"] = ",".join(sorted(_from_file() | set(new)))
 
 
 # ------------------------------------------------------------------ the mind

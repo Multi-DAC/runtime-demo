@@ -31,7 +31,7 @@ def _machine(**env):
     """A computer on which nothing is set up. Its .env, home and state are thrown away."""
     d = Path(tempfile.mkdtemp())
     clean = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_", "TELEGRAM_"))}
-    clean |= {"AGENT_ENV_FILE": str(d / ".env"), "AGENT_STATE_DIR": str(d / "state"), "RUNTIME_TESTS_RUNNING": "1", **env}
+    clean |= {"AGENT_ENV_FILE": str(d / ".env"), "AGENT_STATE_DIR": str(d / "state"), "AGENT_KEYS_FILE": str(d / "keys" / "a.env"), "RUNTIME_TESTS_RUNNING": "1", **env}
     said = io.StringIO()
     with mock.patch.dict(os.environ, clean, clear=True), mock.patch.object(paths, "ENV_FILE", d / ".env"), contextlib.redirect_stdout(said):
         paths._dotenv.cache_clear()
@@ -235,8 +235,19 @@ def test_an_api_is_asked_whether_it_takes_the_key():
         # only another key
         with mock.patch.object(S.getpass, "getpass", lambda q: "sk-other-key-0815"):
             assert S.only_the_key(S.Asker()) == 0
+        text = (d / ".env").read_text(encoding="utf-8")
+        assert "4711" not in text and "0815" not in text and "sk-other-key-0815" in (d / "keys" / "a.env").read_text(encoding="utf-8")
         now = paths.from_file()
         assert now.pop("AGENT_API_KEY") == "sk-other-key-0815" and now.items() <= got.items()
+
+
+def test_keys_that_lie_in_the_runtime_are_moved_out_of_it():
+    with _machine() as (d, _):
+        (d / ".env").write_text(f"TELEGRAM_BOT_TOKEN={TOKEN}\nTELEGRAM_CHAT_ID=42\n", encoding="utf-8")
+        S.save({"AGENT_ENGINE": "stub"})
+        assert TOKEN not in (d / ".env").read_text(encoding="utf-8") and paths.from_file()["TELEGRAM_BOT_TOKEN"] == TOKEN
+        if not WINDOWS:
+            assert (d / "keys").stat().st_mode & 0o777 == 0o700 and (d / "keys" / "a.env").stat().st_mode & 0o777 == 0o600
 
 
 def test_a_key_that_is_refused_is_not_saved():

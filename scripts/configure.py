@@ -8,9 +8,10 @@ from pathlib import Path
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RUNTIME))
 
-from body import engines  # noqa: E402
+from body import engines, paths  # noqa: E402
 from body.config import load  # noqa: E402
 from body.machine import WINDOWS  # noqa: E402
+from body.secrets import KEYS  # noqa: E402
 from body.sync import open_to_all  # noqa: E402
 
 
@@ -32,6 +33,8 @@ def main() -> int:
         print("telegram not set in .env: the body can act, but not hear or speak")
     elif not cfg.telegram_chat_id.isdigit():
         bad.append("TELEGRAM_CHAT_ID is not a person's number: the body listens only to a private chat, since in a group others could speak for you")
+    if held := sorted(KEYS & {k for k, v in paths._read(paths.ENV_FILE).items() if v}):
+        print(f"open     {', '.join(held)} in {paths.ENV_FILE}, where the agent may read and search: the setup moves keys to a place of their own")
     if not WINDOWS and cfg.home.is_dir() and cfg.home.stat().st_mode & 0o077:
         print(f"open     other users of this computer can look into {cfg.home}: chmod 700 closes it")
     if cfg.home.is_dir() and (at := open_to_all(cfg.home)):
