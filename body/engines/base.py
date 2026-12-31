@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .. import machine, paths
 from ..paths import RUNTIME
-from ..secrets import KEYS as BODYS_KEYS
+from ..secrets import KEYS as BODYS_KEYS, keyless
 
 log = logging.getLogger("body.engine")
 LAST_WORD_S = 30          # how long a CLI that has closed its output may take to exit
@@ -347,7 +347,7 @@ class Engine:
 
     @classmethod
     def version(cls, exe: str) -> str:
-        p = subprocess.run([*(cls.here(exe) or [exe]), "--version"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        p = subprocess.run([*(cls.here(exe) or [exe]), "--version"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, env=keyless())
         m = re.search(r"\d+\.\d+\.\d+", p.stdout or "")
         return m.group(0) if m else ""
 
@@ -395,7 +395,7 @@ def ask(start: list[str], *args: str, timeout: int = 60) -> subprocess.Completed
     """Run the program with a question about itself. None when it can't be started or doesn't come back."""
     try:
         return subprocess.run([*start, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                              stdin=subprocess.DEVNULL, cwd=str(Path.home()))
+                              stdin=subprocess.DEVNULL, cwd=str(Path.home()), env=keyless())
     except (OSError, subprocess.TimeoutExpired):
         return None
 

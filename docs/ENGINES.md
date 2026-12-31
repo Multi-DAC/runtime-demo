@@ -1,15 +1,34 @@
 # Engines
 
-The body never talks to a model. It talks to a coding agent's command-line program, and everything it knows about one such program is in one file in `body/engines/`. `AGENT_ENGINE` in `.env` chooses.
+The body does not talk to a model itself. It talks to a coding agent's command-line program, and everything it knows about one such program is in one file in `body/engines/`. Where there is no program, `direct` takes its place. `AGENT_ENGINE` in `.env` chooses, and the setup sets it.
 
 | Engine | Program | State |
 |---|---|---|
 | `claude_code` | Claude Code | The one the body was built on |
 | `agy` | Google's Antigravity CLI (Gemini) | Passes `scripts/check_engine.py` |
 | `codex` | OpenAI's Codex CLI | **Written from its documentation and never run.** One thing is known to be missing: it reads files through its shell, which a clerk may not use, so its clerks can't write summaries yet |
+| `grok` | xAI's Grok Build | **Written from its documentation and public source, and never run.** Its hooks let a call through when they fail, so the guard is started by a small file that makes a refusal of every failure |
+| `copilot` | GitHub's Copilot CLI | **Written from its documentation and never run.** Its JSON output isn't documented, so its plain text is taken: the reply, and nothing about tokens |
+| `qwen` | Alibaba's Qwen Code | **Written from its documentation and public source, and never run.** It asks a person to approve a project's hooks, so its guard is in a file that it reads as its system settings |
+| `direct` | none: a model's API, or a server on this computer | Passes the same tests as the others against a stand-in server that speaks both forms (OpenAI's chat completions and Anthropic's messages). **Not yet run with a real model** |
 | `stub` | none | Replies by rule: runs the whole body with no account and no network |
 
 What was measured: on 31 December 2026, `claude_code` (with Haiku 5.5 and Sonnet 5.6) and `agy` 1.6.7 (with Gemini Helium and Hydrogen, low effort) each passed every check below in a throwaway home. That shows the plumbing works. It says nothing about how well a given model does the agent's work.
+
+Not on the list: OpenCode, where only a plugin in JavaScript can refuse a tool call; the Cursor CLI, whose hooks were reported to be unreliable on Windows; and any program without a hook that can refuse a tool call before it runs. Without that there is no guard.
+
+## Without a program
+
+`direct` is the body's own loop, about a thousand lines in `body/direct/`: it sends the conversation to a model, does what the model asks for with a small set of tools (two shells, files, search, one page of the web, the skills in the home, and the tool servers in `config/mcp.json`), and asks the same guard before each call. It has no subagents, no search of the web and no pictures. What it doesn't need is a program that somebody else updates, and any model that can call tools will do.
+
+| In `.env` | |
+|---|---|
+| `AGENT_API_PROVIDER` | `anthropic`, `openai`, `gemini`, `xai`, `openrouter`, `mistral`, `deepseek`, `moonshot`, `ollama`, `lmstudio`, `llamacpp`, or `custom` |
+| `AGENT_API_URL` | The server's address, for `custom` or when it is not the usual one |
+| `AGENT_SELF_MODEL` | The model's name. There is no usual one, so it must be set |
+| `AGENT_CONTEXT_TOKENS` | What the model can hold, when the server doesn't say |
+
+The key goes into the file with the keys ([SECURITY.md](../SECURITY.md)). A model on your own computer needs a context of 64,000 tokens or more, and most servers start with much less. For Ollama: `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`.
 
 ## Changing engine
 
@@ -59,7 +78,9 @@ Three rules, each learned from a mistake:
 - **What can't be read is refused**, in both dialects at once: a payload that isn't JSON, a shell call with no command, a command the reader fails on.
 - **The files that name the guard are guarded.** Part of an engine's hook settings lies in the agent's own home. The guard refuses writes to them, and the body compares them before every breath and writes them again if they differ.
 
-What the guard is not: a wall. It reads commands well enough to stop a mistake. A script that is written to a file and then run, a program that deletes on its own, or code run in a notebook gets past it.
+What the guard is not: a wall. It reads commands well enough to stop a mistake. A script that is written to a file and then run, a program that deletes on its own, or code run in a notebook gets past it. [SECURITY.md](../SECURITY.md) says what follows from that.
+
+What a program does when the guard fails differs. A guard that crashes or can't read a call answers with a refusal by itself, on every engine, and one that isn't done after ten seconds refuses too. But nothing here helps when a program never starts its hook, or stops waiting for it. Claude Code, Grok Build and Copilot then let the call through; what the others do isn't known.
 
 When a time limit ends a breath, the program is ended and what it had started goes on, as a job the agent set going on purpose must.
 

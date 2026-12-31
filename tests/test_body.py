@@ -4117,8 +4117,10 @@ def test_a_reply_that_has_gone_is_not_sent_again_by_the_next_body():
         assert _unsent(f) == []
         f.next_body().tick(later=5)
         assert tg.sent == ["the answer"]
+    from dataclasses import replace
     with _Failing("the answer") as f:                  # the voice takes a while, and the body may end meanwhile
         f.b.tg = tg = _PickyTg()
+        f.b.cfg = replace(f.b.cfg, voice_every_message=True)
         at_voice = []
         tg.speak = lambda text, *a, **k: at_voice.append((text, _unsent(f))) or ""
         tg.answers = [(False, "gave up after retries (after 0 chunk(s))")]
