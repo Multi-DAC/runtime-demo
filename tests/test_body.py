@@ -743,7 +743,7 @@ def test_faded_feeling_and_resurface():
     rs = ix.resurface(date.today())
     assert any(r["ref"] == "itm_a" and r["when"] == "a month ago" for r in rs)
     assert ix.resurface(date.today()) == rs                                       # deterministic per day
-    os.environ["AGENT_HOME"] = r"C:\Users\user\agent"
+    os.environ["AGENT_HOME"] = tempfile.mkdtemp()
     importlib.reload(ix)
 
 
@@ -853,7 +853,7 @@ def test_supersedes_and_as_of():
     nid = ix.remember("Third view", kind="fact", supersedes=["itm_new"])
     again = {r["ref"]: r for r in ix.search("selector control", k=5)}
     assert again["itm_new"].get("superseded_by") == nid
-    os.environ["AGENT_HOME"] = r"C:\Users\user\agent"
+    os.environ["AGENT_HOME"] = tempfile.mkdtemp()
     importlib.reload(ix)
 
 
@@ -888,7 +888,7 @@ def _restore_home():
     import importlib
     import os
     import memory_mcp.index as ix
-    os.environ["AGENT_HOME"] = r"C:\Users\user\agent"
+    os.environ["AGENT_HOME"] = tempfile.mkdtemp()
     importlib.reload(ix)
 
 
@@ -1273,7 +1273,7 @@ def test_publish_returns_before_deadline():
         assert "still on step 'push'" in day and "essay: test — committed and pushed" in day
     finally:
         sync.commit_and_push, server.PUBLISH_DEADLINE_S = real, real_deadline
-        os.environ["AGENT_HOME"] = old_home or r"C:\Users\user\agent"
+        os.environ["AGENT_HOME"] = old_home or tempfile.mkdtemp()
         if old_repos is None:
             os.environ.pop("AGENT_REPOS", None)
         else:
@@ -1297,7 +1297,7 @@ def test_settle_proposal_tool():
         assert server.settle_proposal(pid, "declined", "on second thought, no") == f"Proposal {pid}: declined."
         assert (home / "proposals" / "runtime" / "declined" / f"{pid}.md").exists()
     finally:
-        os.environ["AGENT_HOME"] = old or r"C:\Users\user\agent"
+        os.environ["AGENT_HOME"] = old or tempfile.mkdtemp()
 
 
 class _FakeClaude:
