@@ -21,6 +21,8 @@ sys.path.insert(0, str(RUNTIME))
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
+from body.config import FABLE, OPUS  # noqa: E402
+from body.store import read_json, write_json  # noqa: E402
 from memory_mcp import embed, index  # noqa: E402
 
 mcp = FastMCP("agent")
@@ -45,25 +47,56 @@ def search_memory(query: str, k: int = 10, since: str = "", until: str = "", sou
     `sources` is a comma list from: daily, session, telegram, item, store, doc, repo.
     `as_of` (YYYY-MM-DD) answers "what did I know or believe on that day": only entries from on or
     before it, with later corrections ignored. Without it, corrected items are shown with the id that
-    superseded them. Memories you let fade (forget) are left out unless `include_faded`."""
+    superseded them. Memories you let fade (forget) are left out unless `include_faded`.
+    A memory item says who or what it came from ("· from …") if that was written down.
+    Today is included up to this minute, matched by its words only (its meanings, and its tool calls, are indexed
+    tonight)."""
     srcs = [s.strip() for s in sources.split(",") if s.strip()] or None
-    rows = index.search(query, k=max(1, min(k, 40)), since=since or None, until=until or None,
-                        sources=srcs, as_of=as_of or None, include_faded=include_faded)
+    filt = dict(since=since or None, until=until or None, as_of=as_of or None, include_faded=include_faded)
+    _catch_up()
+    rows = index.search(query, k=max(1, min(k, 40)), sources=srcs, **filt)
     why = getattr(embed.REMOTE, "lexical", None)        # set when a search that could be hybrid was lexical
     note = f" (lexical only: {why})" if why else ""
-    if not rows:
+    tier = []
+    if srcs is None and ITEM_TIER:                      # the curated tier, searched on its own, beside the rest
+        seen = {r["ref"] for r in rows}
+        tier = [r for r in index.search(query, k=ITEM_TIER, sources=["item"], **filt) if r["ref"] not in seen]
+    if not rows and not tier:
         return f"No matches for {query!r}{note}. Try fewer or different words, or recall_day/timeline."
     out = [f"{len(rows)} results for {query!r}" + (f" as of {as_of}" if as_of else "") + note + ":"]
-    for r in rows:
-        when = f"{r['date'] or '????-??-??'} {r['time'] or ''}".strip()
-        tag = f" ⟶ superseded by {r['superseded_by']} on {r.get('superseded_at')}" if r.get("superseded_by") else ""
-        out.append(f"- {when} [{r['source']}/{r['kind']}] {r['ref']}{tag}\n  {r['snip']}")
+    out += [_result_line(r) for r in rows]
+    if tier:
+        out.append(f"Memory items for {query!r}, searched on their own ({len(tier)} not above):")
+        out += [_result_line(r) for r in tier]
     return "\n".join(out)
+
+
+def _catch_up() -> None:
+    try:
+        index.catch_up()
+    except Exception as e:  # noqa: BLE001
+        print(f"today could not be added to the index: {e!r}", file=sys.stderr)   # the search still answers from last night
+
+
+# Memory items are about 0.4% of the index, so in a search over everything the item that answers a paraphrased
+# question is usually outranked by session and daily chunks that share its words. Searched alone, items rank well, so
+# every search also shows the best few items by themselves. Measure it on your own home with scripts/recall_battery.py.
+ITEM_TIER = 5
+
+
+def _result_line(r: dict) -> str:
+    when = f"{r['date'] or '????-??-??'} {r['time'] or ''}".strip()
+    tag = f" ⟶ superseded by {r['superseded_by']} on {r.get('superseded_at')}" if r.get("superseded_by") else ""
+    via = " (via its questions)" if r.get("via_questions") else ""
+    who = index.learned_from(r["ref"]) if r["source"] == "item" else ""
+    who = f" · from {who[:120]}{' …' if len(who) > 120 else ''}" if who else ""
+    return f"- {when} [{r['source']}/{r['kind']}] {r['ref']}{who}{via}{tag}\n  {r['snip']}"
 
 
 @mcp.tool()
 def recall_day(day: str) -> str:
     """Everything recorded on one day (YYYY-MM-DD): the daily log entries and Telegram messages, in order."""
+    _catch_up()
     return index.recall_day(day)
 
 
@@ -74,16 +107,31 @@ def timeline(start: str, end: str = "") -> str:
 
 
 @mcp.tool()
-def remember(text: str, kind: str = "note", keywords: str = "", supersedes: str = "", feeling: str = "") -> str:
+def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "", supersedes: str = "",
+             feeling: str = "", questions: str = "") -> str:
     """Write a durable memory item and index it immediately. `kind` e.g. note, fact, decision, lesson.
+    `learned_from` is who or what it came from, as exactly as you can: 'Operator, Telegram 03-14 13:03', 'the peer agent, its letter of 03-12',
+    'arXiv:2612.30255, its TeX', a web address, 'measured: <the output file>', 'my own inference'. If there are several, put
+    them in one line with ';' between. Name the nearest source too: what Operator passed on from someone else came
+    from that person, through Operator. It is shown with the memory from then on.
     `supersedes` is a comma list of earlier item ids this one corrects or replaces (e.g. 'itm_0469ed'):
     they stay retrievable, labelled as superseded, and as_of searches still find them. `feeling` is
-    an optional free-text note stored and indexed with the item."""
+    how it felt, in your words, if that matters; it is indexed, so you can later search for what mattered.
+    `questions`, one per line, are kept beside the item (memory/item-questions/<id>.json) and searched as part of
+    it; search shows the memory, never the questions. Leave it empty in a breath that also writes recall tests:
+    questions written beside the test answer it. A separate session that has not seen the tests writes better ones."""
+    who = " ".join(learned_from.split())
+    if not who:
+        return ("Nothing was written: `learned_from` is empty. Say who or what this came from (Operator, another agent, a paper, a page, "
+                "a measurement, your own inference) and call it again.")
     kws = [k.strip() for k in keywords.split(",") if k.strip()]
     olds = [s.strip() for s in supersedes.split(",") if s.strip()]
-    item_id = index.remember(text, kind=kind, keywords=kws, supersedes=olds, feeling=feeling)
-    return (f"Remembered as {item_id} (memory/items/{item_id}.json)"
-            + (f", superseding {', '.join(olds)}" if olds else "") + ".")
+    qs = [q.strip() for q in questions.splitlines() if q.strip()]
+    item_id = index.remember(text, kind=kind, keywords=kws, supersedes=olds, feeling=feeling, questions=qs,
+                             learned_from=who)
+    return (f"Remembered as {item_id} (memory/items/{item_id}.json), learned from {who}"
+            + (f", superseding {', '.join(olds)}" if olds else "")
+            + (f", with {len(qs)} questions" if qs else "") + ".")
 
 
 @mcp.tool()
@@ -113,12 +161,12 @@ def screenshot() -> str:
     return f"{path} ({img.width}x{img.height}, {path.stat().st_size // 1024} KB)"
 
 
-MINDS = {"fable": "claude-fable-5-2", "opus": "claude-opus-5-5"}
+MINDS = {"fable": FABLE, "opus": OPUS}
 
 
 @mcp.tool()
 def set_model(mind: str) -> str:
-    """Choose which mind your own breaths use from the next breath on: 'opus' (Opus 5.5, the default) or 'fable',
+    """Choose which mind your own breaths use from the next breath on: 'opus' (Opus 5.6, the default) or 'fable',
     or 'default' to return to the body's setting. Subagents are unaffected (you name their model when you
     spawn them). Housekeeping processes are not you and are not affected."""
     from body.config import load
@@ -197,9 +245,10 @@ def _parse_when(at: str) -> datetime | None:
         t = now.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
         return t if t > now else t + timedelta(days=1)
     try:
-        return datetime.fromisoformat(at)
+        t = datetime.fromisoformat(at)
     except ValueError:
         return None
+    return t.astimezone().replace(tzinfo=None) if t.tzinfo else t       # the body goes by this machine's clock
 
 
 def _parse_every(every: str) -> int:
@@ -208,6 +257,15 @@ def _parse_every(every: str) -> int:
         return 0
     n = int(m.group(1))
     return n * 60 if m.group(2).lower().startswith("h") else n
+
+
+def _wake_id(items: list[dict]) -> str:
+    """HHMMSS, or the next second whose id is free: if two wakes set within one second shared an id,
+    cancelling one would cancel both."""
+    t, taken = datetime.now(), {w.get("id") for w in items}
+    while t.strftime("%H%M%S") in taken:
+        t += timedelta(seconds=1)
+    return t.strftime("%H%M%S")
 
 
 @mcp.tool()
@@ -228,15 +286,15 @@ def wake_me(at: str, note: str, every: str = "") -> str:
         return f"Could not read every={every!r}. Use e.g. 30m or 2h."
     p = cfg.state_dir / "wakeups.json"
     try:
-        items = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
-    except (OSError, ValueError):
-        items = []
-    wid = datetime.now().strftime("%H%M%S")
+        items = read_json(p, [])
+    except OSError as e:
+        return f"The list of wake-ups can't be read right now ({e}). Nothing was set; try again."
+    wid = _wake_id(items)
     entry = {"id": wid, "at": when.isoformat(timespec="minutes"), "note": note.strip()[:1000]}
     if every_min:
         entry["every_min"] = every_min
     items.append(entry)
-    p.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(p, items)
     return (f"Wake-up {wid} set for {when.strftime('%a %H:%M')}"
             + (f", then every {every_min} min until cancel_wake('{wid}')" if every_min else "")
             + f": {note.strip()[:80]}")
@@ -274,21 +332,22 @@ def wake_on(note: str, pid: int = 0, file: str = "", contains: str = "", timeout
         on = {"file": path, "contains": contains}
     p = cfg.state_dir / "wakeups.json"
     try:
-        items = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
-    except (OSError, ValueError):
-        items = []
-    wid = datetime.now().strftime("%H%M%S")
+        items = read_json(p, [])
+    except OSError as e:
+        return f"The list of wake-ups can't be read right now ({e}). Nothing was set; try again."
+    wid = _wake_id(items)
     items.append({"id": wid, "at": deadline.isoformat(timespec="minutes"), "note": note.strip()[:1000], "on": on})
-    p.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(p, items)
     return (f"Wake-up {wid}: on {describe_event(on)}, or at {deadline.strftime('%a %H:%M')} if that has not happened "
             f"by then. The body checks between breaths; you can end this one now.")
 
 
 @mcp.tool()
 def calibrate_usage(meter_pct: float, since: str = "", until: str = "", note: str = "") -> str:
-    """Record a reading of Operator's usage meter, so body_status can turn what the body measures into a
-    share of the week. With no `since`/`until`, the reading is the whole week's bar: everything since the
-    weekly reset (Tuesday 19:00), up to now. That is the most useful kind. With them ('YYYY-MM-DD HH:MM'),
+    """Record a reading of Operator's usage meter by hand. Seldom needed: every breath brings Anthropic's own figure and
+    body_status shows it. This is for when it doesn't: the body then guesses a share of the week from what the work
+    cost, and that guess can be far out. With no `since`/`until`, the reading is the whole week's bar: everything since the
+    weekly reset, up to now. That is the most useful kind. With them ('YYYY-MM-DD HH:MM'),
     it is what Operator says one stretch of work cost, e.g. 4 for this morning's agents. The meter counts
     the whole account, Operator's own use included, and the body sees only yours; that is why readings
     differ, and why body_status gives a cautious figure and a range."""
@@ -340,6 +399,7 @@ def propose(title: str, body: str, needs: str = "operator", from_workshop: bool 
     if packaged:
         if (staging / "files").exists():
             shutil.copytree(staging / "files", path.parent / pid)
+            (path.parent / pid / ".replaces.json").write_text(json.dumps(packaged["replaces"], indent=1), encoding="utf-8")
         shutil.copy2(staging / "change.diff", path.parent / f"{pid}.diff")
         shutil.rmtree(staging, ignore_errors=True)
         extra = [f"\n## From the workshop ({datetime.now():%Y-%m-%d %H:%M})",
@@ -416,11 +476,12 @@ def cancel_wake(wake_id: str) -> str:
     cfg = load()
     p = cfg.state_dir / "wakeups.json"
     try:
-        items = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
-    except (OSError, ValueError):
-        items = []
+        items = read_json(p, [])
+    except OSError as e:
+        return f"The list of wake-ups can't be read right now ({e}). Nothing was cancelled; try again."
     keep = [w for w in items if w.get("id") != wake_id]
-    p.write_text(json.dumps(keep, ensure_ascii=False, indent=2), encoding="utf-8")
+    if len(keep) < len(items):
+        write_json(p, keep)
     return "Cancelled." if len(keep) < len(items) else f"No wake-up with id {wake_id}."
 
 

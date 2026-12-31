@@ -4,7 +4,8 @@ Two kinds of protection:
 
   sealed   nothing inside may be deleted recursively, and neither may anything that contains it:
            identity/, memory/, palace/, self/, private/, correspondence/ and .git of the home; the runtime;
-           the old body; Claude Code's transcripts and its own temp; every clone's .git; main's Mathlib.
+           the old body; Claude Code's transcripts and its own temp; every clone's .git and .lake/packages;
+           and Operator's own folders: Music, Documents, Pictures, Videos, Desktop, OneDrive.
   roots    the folder itself (or anything that contains it) may not be deleted, but what is inside may:
            drive roots, the profile and each folder directly in it, Temp, the home and each thing directly
            in it (except index/ and scratch_*), agent-repos and each clone.
@@ -20,6 +21,7 @@ import ntpath
 import os
 
 SEALED_IN_HOME = ("identity", "memory", "palace", "self", "private", "correspondence", ".git", "CLAUDE.md")
+SEALED_IN_PROFILE = ("Music", "Documents", "Pictures", "Videos", "Desktop", "OneDrive")
 FREE_IN_HOME = ("index",)          # derived, rebuilt nightly; scratch_* is free too
 
 
@@ -47,6 +49,7 @@ class Protected:
         if temp.startswith("/"):
             temp = ntpath.join(profile, r"AppData\Local\Temp")
         sealed = [ntpath.join(home, n) for n in SEALED_IN_HOME] + [
+            ntpath.join(profile, n) for n in SEALED_IN_PROFILE] + [
             runtime, archive, ntpath.join(profile, ".claude", "projects"), ntpath.join(profile, ".local"),
             ntpath.join(temp, "claude"),
             r"C:\Windows", r"C:\Program Files", r"C:\Program Files (x86)", r"C:\ProgramData"]

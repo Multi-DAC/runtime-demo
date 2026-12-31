@@ -12,13 +12,21 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .owed import Owed, stamp
 from .state import State
+from .store import Kept, read_json, write_json
 
 log = logging.getLogger("body.scheduler")
+RETRY_AFTER = (5, 20)     # minutes before a wake whose breath failed is tried again; after the last it is given up
+
+
+def _which(w: dict) -> tuple:
+    return w.get("id"), w.get("note")
 
 
 @dataclass
@@ -37,6 +45,11 @@ class Drive:
     needs_model: bool = True        # held by a usage-cap snooze
     day: str | None = None          # set by due(): the day this firing belongs to, which mark() records
     wake: dict | None = None        # set by _due_wakeups: the wakeups.json entry, so restore() can put it back
+
+    @property
+    def key(self) -> str:
+        """Its name in owed.json: a wake's id is its own, a day's drive has one for each day."""
+        return f"drive {self.name} {self.day}" if self.day else self.name
 
     @classmethod
     def from_dict(cls, d: dict) -> "Drive":
@@ -60,6 +73,14 @@ class Scheduler:
         self.state_dir = state_dir
         self._mtimes: dict[Path, float] = {}
         self.drives: list[Drive] = []
+        self.owed = Owed(state_dir)
+        self.unmarked: dict[tuple[str, str], tuple] = {}  # finished with, and the drives table could not be written yet
+        self.returning: list[dict] = []                   # wakes to go back on the list, and it could not be written yet
+        self.rearm: dict[str, str] = {}                   # the same for loops: id -> the time of the turn that is owed
+        self.gone: set[str] = set()                       # loops to come off the list
+        self.hand = Kept(state_dir / "in_hand.json", [])  # the wakes taken off the list whose breaths have not ended
+        self.missed: list[str] = []                       # for the daily log: what will not run, and why
+        self.senseless: set[str] = set()                  # wake-ups that can't be read, each said once
         self.reload()
 
     def reload(self) -> None:
@@ -89,13 +110,20 @@ class Scheduler:
         self._mtimes = mtimes
         log.info("loaded %d drives from %s", len(self.drives), ", ".join(f.name for f in self.drives_files if mtimes.get(f)))
 
-    def due(self, now: datetime) -> list[Drive]:
+    def snoozed(self, now: datetime) -> bool:
+        with State(self.state_dir) as db:
+            until = db.get("snooze_until")
+        return bool(until and until > now.isoformat())
+
+    def due(self, now: datetime, held: bool = False) -> list[Drive]:
+        """What is due. `held`: the mind can't be reached (body/outage.py), so only what needs none is."""
         self.reload()
+        self._settle()
         today = now.date()
         out: list[Drive] = []
         with State(self.state_dir) as db:
             snooze = db.get("snooze_until")
-            snoozed = bool(snooze and snooze > now.isoformat())
+            snoozed = held or bool(snooze and snooze > now.isoformat())
             rest = db.get("rest_until")
             resting = bool(rest and rest > now.isoformat())   # Agent's own choice: drives hold, wake-ups don't
             for d in self.drives:
@@ -109,17 +137,26 @@ class Scheduler:
                         continue
                     if day.weekday() not in d.days or (d.dom and day.day != d.dom) or db.fired(d.name, day.isoformat()):
                         continue
+                    if (d.name, day.isoformat()) in self.unmarked:
+                        continue
                     if now < start:
                         continue
                     if now > end:
                         db.mark_drive(d.name, day.isoformat(), "missed", f"window closed at {end.strftime('%H:%M')}")
+                        key = replace(d, day=day.isoformat()).key
+                        why = self.owed.get(key).get("why")
+                        self.missed.append(f"{d.name}, whose time was {d.at} to {end:%H:%M}{f' (its breath broke off: {why})' if why else ''}")
+                        self.owed.over([key])
                         log.info("drive %s missed %s (window closed)", d.name, "today" if day == today else day.isoformat())
                         continue
                     if snoozed and d.needs_model:
                         continue
                     if resting and d.kind == "self":
                         continue
-                    out.append(replace(d, day=day.isoformat()))
+                    d = replace(d, day=day.isoformat())
+                    if self.owed.waits(d.key, now):
+                        continue
+                    out.append(replace(d, prompt=" ".join(filter(None, (d.prompt, self.owed.note([d.key]))))))
             if not snoozed:
                 out.extend(self._due_wakeups(now))
         return out
@@ -129,74 +166,173 @@ class Scheduler:
         a wake_on fires when its process exits or its file holds the text, or at its deadline (`at`) if
         that never happens, saying which."""
         p = self.state_dir / "wakeups.json"
-        if not p.exists():
-            return []
         try:
-            items = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            items = read_json(p, [])
+        except OSError as e:
+            log.error("wakeups.json can't be read (%s); looked at again at the next pass", e)
             return []
         due, keep = [], []
         for w in items:
             try:
-                at = datetime.fromisoformat(w["at"])
-            except (KeyError, ValueError):
-                continue
-            if w.get("on"):
-                happened = event_happened(w["on"])
-                if happened or at <= now:
-                    due.append({**w, "_happened": happened})
-                else:
-                    keep.append(w)
-                continue
-            if at <= now:
-                due.append(w)
-                every = int(w.get("every_min") or 0)
-                if every > 0:   # a loop: re-arm from now, until cancel_wake
-                    keep.append({**w, "at": (now + timedelta(minutes=every)).isoformat(timespec="minutes")})
-            else:
-                keep.append(w)
+                now_due, stays = self._look(w, now)
+            except Exception:  # noqa: BLE001 — one entry that makes no sense must not stop the others
+                if repr(w) not in self.senseless:
+                    self.senseless.add(repr(w))
+                    log.exception("a wake-up that makes no sense stays on the list: %r", w)
+                    self.missed.append(f"a wake-up that makes no sense, which stays on the list: {str(w)[:300]}")
+                now_due, stays = None, w
+            due += [now_due] if now_due else []
+            keep += [stays] if stays else []
         if due:
-            p.write_text(json.dumps(keep, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._in_hand(add=[{k: v for k, v in w.items() if k != "_happened"} for w in due if not w.get("every_min")])
+            try:
+                write_json(p, keep)
+            except OSError as e:
+                log.error("wakeups.json can't be written (%s); what is due stays on it until the next pass", e)
+                self._in_hand(drop=due)
+                return []
         out = []
         for w in due:
+            note = " ".join(filter(None, (str(w.get("note") or ""), self.owed.note([f"wake {w.get('id')}"]))))
             if w.get("on"):
                 text = (f"What you asked to be woken for has happened: {w['_happened']} (noticed {now:%H:%M})."
                         if w["_happened"] else
                         f"Your wait ran out at {w['at'][11:16]}: {describe_event(w['on'])} has not happened yet.")
                 orig = {k: v for k, v in w.items() if k != "_happened"}
                 out.append(Drive(name=f"wake {w.get('id', '?')}", at=now.strftime("%H:%M"), window_min=24 * 60,
-                                 kind="self", prompt=f"{text} Your note: {w.get('note', '')}", wake=orig))
+                                 kind="self", prompt=f"{text} Your note: {note}", wake=orig))
                 continue
             every = int(w.get("every_min") or 0)
             loop = (f" This repeats every {every} min (wake id {w.get('id')}; cancel_wake stops it when the task is done)."
                     if every > 0 else "")
             out.append(Drive(name=f"wake {w.get('id', '?')}", at=w["at"][11:16], window_min=24 * 60, kind="self",
-                             prompt=f"You asked to be woken at {w['at'][11:16]}.{loop} Your note: {w.get('note', '')}",
+                             prompt=f"You asked to be woken at {w['at'][11:16]}.{loop} Your note: {note}",
                              wake=None if every > 0 else dict(w)))   # a loop is already re-armed in keep
         return out
 
-    def restore(self, drives: list[Drive]) -> int:
+    def all_wakes(self) -> list[dict]:
+        """On the list and in hand."""
+        try:
+            listed = read_json(self.state_dir / "wakeups.json", [])
+        except OSError:
+            listed = []
+        return [w for w in [*listed, *self.hand.data] if isinstance(w, dict)]
+
+    def _look(self, w: dict, now: datetime) -> tuple[dict | None, dict | None]:
+        """(what is due of it now, what stays on the list)."""
+        at = datetime.fromisoformat(w["at"])
+        if at.tzinfo:
+            at = at.astimezone().replace(tzinfo=None)
+        if self.owed.waits(f"wake {w.get('id')}", now):     # its last breath failed
+            return None, w
+        if w.get("on"):
+            happened = event_happened(w["on"])
+            return ({**w, "_happened": happened}, None) if happened or at <= now else (None, w)
+        if at > now:
+            return None, w
+        every = int(w.get("every_min") or 0)    # a loop: re-arm from now, until cancel_wake
+        return w, {**w, "at": (now + timedelta(minutes=every)).isoformat(timespec="minutes")} if every > 0 else None
+
+    def _in_hand(self, add: list[dict] = (), drop: list[dict] = ()) -> list[dict]:
+        """The wakes taken off the list whose breaths have not ended, on disk, so that they outlive the body."""
+        gone = [_which(w) for w in drop]
+        now = [w for w in self.hand.data if _which(w) not in gone] + list(add)
+        if now != self.hand.data:
+            self.hand.data = now
+            self.hand.save()
+        return now
+
+    def _settle(self) -> None:
+        """What an earlier pass could not write is written now."""
+        for (name, day), (status, detail) in list(self.unmarked.items()):
+            self._mark(name, day, status, detail)
+        if self.returning or self.rearm or self.gone:
+            self._return("put back at last")
+
+    def recover(self, turns: dict[str, str] | None = None, given_up: list[str] = ()) -> int:
+        """At the body's start: the wakes the last one had in hand when it ended without a word (a power cut, a kill).
+        `turns`: the loops whose turn was running, and since when. `given_up`: wakes that have had their tries; a loop
+        that took the body down each time comes off the list too."""
+        self.gone |= {k.removeprefix("wake ") for k in given_up if k.startswith("wake ")}
+        left = self._in_hand(drop=[w for w in self._in_hand() if f"wake {w.get('id')}" in given_up])
+        return self._put_back(left, "the last body stopped with it in hand", turns)
+
+    def restore(self, drives: list[Drive], why: str = "consumed but not run before the body stopped") -> int:
         """Put back wakes that due() consumed but the body never ran (it stopped first, e.g. to restart
         after an approved proposal). A wake_on whose event has
-        happened fires again at the next tick; a wake_me whose time has passed fires at once."""
-        back = [d.wake for d in drives if d.wake]
-        if not back:
-            return 0
+        happened fires again at the next tick; a wake_me whose time has passed fires at once, and so does a loop,
+        which due() has already armed for its next turn: a daily one would otherwise lose the day."""
+        loops = {d.name.removeprefix("wake "): d.at for d in drives if d.name.startswith("wake ") and not d.wake}
+        return self._put_back([d.wake for d in drives if d.wake], why, loops)
+
+    def put_off(self, d: Drive, now: datetime, why: str, began: bool) -> datetime | None:
+        """A drive or a one-off wake that failed for a reason of its own: try it again a little later, twice, and a
+        day's drive only inside its window. None when that is used up, or it is a loop, which is armed already."""
+        tries = self.owed.get(d.key).get("tries", 0)
+        if not (d.wake or d.day) or tries >= len(RETRY_AFTER):
+            return None
+        when = now + timedelta(minutes=RETRY_AFTER[tries])
+        if d.day:
+            h, m = map(int, d.at.split(":"))
+            if when > datetime.fromisoformat(d.day).replace(hour=h, minute=m) + timedelta(minutes=d.window_min):
+                return None
+        self.owed.broke(d.key, now, why, began, tries=tries + 1, until=stamp(when))
+        log.info("%s failed; trying again at %s", d.key, f"{when:%H:%M}")
+        if d.wake:
+            self._put_back([d.wake], "its breath failed")
+        return when
+
+    def _put_back(self, back: list[dict], why: str, loops: dict[str, str] | None = None) -> int:
+        self.returning += [w for w in back if _which(w) not in [_which(r) for r in self.returning]]
+        self.rearm.update(loops or {})
+        return self._return(why) if self.returning or self.rearm or self.gone else 0
+
+    def _return(self, why: str) -> int:
+        """Nothing is written over a list that could not be read; what can't go back now goes back at the next pass."""
         p = self.state_dir / "wakeups.json"
         try:
-            items = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
-        except (OSError, ValueError):
-            items = []
-        have = {w.get("id") for w in items}
-        back = [w for w in back if w.get("id") not in have]
-        p.write_text(json.dumps(items + back, ensure_ascii=False, indent=2), encoding="utf-8")
+            items = [w for w in read_json(p, []) if not (isinstance(w, dict) and w.get("id") in self.gone)]
+            have = [_which(w) for w in items if isinstance(w, dict)]
+            back = [w for w in self.returning if _which(w) not in have]
+            now = datetime.now()
+            for w in filter(lambda w: isinstance(w, dict), items):      # a loop cancelled meanwhile is not in the file, and stays cancelled
+                if w.get("id") in self.rearm and w.get("every_min"):
+                    h, m = map(int, self.rearm[w["id"]].split(":"))
+                    at = now.replace(hour=h, minute=m, second=0, microsecond=0)
+                    w["at"] = (at if at <= now else at - timedelta(days=1)).isoformat(timespec="minutes")
+            write_json(p, items + back)
+        except OSError as e:
+            log.error("wakes not put back yet (%s); tried again at the next pass", e)
+            return 0
+        self._in_hand(drop=self.returning)
+        self.returning, self.rearm, self.gone = [], {}, set()
         for w in back:
-            log.info("wake %s restored: consumed but not run before the body stopped", w.get("id"))
+            log.info("wake %s restored: %s", w.get("id"), why)
         return len(back)
 
     def mark(self, drive: Drive, now: datetime, status: str, detail: str = "") -> None:
+        """This drive or wake is finished with. Nothing here may raise: its breath has run, and must not run again."""
+        self._mark(drive.name, drive.day or now.date().isoformat(), status, detail)
+        if status == "ok" or drive.day or drive.wake:      # what a loop's turn met is of use to its next one
+            self.owed.over([drive.key])
+        if drive.wake:
+            self._in_hand(drop=[drive.wake])
+
+    def _mark(self, name: str, day: str, status: str, detail: str) -> None:
+        self.unmarked[(name, day)] = (status, detail)
+        try:
+            with State(self.state_dir) as db:
+                db.mark_drive(name, day, status, detail)
+            del self.unmarked[(name, day)]
+        except sqlite3.Error:
+            log.exception("drive %s was not recorded; tried again at the next pass", name)
+
+    def awake(self) -> None:
+        """A breath has got through, so the cap is over whatever the clock says."""
         with State(self.state_dir) as db:
-            db.mark_drive(drive.name, drive.day or now.date().isoformat(), status, detail)
+            if (db.get("snooze_until") or "") > datetime.now().isoformat():
+                db.set("snooze_until", "")
+                log.info("the cap is over; drives go on")
 
     def snooze(self, until: datetime) -> None:
         with State(self.state_dir) as db:

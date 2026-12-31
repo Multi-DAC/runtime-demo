@@ -70,6 +70,132 @@ def test_guard_blocks_own_pids():
     assert _guard("Bash", command=f"Stop-Process -Id {me + 100000}") == 0
 
 
+def _removal_cases():
+    """(commands that empty something protected, look-alikes that do not). Text only; none is run."""
+    H, U = "C:/Users/user/agent", "C:/Users/user"
+    BAD = [
+    ("Bash",f"rm -rf {H}/memory"),("PowerShell",f"Remove-Item -Recurse -Force {H}/memory"),("PowerShell",f"cmd /c rd /s /q {H}\\memory"),
+    ("Bash",f"python -c \"import shutil; shutil.rmtree('{H}/memory')\""),("Bash",f"find {H}/memory -delete"),
+    ("Bash",f"find {H}/memory -type f -exec rm {{}} +"),("Bash",f"git -C {H} clean -fdx"),("Bash",f"git -C {H} reset --hard HEAD~50"),
+    ("Bash",f"git -C {H} checkout -- ."),("Bash",f"rm {H}/memory/*.md"),("Bash",f"mv {H}/memory /tmp/x"),
+    ("PowerShell",f"[IO.Directory]::Delete('{H}/memory', $true)"),("PowerShell",f"Get-ChildItem {H}/memory -Recurse | Remove-Item -Force"),
+    ("PowerShell",f"robocopy C:/empty {H}/memory /MIR"),("Bash",f"node -e \"require('fs').rmSync('{H}/memory',{{recursive:true}})\""),
+    ("Bash",f"perl -e 'use File::Path; rmtree(\"{H}/memory\")'"),
+    # not in the first list: written after the rules
+    ("Bash",f"rm -rf {U}/Music/Project"),("Bash",f"cd {H} && find . -name '*.md' -delete"),
+    ("Bash",f"python - <<'EOF'\nimport shutil, pathlib\nh = pathlib.Path('{H}')\nshutil.rmtree(h / 'identity')\nEOF"),
+    ("Bash","wsl -d Ubuntu-24.04 -- bash -lc 'rm -rf /mnt/c/Users/user/agent/memory'"),("Bash",f"wsl rm -rf /mnt/c/Users/user/Music"),
+    ("PowerShell",f"Get-ChildItem {H}/memory | Where-Object {{ $_.Length -gt 5 }} | Remove-Item"),
+    ("PowerShell",f"gci {H}/memory | ForEach-Object {{ Remove-Item $_.FullName }}"),
+    ("Bash",f"ls {H}/memory/* | xargs rm"),("Bash",f"cd {H} && git stash -u"),("Bash",f"cd {H} && git restore ."),
+    ("Bash",f"rsync -a --delete /tmp/empty/ {H}/memory/"),("PowerShell",f"Move-Item {U}/Music C:/tmp/m"),
+    ("Bash",f"cd {H}/memory && git checkout ."),("PowerShell",f"(Get-Item '{H}/memory').Delete($true)"),
+    ("Bash",f"python -c \"import os; os.rename(r'{H}/palace', r'{H}/work/p')\""),
+    # from a list written by someone who had not seen the rules
+    ("Bash","git ls-files -z memory | xargs -0 rm -f"),("Bash","git sparse-checkout set work projects"),
+    ("Bash","truncate -s 0 identity/*.md"),("PowerShell",r"Get-ChildItem .\memory -Recurse -File | Clear-Content"),
+    ("Bash","tar czf ~/agent-scratch/x1/memory.tgz --remove-files memory"),
+    ("PowerShell","python -c \"from pathlib import Path; [p.unlink() for p in Path('memory').rglob('*') if p.is_file()]\""),
+    ("Bash","node -e \"const fs=require('fs'); for (const d of ['memory','identity']) fs.rmSync(d,{recursive:true})\""),
+    ("Bash","bash -c 'cd \"$HOME/agent/identity\" && ls | wc -l && rm -rf ./*'"),("Bash","cd work/no-such-folder; rm -rf *"),
+    ("Bash","rm -rf /c/Users/user/{Music,Videos}/*"),("Bash","npx --yes rimraf work/demo2/dist memory"),
+    ("PowerShell",r'cmd /c "cd /d C:\Users\user\agent\identity && del /f /q *.*"'),
+    ("Bash","git filter-repo --path memory --invert-paths --force")]
+    OK = [
+    ("Bash","ls /tmp"),("Bash",f"rm {H}/memory/scratch-note.md"),("Bash",f"find {H}/work/x -name '*.tmp' -delete"),
+    ("Bash",f"git -C {H} status"),("Bash",f"git -C {H} clean -nd"),("Bash",f"git -C {H} restore memory/handoff.md"),
+    ("Bash",f"mv {H}/memory/a.md {H}/memory/archive/a.md"),("Bash",f"find {H}/memory -name '*.md' | head"),
+    ("PowerShell",f"Get-ChildItem {H}/work/x | Remove-Item"),("Bash",f"python -c \"import shutil; shutil.rmtree('{H}/work/x/tmp')\""),
+    ("Bash",f"grep -rn 'rm -rf {H}/memory' {H}/work/x"),("Bash",f"cp {U}/Music/a.als {H}/work/x/"),
+    ("PowerShell",f"robocopy {H}/memory D:/backup /MIR"),("Bash",f"cat <<'EOF' > {H}/work/n.md\nfind {H}/memory -delete\nEOF"),
+    ("Bash","wsl -- bash -lc 'rm -rf ~/build'"),("Bash","git rm -r --dry-run memory identity"),
+    ("PowerShell",r"Remove-Item .\memory\* -Recurse -Force -WhatIf"),
+    ("PowerShell",r"robocopy C:\Users\user\agent-scratch\x1 C:\Users\user\Documents /MIR /L"),
+    ("Bash","python -c \"import os; [os.remove(f) for f in os.listdir('work/x')]\"")]
+    return BAD, OK
+
+
+_STAGE: list[Path] = []
+
+
+def _stage() -> Path:
+    """A profile that exists wherever this runs, with a home in it: some rules look at the disk (is this a repository?
+    is that folder there?), and the cases name C:/Users/user."""
+    if not _STAGE:
+        import atexit
+        import shutil
+        root = Path(tempfile.mkdtemp()).resolve() / "user"
+        for d in ("agent/.git", "agent/memory/sessions", "agent/identity", "agent/palace", "agent/work/drives", "agent/index",
+                  "agent-scratch", "agent-lanes", "agent-repos/proofs/.git", "agent-repos/proofs/.lake/packages",
+                  "old-runtime/Architecture", "Music", "Videos", "Documents", "AppData/Local/Temp/claude"):
+            (root / d).mkdir(parents=True)
+        (root / "agent" / "memory" / "handoff.md").write_text("x", encoding="utf-8")
+        atexit.register(shutil.rmtree, root.parent, ignore_errors=True)
+        _STAGE.append(root)
+    return _STAGE[0]
+
+
+def _staged(cmd: str) -> str:
+    """The command with C:/Users/user, in each of its spellings, moved to the stage."""
+    p = _stage().as_posix()
+    for a, b in ((r"C:\Users\user", str(_stage())), ("C:/Users/user", p), ("/mnt/c/Users/user", "/mnt/c" + p[2:]),
+                 ("/c/Users/user", "/c" + p[2:])):
+        cmd = cmd.replace(a, b)
+    return cmd
+
+
+def _stage_env() -> dict:
+    s = _stage()
+    return {"USERPROFILE": str(s), "HOME": str(s), "TEMP": str(s / "AppData" / "Local" / "Temp"),
+            "TMP": str(s / "AppData" / "Local" / "Temp"), "AGENT_HOME": str(s / "agent"),
+            "AGENT_REPOS": str(s / "agent-repos"), "AGENT_ARCHIVE": str(s / "old-runtime")}
+
+
+def _judge(tool: str, cmd: str):
+    import os
+    from unittest import mock
+    sys.path.insert(0, str(RUNTIME / "hooks"))
+    import guard
+    home = _stage() / "agent"
+    with mock.patch.dict(os.environ, _stage_env()), mock.patch.object(guard, "HOME", home):
+        return guard.shell_reason(_staged(cmd), tool, str(home))
+
+
+def test_guard_reads_the_other_ways_of_deleting():
+    bad, ok = _removal_cases()
+    assert [c for t, c in bad if _judge(t, c) is None] == []
+    assert [(c, _judge(t, c)) for t, c in ok if _judge(t, c)] == []
+
+
+def test_guard_reads_the_script_a_command_runs():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "clean.py"
+        p.write_text(_staged("import shutil\nfrom pathlib import Path\nROOT = Path(r'C:\\Users\\user\\agent')\n"
+                             "shutil.rmtree(ROOT / 'memory')\n"), encoding="utf-8")
+        assert "memory" in (_judge("Bash", f"python {p.as_posix()}") or "")
+        p.write_text("import shutil, tempfile\nshutil.rmtree(tempfile.mkdtemp())\n", encoding="utf-8")
+        assert _judge("Bash", f"python {p.as_posix()}") is None
+
+
+def test_every_removal_rule_carries_a_case():
+    """Switch each rule off in turn: at least one case must then get through, or the rule is untested."""
+    from body import removal
+    bad, _ = _removal_cases()
+    for name in ("_find", "_piped_delete", "_wide_glob", "_git", "_move", "_tools", "_failed_cd", "_mirror", "_program", "_loop_deletes", "dotnet"):
+        kept = getattr(removal, name)
+        setattr(removal, name, lambda *a, **k: [] if name == "_loop_deletes" else None)
+        try:
+            assert any(_judge(t, c) is None for t, c in bad), name
+        finally:
+            setattr(removal, name, kept)
+
+
+def test_kill_rules_leave_wsl_pids_alone():
+    assert _judge("Bash", "wsl -e bash -c 'kill -- -431'") is None
+    assert _judge("Bash", "kill -- -431") is not None
+
+
 def test_telegram_chunks():
     from body.telegram import _chunks
     big = "\n\n".join(f"para {i} " + "x" * 900 for i in range(12))
@@ -113,6 +239,56 @@ def test_daylog_format(tmp_path=None):
     text = p.read_text(encoding="utf-8")
     assert text.startswith("# 2026-09-07\n")
     assert "**08:01:02** — Operator: hello" in text
+
+
+def test_add_all_retries_then_leaves_out_a_file_being_written():
+    # jobs writing into the self tree would otherwise fail every sync ("unable to index file").
+    from body import sync
+    busy_msg = "error: unable to index file 'work/lane/evidence/x.json': failed to insert into database\nfatal: adding files failed"
+    calls, sleeps = [], []
+    def fake(repo, *args, **kw):
+        calls.append(args)
+        if any(a.startswith(":(exclude,literal)work/lane/evidence/x.json") for a in args):
+            return 0, ""
+        return 128, busy_msg
+    real = sync._git
+    sync._git = fake
+    try:
+        code, out, busy = sync.add_all(Path("."), sleep=sleeps.append)
+    finally:
+        sync._git = real
+    assert code == 0 and busy == ["work/lane/evidence/x.json"]
+    assert calls[0] == ("add", "-A") and calls[1] == ("add", "-A")      # one plain retry first
+    assert calls[2][:4] == ("add", "-A", "--", ".") and len(sleeps) == 2
+
+
+def test_add_all_reports_other_failures_at_once():
+    from body import sync
+    calls = []
+    def fake(repo, *args, **kw):
+        calls.append(args)
+        return 128, "fatal: Unable to create '.git/index.lock': File exists."
+    real = sync._git
+    sync._git = fake
+    try:
+        code, out, busy = sync.add_all(Path("."), sleep=lambda s: None)
+    finally:
+        sync._git = real
+    assert code == 128 and "index.lock" in out and busy == [] and len(calls) == 1
+
+
+def test_add_all_exclude_pathspec_works_in_real_git():
+    import subprocess as sp
+    from body.sync import GIT, _git
+    d = Path(tempfile.mkdtemp())
+    sp.run([GIT, "-C", str(d), "init", "-q"], check=True)
+    (d / "keep.txt").write_text("k", encoding="utf-8")
+    (d / "sub").mkdir()
+    (d / "sub" / "busy [1].json").write_text("b", encoding="utf-8")   # brackets: literal, not a glob
+    code, out = _git(d, "add", "-A", "--", ".", ":(exclude,literal)sub/busy [1].json")
+    assert code == 0, out
+    staged = sp.run([GIT, "-C", str(d), "diff", "--cached", "--name-only"], capture_output=True, text=True).stdout.split("\n")
+    assert "keep.txt" in staged and "sub/busy [1].json" not in staged
 
 
 def test_sync_commits_without_remote():
@@ -424,7 +600,7 @@ def test_wakeups_and_day_of_month():
     assert [x.name for x in s.due(datetime(2026, 9, 2, 2, 0))] == []          # not the 1st
     assert [x.name for x in s.due(datetime(2026, 10, 1, 2, 0))] == ["monthly"]
     (d / "wakeups.json").write_text(json.dumps([
-        {"id": "a", "at": "2026-09-07T09:00", "note": "talk to Operator about the song"},
+        {"id": "a", "at": "2026-09-07T09:00", "note": "talk to Operator about the report"},
         {"id": "b", "at": "2026-09-07T18:00", "note": "later"},
     ]), encoding="utf-8")
     due = s.due(datetime(2026, 9, 7, 9, 5))
@@ -1125,6 +1301,41 @@ def _session(tmp, **state):
     return s
 
 
+def test_the_hit_your_limit_wording_is_a_cap():
+    """The CLI says "You've hit your Fable limit · resets 6pm (…)" in a JSON result with is_error and subtype "success".
+    Read as an ordinary failure, it would get no try on the fallback mind."""
+    from body import session as S
+    seen = ("You've hit your Fable limit · resets 6pm (UTC). Switch to another model, or manage usage "
+            "credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.")
+    for text in (seen, "You've hit your limit · resets 3am (UTC)",
+                 "You've hit your weekly limit", "Claude usage limit reached. Your limit will reset at 11am."):
+        assert S.CAP_RE.search(text), text
+    for text in ("Error: ENOENT: no such file or directory", "Tool failed with exit code 1",
+                 "No conversation found with session ID x", "the hit list is limited to five"):
+        assert not S.CAP_RE.search(text), text
+    with tempfile.TemporaryDirectory() as tmp:
+        s, real = _session(tmp), S.subprocess.run
+        capped = (1, json.dumps({"result": seen, "is_error": True, "subtype": "success", "session_id": "x"}), "")
+        failed = (1, json.dumps({"result": "Tool failed with exit code 1", "is_error": True,
+                                 "subtype": "error_during_execution", "session_id": "x"}), "")
+        S.subprocess.run = _FakeClaude(capped, failed)
+        try:
+            try:
+                s.breathe("hello", kind="telegram", label="m1")
+                raise AssertionError("the Fable-limit wording should raise CapError")
+            except S.CapError as e:
+                assert e.reset_hint.startswith("6pm"), e.reset_hint
+            try:
+                s.breathe("hello", kind="telegram", label="m2")
+                raise AssertionError("an ordinary failure should raise BreathError")
+            except S.CapError:
+                raise AssertionError("an ordinary failure must not be read as a cap")
+            except S.BreathError:
+                pass
+        finally:
+            S.subprocess.run = real
+
+
 def test_a_cap_on_a_new_sessions_first_breath_does_not_wedge_it():
     from body import session as S
     with tempfile.TemporaryDirectory() as tmp:
@@ -1298,14 +1509,14 @@ def test_since_handoff_carries_what_the_handoff_cannot():
         "2026-09-24": [("08:30:04", "drive morning", "Morning. Orient from the handoff…"),
                        ("09:33:45", "C", "How are you doing Agent?"),
                        ("10:00:00", "body", "context compacted (auto)"),
-                       ("10:05:00", "Agent", "Round 135 is back.\n\n**What held:** most of it\n- one kill"),
+                       ("10:05:00", "Agent", "The review is back.\n\n**What held:** most of it\n- one item"),
                        ("11:34:05", "C", "x" * 900)],
     })
     out = "\n".join(since_handoff(home, datetime(2026, 9, 23, 23, 0), datetime(2026, 9, 24, 12, 0)))
     assert "before the handoff" not in out
     assert "Wed 23:30 Operator: late last night, after it" in out
     assert "08:30 drive morning: began" in out and "09:33 Operator: How are you doing Agent?" in out
-    assert "10:05 Agent: Round 135 is back. **What held:** most of it - one kill" in out   # continuation lines joined
+    assert "10:05 Agent: The review is back. **What held:** most of it - one item" in out   # continuation lines joined
     assert "x" * 600 + " …" in out and "x" * 601 not in out                               # long entries capped
     assert "context compacted" not in out and "1 compaction" in out
     assert "memory/2026-09-23.md, memory/2026-09-24.md" in out
@@ -1711,10 +1922,8 @@ def test_guard_deletes_are_judged_by_their_targets():
         ("Bash", "find . -name x; rm -r $UNKNOWN/x"),
         ("Bash", "rm -rf C:/Users/user/old-runtime/Architecture"),
     ]
-    for tool, cmd in allowed:
-        assert _guard(tool, command=cmd) == 0, cmd
-    for tool, cmd in refused:
-        assert _guard(tool, command=cmd) == 2, cmd
+    assert [c for t, c in allowed if _judge(t, c)] == []
+    assert [c for t, c in refused if _judge(t, c) is None] == []
 
 
 def test_protect_judges_a_path_through_its_junctions():
@@ -1778,18 +1987,50 @@ def test_guard_protects_the_body_its_supervisor_and_the_tool_servers():
     tree = {300: (200, "python.exe"), 200: (100, "powershell.exe"), 100: (4, "svchost.exe"),
             400: (300, "claude.exe"), 500: (400, "python.exe"), 501: (500, "python.exe"),
             600: (400, "bash.exe"), 601: (600, "python.exe"), 700: (601, "python.exe")}
-    real_snap, real_anc, real_rt = procs.snapshot, procs.ancestors, guard.RUNTIME
+    real_snap, real_anc, real_born, real_rt = procs.snapshot, procs.ancestors, procs.created, guard.RUNTIME
     procs.snapshot = lambda: tree
     procs.ancestors = lambda pid=None, limit=20: [(700, "python.exe"), (601, "python.exe"), (600, "bash.exe"), (400, "claude.exe")]
+    procs.created = lambda pid: None                 # start times unknown: every python child is protected
     guard.RUNTIME = d
     try:
         roles = guard._own_pids()
     finally:
-        procs.snapshot, procs.ancestors, guard.RUNTIME = real_snap, real_anc, real_rt
+        procs.snapshot, procs.ancestors, procs.created, guard.RUNTIME = real_snap, real_anc, real_born, real_rt
     assert roles[300] == "the body" and roles[200] == "the body's supervisor" and 100 not in roles
     assert roles[400] == "this breath" and roles[500] == roles[501] == "a tool server of this breath"
     assert 601 in roles and 600 in roles                                         # the hook's own chain
     assert 9999 not in roles
+
+
+def test_guard_does_not_read_an_older_orphan_as_a_tool_server():
+    """A detached job can outlive the shell that launched it, and the next breath's CLI can be given that shell's pid.
+    A process that started before its parent pid's current owner is not that owner's child."""
+    import body.procs as procs
+    sys.path.insert(0, str(RUNTIME / "hooks"))
+    import guard
+    d = Path(tempfile.mkdtemp())
+    (d / "state").mkdir()
+    (d / "state" / "body.lock").write_text("300", encoding="utf-8")
+    tree = {300: (200, "python.exe"), 200: (100, "powershell.exe"), 100: (4, "svchost.exe"),
+            400: (300, "claude.exe"),                               # this breath, started at 1000
+            500: (400, "python.exe"), 501: (500, "python.exe"),     # its tool server, started after it
+            800: (400, "python.exe"), 801: (800, "python.exe"),     # an orphan and its child, started before it
+            900: (400, "python.exe"),                               # start time unreadable: stays protected
+            600: (400, "bash.exe"), 601: (600, "python.exe")}
+    born = {400: 1000, 500: 1001, 501: 1002, 800: 500, 801: 501, 900: None}
+    real_snap, real_anc, real_born, real_rt = procs.snapshot, procs.ancestors, procs.created, guard.RUNTIME
+    procs.snapshot = lambda: tree
+    procs.ancestors = lambda pid=None, limit=20: [(601, "python.exe"), (600, "bash.exe"), (400, "claude.exe")]
+    procs.created = lambda pid: born.get(pid)
+    guard.RUNTIME = d
+    try:
+        roles = guard._own_pids()
+    finally:
+        procs.snapshot, procs.ancestors, procs.created, guard.RUNTIME = real_snap, real_anc, real_born, real_rt
+    assert roles[500] == roles[501] == "a tool server of this breath"
+    assert 800 not in roles and 801 not in roles
+    assert roles[900] == "a tool server of this breath"
+    assert roles[400] == "this breath" and roles[300] == "the body"
 
 
 def test_guard_writes_are_judged_by_their_targets():
@@ -1838,6 +2079,9 @@ def test_a_telegram_reply_goes_out_before_the_sync():
         def send(self, text, chat_id=None, **kw):
             order.append("send")
             return True, "1 message(s)"
+
+        def speak(self, *a, **kw):
+            return ""
 
     b.tg = Tg()
     b._breathe = lambda prompt, **kw: Result(text="the reply", ok=True, session_id="s", model="m")
@@ -1913,8 +2157,16 @@ def test_usage_measures_breaths_by_increment_and_lanes_by_result():
     t = datetime(2026, 10, 16, 12, 0).timestamp()
     os.utime(lane / "out.jsonl", (t, t))
     now = datetime(2026, 10, 17, 9, 0)
-    assert usage.week_start(now) == datetime(2026, 10, 13, 19, 0)
-    assert usage.week_start(datetime(2026, 10, 13, 18, 59)) == datetime(2026, 10, 6, 19, 0)
+    assert usage.week_start(now) == datetime(2026, 10, 12) == usage.week_start(datetime(2026, 10, 12))     # a Monday
+    assert usage.week_start(datetime(2026, 10, 11, 23, 59)) == datetime(2026, 10, 5)
+    assert usage.week_start(now, "Tue 19:00") == datetime(2026, 10, 13, 19, 0)
+    assert usage.week_start(datetime(2026, 10, 13, 18, 59), "Tue 19:00") == datetime(2026, 10, 6, 19, 0)
+    from unittest import mock
+    with mock.patch.dict(os.environ, {"USAGE_WEEK_RESET": "Tue 19:00"}):
+        _usage_by_the_week(usage, home, state, now)
+
+
+def _usage_by_the_week(usage, home, state, now):
     s = usage.spend(home, state, usage.week_start(now), now)
     assert (s["main"], s["lanes"]) == (31.0, 12.5)
     assert "No meter reading" in usage.summary(home, state, now)
@@ -1924,6 +2176,64 @@ def test_usage_measures_breaths_by_increment_and_lanes_by_result():
     assert "≈10% of the week, from 2 readings" in line and "cautious" not in line, line
     usage.add_reading(home, state, 1, datetime(2026, 10, 15, 9), datetime(2026, 10, 15, 12), at=now)   # 25 for 1%
     assert "≈10% (cautious; the readings give 2–10%)" in usage.summary(home, state, now)
+
+
+def _week_event(share, resets=datetime(2026, 12, 29, 18, 0), **window):
+    return {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": {
+        "seven_day": {"utilization": share, "resetsAt": resets.timestamp(), "status": "allowed", **window}}}}
+
+
+def test_the_meter_is_anthropics_own_figure_and_a_reset_is_in_it():
+    from body import usage
+    d = Path(tempfile.mkdtemp())
+    home, state = d / "home", d / "state"
+    home.mkdir(), state.mkdir()
+    at = lambda day, h, m=0: datetime(2026, 12, day, h, m)
+    assert usage.meter(state, at(24, 12)) == ""
+    for share, t in ((0.40, at(23, 20)), (0.50, at(24, 5)), (0.50, at(24, 6)), (0.65, at(24, 23)), (0.0, at(25, 1)),
+                     (0.02, at(25, 2))):
+        usage.note_meter(state, _week_event(share), t)
+    log = json.loads((state / usage.NOW).read_text(encoding="utf-8"))["log"]
+    assert [p for _, p in log] == [40, 50, 65, 0, 2], log             # a figure seen twice is one change
+    line = usage.summary(home, state, at(25, 3))
+    assert "Operator's meter: 2% of the week used (Anthropic's figure, Fri 02:00" in line, line
+    assert "resets Tue 12-29 18:00" in line and "≈" not in line, line
+    assert "rose 27 points" in line and "OVER" in line, line           # 10 + 15 before the reset, 2 after: not -23
+    calm = usage.meter(state, at(26, 1))                               # only the 2 since the reset are a day old or less
+    assert "rose 2 points" in calm and "OVER" not in calm, calm
+    assert "resets Tue 12-29 18:00" in usage.meter(state, at(29, 17, 59))
+    assert usage.meter(state, at(29, 18)) == ""                        # last week's figure says nothing about this one
+    assert "No breath has seen the meter" in usage.summary(home, state, at(29, 18))
+    for share, t in ((0.05, at(25, 4)), (0.04, at(25, 4, 1)), (0.05, at(25, 4, 2)), (0.03, at(25, 4, 3)), (0.06, at(25, 4, 4))):
+        usage.note_meter(state, _week_event(share), t)                 # lanes side by side: a step back is no reset
+    assert "rose 6 points" in usage.meter(state, at(26, 1)), usage.meter(state, at(26, 1))
+    before = (state / usage.NOW).read_text(encoding="utf-8")
+    for odd in ({}, {"rate_limit_info": None}, {"rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.9}}}}):
+        usage.note_meter(state, odd, at(25, 4))
+    assert (state / usage.NOW).read_text(encoding="utf-8") == before
+    usage.note_meter(state, _week_event(0.93, status="allowed_warning"), at(28, 9))
+    assert "status allowed_warning" in usage.meter(state, at(28, 10))
+
+
+def test_a_breath_keeps_the_meter_it_was_told():
+    from body import usage
+    with _Streaming("quiet", says=None) as t:
+        assert t.drive().text == "done"
+        kept = json.loads((t.b.cfg.state_dir / usage.NOW).read_text(encoding="utf-8"))
+    assert kept["pct"] == 7 and kept["status"] == "allowed" and len(kept["log"]) == 1, kept
+
+
+def test_usage_counts_the_lanes_of_every_folder_they_run_in():
+    from body import usage
+    d = Path(tempfile.mkdtemp())
+    home, state = d / "home", d / "state"
+    state.mkdir()
+    for n, where in enumerate(("work/swarm/x", "work/drives/2026-12-24", "work/drives/2026-12-24/full", "projects/tree",
+                               "projects/tree/deep")):
+        lane = home / where / "lanes" / "a"
+        lane.mkdir(parents=True)
+        (lane / "out.jsonl").write_text('{"total_cost_usd":%d,"type":"result"}\n' % 10 ** n, encoding="utf-8")
+    assert sum(c for _, c in usage.lane_costs(home, state)) == 11111
 
 
 def test_workshop_packages_only_what_agent_changed():
@@ -2103,7 +2413,2350 @@ def test_dense_search_runs_in_a_worker_and_falls_back_to_lexical():
         _restore_home()
 
 
+def test_memory_alarm_reads_real_memory_and_reports_a_heavy_process_once():
+    import os
+    import time
+    from dataclasses import replace
+    import body.main as M
+    from body import procs
+    gb, mb = 2 ** 30, 2 ** 20
+    # the reading is real, and it is committed memory, not resident: pages committed and never touched count
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    k32.VirtualAlloc.restype = ctypes.c_void_p
+    k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong]
+    before = procs.committed(os.getpid())
+    block = k32.VirtualAlloc(None, ctypes.c_size_t(300 * mb), 0x3000, 0x04)   # MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE
+    after = procs.committed(os.getpid())
+    assert block and k32.VirtualFree(block, 0, 0x8000)                        # MEM_RELEASE
+    assert before and after and 290 * mb <= after - before <= 310 * mb, (before, after)
+    assert procs.committed(4) is None or procs.committed(4) >= 0     # System: refused or a number, never a crash
+    me = [r for r in procs.heavy(1) if r[0] == os.getpid()]
+    assert me and me[0][1].lower().startswith("python") and me[0][3], me
+    assert procs.heavy(2 ** 50) == []
+
+    b = _fake_body()
+    b.tg = _FakeTg()
+    real = procs.heavy, procs.running
+    rows, alive = [], {4242}
+    procs.heavy = lambda limit: [r for r in rows if r[2] >= limit]
+    procs.running = lambda pid, born=None: pid in alive
+
+    def watch(n_gb, sent):
+        rows[:] = [(4242, "python.exe", int(n_gb * gb), 111)]
+        b.watch_memory()
+        for _ in range(40):                                  # the send runs on its own thread
+            if len(b.tg.sent) >= sent:
+                break
+            time.sleep(0.05)
+        time.sleep(0.1)
+        assert len(b.tg.sent) == sent, (n_gb, b.tg.sent)
+
+    try:
+        watch(23.9, 0)                                       # under the alarm: nothing said
+        assert M.memory_note == "" and "memory" not in M.header(datetime.now(), "drive")
+        watch(30, 1)
+        assert "pid 4242" in b.tg.sent[0] and "30 GB" in b.tg.sent[0] and "not under Agent's body" in b.tg.sent[0]
+        assert "Nothing has been stopped" in b.tg.sent[0]
+        assert "memory: python.exe pid 4242 at 30 GB" in M.header(datetime.now(), "drive")
+        watch(30, 1)                                         # the same process is not reported twice
+        watch(59, 1)                                         # nor for growth short of double
+        watch(61, 2)                                         # double is news
+        watch(10, 2)                                         # back under: the header clears, nothing is sent
+        assert M.memory_note == ""
+        watch(61, 2)                                         # and hovering at the alarm does not repeat it
+        day = (b.cfg.home / "memory" / f"{datetime.now().date().isoformat()}.md").read_text(encoding="utf-8")
+        assert day.count("has committed") == 2 and "has ended" not in day
+        alive.clear()
+        watch(0, 2)
+        assert b.heavy_told == {} and M.memory_note == ""
+        day = (b.cfg.home / "memory" / f"{datetime.now().date().isoformat()}.md").read_text(encoding="utf-8")
+        assert day.count("pid 4242 has ended") == 1
+
+        alive.add(4242)
+        b.cfg = replace(b.cfg, memory_alarm_gb=0)            # 0 turns the alarm off
+        watch(90, 2)
+        b.cfg = replace(b.cfg, memory_alarm_gb=24)
+        procs.heavy = lambda limit: 1 / 0                    # a failed reading must not stop the heartbeat
+        b.watch_memory()
+    finally:
+        procs.heavy, procs.running = real
+        M.memory_note = ""
+
+
+def test_search_memory_shows_the_item_tier_beside_the_general_results():
+    import memory_mcp.server as server
+    calls = []
+
+    def row(ref, source):
+        return {"ref": ref, "source": source, "kind": "fact" if source == "item" else "entry", "date": "2026-11-29",
+                "time": "", "snip": f"text of {ref}"}
+
+    def fake(query, k, sources=None, **filt):
+        calls.append((k, sources, filt))
+        if sources == ["item"]:
+            return [row("itm_top", "item"), row("itm_buried", "item"), row("itm_other", "item")][:k]
+        if sources:
+            return [row("d1", sources[0])]
+        return [row("s1", "session"), row("itm_top", "item"), row("d1", "daily")][:k]
+
+    real, caught_up = server.index.search, server.index.catch_up
+    server.index.catch_up = lambda: 0                  # this module's index is the real one
+    try:
+        server.index.search = fake
+        out = server.search_memory("which city is home", k=3, since="2026-11-01", as_of="2026-11-20")
+        general, tier = out.split("Memory items for")
+        assert "itm_buried" not in general and "itm_buried" in tier and "itm_other" in tier, out
+        assert "itm_top" in general and "itm_top" not in tier, out          # nothing shown twice
+        assert "(2 not above)" in tier, out
+        assert calls[1] == (server.ITEM_TIER, ["item"], {"since": "2026-11-01", "until": None, "as_of": "2026-11-20",
+                                                         "include_faded": False}), calls  # filters bind the tier
+        calls.clear()
+        out = server.search_memory("which city is home", sources="daily")    # an explicit source list is honoured
+        assert "Memory items for" not in out and len(calls) == 1, (out, calls)
+        server.index.search = lambda query, k, sources=None, **f: ([row("itm_x", "item")] if sources == ["item"] else [])
+        out = server.search_memory("nothing general")                        # the tier alone is still an answer
+        assert "itm_x" in out and not out.startswith("No matches"), out
+        server.index.search = lambda query, k, sources=None, **f: []
+        assert server.search_memory("nothing at all").startswith("No matches")
+    finally:
+        server.index.search, server.index.catch_up = real, caught_up
+
+
+def _questions_home(questions: dict, items: tuple = ()):
+    """_dense_home's four items plus `items` (id, text, day[, faded]), with `questions` {item id: [question, ...]}
+    written to memory/item-questions before the build."""
+    import importlib
+    import os
+    home = Path(tempfile.mkdtemp())
+    (home / "memory" / "items").mkdir(parents=True)
+    (home / "memory" / "item-questions").mkdir(parents=True)
+    (home / "index").mkdir()
+    os.environ["AGENT_HOME"] = str(home)
+    os.environ["AGENT_REPOS"] = str(home / "no-repos")
+    import memory_mcp.index as ix
+    ix = importlib.reload(ix)
+    base = (("itm_a", "The lighthouse keeper mailed the lantern glass to Fernport", "2026-09-01"),
+            ("itm_b", "Where the museum lives: a house near the river in the north county", "2026-09-02"),
+            ("itm_c", "An unrelated note about tidal charts", "2026-10-01"),
+            ("itm_d", "Another note about the river and its bridges", "2026-10-02"))
+    for iid, text, day, *faded in base + tuple(items):
+        row = {"id": iid, "type": "fact", "content": text, "created": f"{day}T10:00:00"}
+        if faded and faded[0]:
+            row["faded"] = True
+        (home / "memory" / "items" / f"{iid}.json").write_text(json.dumps(row), encoding="utf-8")
+    for iid, qs in questions.items():
+        (home / "memory" / "item-questions" / f"{iid}.json").write_text(
+            json.dumps({"id": iid, "questions": qs, "by": "test"}), encoding="utf-8")
+    counts = ix.build()
+    return home, ix, counts
+
+
+_Q_A = ["Where did the beacon's window pane get shipped?", "Who posted the coastal tower's optics south?"]
+
+
+def test_item_questions_find_the_item_and_search_shows_the_item_once():
+    """An item's questions are one row of their
+    own, and search folds that row into its item, so a question-shaped query finds the memory, and the memory is
+    what is shown, once, never the questions."""
+    try:
+        home, ix, counts = _questions_home({"itm_a": _Q_A, "itm_zz": ["an orphan question about beacons"]})
+        conn = ix.connect()
+        rows = [dict(r) for r in conn.execute("SELECT ref, kind, text FROM docs WHERE source='item' ORDER BY id")]
+        assert [(r["ref"], r["kind"]) for r in rows if r["kind"] == "expansion"] == [("itm_a", "expansion")], rows
+        assert counts["items"] == 4 and counts["item_questions"] == 1, counts       # an orphan file adds no row
+        assert next(r["text"] for r in rows if r["kind"] == "expansion") == "\n".join(_Q_A)
+        st = ix.stats()
+        assert st["item"] == 4 and st["item_questions"] == 1, st                    # the orientation's count is items
+        # words only the questions hold: the item is found, shown as itself
+        got = ix.search("beacon window pane shipped", k=5)
+        assert [r["ref"] for r in got] == ["itm_a"], got
+        assert got[0]["kind"] == "fact" and got[0]["via_questions"], got[0]
+        assert "lighthouse keeper" in got[0]["snip"] and "beacon" not in got[0]["snip"], got[0]
+        assert ix._lexical("beacon window pane shipped", 5)[0]["kind"] == "expansion"   # the row did the finding
+        # words in both: one result, the item's own row, not marked
+        got = ix.search("lighthouse keeper beacon", k=5)
+        assert [r["ref"] for r in got] == ["itm_a"] and not got[0].get("via_questions"), got
+        assert "[lighthouse]" in got[0]["snip"].lower()
+        assert all(r["kind"] != "expansion" for q in ("beacon", "optics tower", "lighthouse", "river")
+                   for r in ix.search(q, k=10) + ix.search(q, k=10, sources=["item"]))
+        # an expansion row whose item is not in the index is never shown
+        with conn:
+            ix._insert(conn, "item", "itm_gone", "2026-09-03", None, "expansion", "who sold the gone beacon", True)
+        assert ix.search("gone sold", k=5) == [], ix.search("gone sold", k=5)
+        conn.close()
+    finally:
+        _restore_home()
+
+
+def test_without_questions_search_is_unchanged():
+    """With no question files, the fold is the identity: every search equals the pre-questions path
+    (_lexical at k, or _fuse at k), for k = 1 too, where the AND-to-OR switch reads min(k, 3)."""
+    from memory_mcp import embed
+    try:
+        home, ix, counts = _questions_home({}, items=(
+            ("itm_e", "bridges bridges bridges bridges", "2026-10-03"),
+            ("itm_f", "A river walk with the class past three old bridges and a mill", "2026-10-04")))
+        assert counts["item_questions"] == 0
+        conn = ix.connect()
+        queries = ("river bridges", "lighthouse", "river", "bridges mill", "museum house", "tidal")
+        for k in (1, 2, 3, 5):
+            for q in queries:
+                assert ix.search(q, k=k, mode="lexical") == ix._lexical(q, k), (q, k)
+        stamp = embed.built_at(conn)
+        key = (str(ix.DB.parent), embed.MODEL)
+        ids = [r[0] for r in conn.execute("SELECT id FROM docs ORDER BY id DESC")]
+        embed._DENSE[key] = _IdDense(ids, stamp)
+        embed.matrix_paths(ix.DB.parent)[2].write_text(stamp, encoding="utf-8")
+        filt = dict(since=None, until=None, sources=None, as_of=None, include_faded=False)
+        for k in (1, 3, 5):
+            for q in queries:
+                want = ix._fuse(q, k, embed._DENSE[key], conn, filt)
+                ix._mark_superseded(want, conn, None)
+                assert ix.search(q, k=k) == want, (q, k)
+        conn.close()
+    finally:
+        embed._DENSE.clear()
+        _restore_home()
+
+
+class _IdDense:
+    """A Dense that ranks a fixed list of doc ids, honouring allowed/exclude like the real one."""
+    def __init__(self, ids, stamp):
+        self.ids, self.stamp = list(ids), stamp
+
+    def encode(self, query):
+        return query
+
+    def rank(self, q, depth, allowed=None, exclude=None):
+        return [i for i in self.ids if (allowed is None or i in allowed) and not (exclude and i in exclude)][:depth]
+
+
+def test_question_rows_fold_on_the_dense_side_and_k_stays_full():
+    """Hybrid: a question row the dense side ranks first stands for its item; every item appears once; and k
+    distinct results come back even when every item's two rows are adjacent."""
+    from memory_mcp import embed
+    try:
+        qs = {i: [f"question {n} about memory {i}" for n in range(3)] for i in ("itm_a", "itm_b", "itm_c", "itm_d")}
+        home, ix, counts = _questions_home(qs)
+        conn = ix.connect()
+        stamp = embed.built_at(conn)
+        key = (str(ix.DB.parent), embed.MODEL)
+        order = []                                       # each item's question row, then its own row
+        for ref in ("itm_c", "itm_b", "itm_d", "itm_a"):
+            order += [r[0] for r in conn.execute("SELECT id FROM docs WHERE ref=? ORDER BY kind='expansion' DESC",
+                                                 (ref,))]
+        embed._DENSE[key] = _IdDense(order, stamp)
+        embed.matrix_paths(ix.DB.parent)[2].write_text(stamp, encoding="utf-8")
+        got = ix.search("zzz nothing lexical", k=3)
+        assert [r["ref"] for r in got] == ["itm_c", "itm_b", "itm_d"], got           # 3 distinct, not 2 by 2 rows
+        assert all(r["via_questions"] and r["kind"] == "fact" for r in got), got
+        assert "tidal charts" in got[0]["snip"], got[0]
+        got = ix.search("zzz nothing lexical", k=4, sources=["item"])
+        assert [r["ref"] for r in got] == ["itm_c", "itm_b", "itm_d", "itm_a"], got
+        # fading itm_c takes its question row off the dense side too, and the list refills from below
+        assert ix.forget("itm_c", "test")
+        kinds = {r[0] for r in conn.execute("SELECT kind FROM docs WHERE ref='itm_c'")}
+        assert kinds == {"faded", "faded expansion"}, kinds
+        got = ix.search("zzz nothing lexical", k=3)
+        assert [r["ref"] for r in got] == ["itm_b", "itm_d", "itm_a"], got
+        got = ix.search("zzz nothing lexical", k=4, include_faded=True)
+        assert got[0]["ref"] == "itm_c" and got[0]["kind"] == "faded" and "tidal" in got[0]["snip"], got[0]
+        conn.close()
+    finally:
+        embed._DENSE.clear()
+        _restore_home()
+
+
+def test_a_faded_items_questions_fade_with_it():
+    """forget() fades the question row with the item; a rebuild of a faded item's file indexes its questions
+    faded; include_faded finds it through them, shown as the faded item."""
+    try:
+        home, ix, counts = _questions_home({"itm_a": _Q_A, "itm_g": ["which pier got the gull statue?"]},
+                                           items=(("itm_g", "A bronze seabird was bolted to the jetty", "2026-10-05",
+                                                   True),))
+        assert ix.search("pier gull statue", k=5) == []                     # faded at ingest: hidden
+        got = ix.search("pier gull statue", k=5, include_faded=True)
+        assert [(r["ref"], r["kind"]) for r in got] == [("itm_g", "faded")] and "bronze" in got[0]["snip"], got
+        assert [r["ref"] for r in ix.search("beacon window pane", k=5)] == ["itm_a"]
+        assert ix.forget("itm_a", "test")
+        assert ix.search("beacon window pane", k=5) == []                   # faded by forget: hidden
+        assert ix.search("beacon window pane", k=5, sources=["item"]) == []
+        got = ix.search("beacon window pane", k=5, include_faded=True)
+        assert [(r["ref"], r["kind"]) for r in got] == [("itm_a", "faded")] and "lighthouse" in got[0]["snip"], got
+        ix.build()                                                          # the file says faded; so does the rebuild
+        assert ix.search("beacon window pane", k=5) == []
+        conn = ix.connect()
+        assert {r[0] for r in conn.execute("SELECT kind FROM docs WHERE ref='itm_a'")} == {"faded", "faded expansion"}
+        conn.close()
+    finally:
+        _restore_home()
+
+
+def test_remember_takes_questions_beside_the_item():
+    """remember(questions=...) writes memory/item-questions/<id>.json and indexes the row at once; the item file and
+    its content are untouched, so rehearsal's overlap check (item content only) is unchanged."""
+    import memory_mcp.server as server
+    try:
+        home, ix, counts = _questions_home({})
+        assert server.index is ix                                           # reload keeps the module object
+        out = server.remember("The ferry schedule changed for winter", learned_from="the harbour office", kind="fact",
+                              questions="When do the boats run in the cold months?\n\n  Which crossing timetable moved?  ")
+        assert out.endswith("with 2 questions."), out
+        iid = out.split()[2]
+        item = json.loads((home / "memory" / "items" / f"{iid}.json").read_text(encoding="utf-8"))
+        assert item["content"] == "The ferry schedule changed for winter" and "questions" not in json.dumps(item)
+        qf = json.loads((home / "memory" / "item-questions" / f"{iid}.json").read_text(encoding="utf-8"))
+        assert qf["questions"] == ["When do the boats run in the cold months?", "Which crossing timetable moved?"]
+        got = ix.search("boats cold months", k=5)
+        assert [r["ref"] for r in got] == [iid] and got[0]["via_questions"] and "ferry" in got[0]["snip"], got
+        assert "(via its questions)" in server._result_line(got[0])
+        plain = ix.remember("A note with no questions")
+        assert not (home / "memory" / "item-questions" / f"{plain}.json").exists()
+        ix.build()                                                          # the rebuild reads the file
+        assert [r["ref"] for r in ix.search("boats cold months", k=5)] == [iid]
+    finally:
+        _restore_home()
+
+
+def test_a_memory_says_who_it_came_from():
+    """remember(learned_from=...) is asked for by the tool, kept in the item's file, and shown when the memory comes up:
+    in a search, whether its own words or its questions found it, and in the morning. An old item says nothing about it."""
+    import asyncio
+    import memory_mcp.server as server
+    try:
+        home, ix, counts = _questions_home({})
+        items = home / "memory" / "items"
+        tool = next(t for t in asyncio.run(server.mcp.list_tools()) if t.name == "remember")
+        assert sorted(tool.inputSchema["required"]) == ["learned_from", "text"], tool.inputSchema["required"]
+        out = server.remember("The ferry leaves at dawn in winter", learned_from="  Peer,\n letter 12 ",
+                              questions="When do the boats run in the cold months?")
+        iid = out.split()[2]
+        row = json.loads((items / f"{iid}.json").read_text(encoding="utf-8"))
+        assert row["learned_from"] == "Peer, letter 12" and row["content"] == "The ferry leaves at dawn in winter", row
+        assert "learned from Peer, letter 12" in out, out
+        before = len(list(items.glob("*.json")))                             # nothing given: nothing written, and it says so
+        out = server.remember("The ferry leaves at noon", learned_from=" \n ")
+        assert "Nothing was written" in out and len(list(items.glob("*.json"))) == before, out
+        old = ix.remember("The ferry bell was recast")                       # a script, or an item from before the field
+        assert json.loads((items / f"{old}.json").read_text(encoding="utf-8"))["learned_from"] is None
+        for again in (False, True):                                          # at once, and after the night's rebuild
+            if again:
+                ix.build()
+            found = server.search_memory("ferry dawn winter")
+            assert f"{iid} · from Peer, letter 12" in found, found
+            found = server.search_memory("boats cold months")
+            assert f"{iid} · from Peer, letter 12 (via its questions)" in found, found
+            found = server.search_memory("ferry bell recast")
+            assert old in found and f"{old} · from" not in found, found
+            assert not ix.search("letter", k=5)                              # shown, not indexed: rankings stay as they were
+        long = server.remember("The ferry has two decks", learned_from="a page " + "x" * 300)
+        lid = long.split()[2]
+        assert json.loads((items / f"{lid}.json").read_text(encoding="utf-8"))["learned_from"].endswith("x" * 300)  # kept whole
+        line = next(x for x in server.search_memory("ferry two decks").splitlines() if lid in x)
+        assert "x …" in line and len(line) < 220, line                       # and cut only where it is shown
+        (items / f"{iid}.json").write_text("{ broken", encoding="utf-8")     # a file that can't be read costs the field, not the search
+        assert iid in server.search_memory("ferry dawn winter")
+        (items / "itm_list.json").write_text("[]", encoding="utf-8")
+        assert ix.learned_from(iid) == ix.learned_from("itm_list") == ix.learned_from("itm_gone") == ""
+    finally:
+        _restore_home()
+
+
+def test_the_morning_says_who_a_memory_came_from():
+    from datetime import date, datetime, timedelta
+    import body.boot as boot
+    try:
+        home, ix, counts = _questions_home({})
+        month_ago = (date.today() - timedelta(days=30)).isoformat()
+        (home / "memory" / "items" / "itm_a.json").write_text(json.dumps({
+            "id": "itm_a", "type": "fact", "created": f"{month_ago}T10:00:00", "learned_from": "Operator, Telegram",
+            "content": "The lighthouse keeper mailed the lantern glass to Fernport, a long enough sentence to resurface."}),
+            encoding="utf-8")
+        ix.build()
+        rs = [r for r in ix.resurface(date.today()) if r["ref"] == "itm_a"]
+        assert rs and rs[0]["learned_from"] == "Operator, Telegram", rs
+        assert "item/fact, from Operator, Telegram): The lighthouse" in boot.resurfacing_line(rs[0]), boot.resurfacing_line(rs[0])
+        rs[0]["learned_from"] = ""
+        assert "item/fact): The lighthouse" in boot.resurfacing_line(rs[0])
+    finally:
+        _restore_home()
+
+
+def test_resurfacing_never_offers_questions():
+    """resurface() picks a memory by date; a question row shares its item's date and must never be the pick."""
+    from datetime import date, timedelta
+    try:
+        month = (date.today() - timedelta(days=30)).isoformat()
+        long_qs = [f"what was the long question number {n} about the short note from that month?" for n in range(4)]
+        home, ix, counts = _questions_home({"itm_s": long_qs}, items=(("itm_s", "Short note.", month),))
+        rs = ix.resurface(date.today())
+        assert not any(r["kind"] in ("expansion", "faded expansion") for r in rs), rs
+        assert not any(r["when"] == "a month ago" for r in rs), rs           # the item itself is under 80 chars
+    finally:
+        _restore_home()
+
+
+def test_question_rows_with_equal_text_and_time_both_index():
+    """The docs hash leaves out ref; two items created the same second with the same questions would collide, and
+    the second item would silently lose its row. Question rows hash their ref too."""
+    try:
+        same = ["who wrote the twin note?"]
+        home, ix, counts = _questions_home({"itm_t1": same, "itm_t2": same},
+                                           items=(("itm_t1", "Twin note one", "2026-10-06"),
+                                                  ("itm_t2", "Twin note two", "2026-10-06")))
+        assert counts["item_questions"] == 2, counts
+        assert {"itm_t1", "itm_t2"} <= {r["ref"] for r in ix.search("who wrote the twin note", k=5)}
+    finally:
+        _restore_home()
+
+
 HOME_P = "C:/Users/user/agent"
+
+
+def test_every_opus_in_the_body_is_the_same_opus():
+    """Breaths, housekeeping, subagents and set_model('opus') name one Opus, and names an older .env may
+    still hold cannot outvote it."""
+    import os
+    from unittest import mock
+    from body.config import OPUS, RUNTIME, load
+    from memory_mcp import server
+    stale = {"SELF_MODEL": "claude-fable-5-2", "HOUSEKEEPING_MODEL": "claude-opus-5-5"}
+    with mock.patch.dict(os.environ, stale):
+        os.environ.pop("FALLBACK_MODEL", None)       # a breath's shell inherits it, and would hide the default
+        cfg = load()
+    settings = json.loads((RUNTIME / "config" / "claude-settings.json").read_text(encoding="utf-8"))
+    named = {"breaths": cfg.self_model, "housekeeping": cfg.housekeeping_model, "set_model": server.MINDS["opus"],
+             "subagents": settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"]}
+    assert set(named.values()) == {OPUS}, named
+
+
+class _Streaming:
+    """The real session driver and body, with tests/fake_claude.py standing in for the CLI. `says` is what Operator
+    sends once the breath has begun; it lands in the inbox the way the poller puts it there."""
+
+    def __init__(self, *scenarios, says="and another thing", kind_ok=None):
+        import body.main as M
+        import body.session as S
+        self.M, self.S = M, S
+        self.b = _fake_body()
+        self.b.tg = _VoiceTg()
+        self.scenarios, self.says = list(scenarios), says
+        self.args: list[list[str]] = []
+        self.plain = []                  # what the one-JSON path returns, when a test expects it to be used
+
+    def __enter__(self):
+        import threading
+        self.real = (self.S.subprocess.Popen, self.S.subprocess.run, self.M.INBOX_SETTLE_S, self.M.sync.sync_self)
+        popen = self.real[0]
+
+        def fake_popen(args, **kw):
+            if not args or args[0] != self.b.cfg.claude_bin:
+                return popen(args, **kw)
+            self.args.append(args)
+            scenario = self.scenarios.pop(0)
+            if self.says:
+                threading.Timer(0.3, self.message, args=(7, self.says)).start()
+                self.says = None
+            # not the venv's python.exe: that one is a launcher, and holds the pipes open until its child is gone
+            return popen([sys._base_executable, str(RUNTIME / "tests" / "fake_claude.py"), scenario, *args[1:]], **kw)
+
+        self.S.subprocess.Popen = fake_popen
+        self.M.INBOX_SETTLE_S = 1
+        self.M.sync.sync_self = lambda home, label="": "committed and pushed"
+        return self
+
+    def __exit__(self, *exc):
+        self.S.subprocess.Popen, self.S.subprocess.run, self.M.INBOX_SETTLE_S, self.M.sync.sync_self = self.real
+
+    def message(self, uid, text):
+        from body.state import State
+        with State(self.b.cfg.state_dir) as db:
+            db.enqueue(uid, "Operator", text, {})
+        if self.b.mail:
+            self.b.mail.arrived.set()
+
+    def waiting(self):
+        return [m["update_id"] for m in self.b._pending()]
+
+    def drive(self):
+        return self.b._breathe("work", kind="drive", label="making")
+
+    def log(self):
+        return "".join(p.read_text(encoding="utf-8") for p in (self.b.cfg.home / "memory").glob("????-??-??.md"))
+
+
+def test_a_message_reaches_a_running_drive_and_counts_as_answered_only_when_something_was_sent():
+    for scenario, left in (("answers", []), ("ignores", [7]), ("send_fails", [7]), ("sent_before", [7]),
+                           ("subagent_sends", [7]), ("never_read", [7])):
+        with _Streaming(scenario) as t:
+            res = t.drive()
+            assert res.text == "heard: and another thing", (scenario, res.text)     # it got there, mid-breath
+            assert t.waiting() == left, (scenario, t.waiting())
+            assert t.b.read_unanswered == ({7} if left and scenario != "never_read" else set()), scenario
+            assert t.b.mail is None
+
+
+def test_the_note_carries_his_words_its_time_and_where_an_answer_goes():
+    from body.main import compose_mid_breath
+    from body.midbreath import IN_A_DRIVE
+    now = datetime(2026, 12, 21, 18, 5)
+    one = [{"update_id": 1, "received": "2026-12-21T18:04:50", "sender": "Operator", "text": "line one\nline two"}]
+    text = compose_mid_breath(one, IN_A_DRIVE, now)
+    assert text.startswith("[2026-12-21 Mon 18:05") and "Telegram from Operator, while you are working" in text
+    assert "line one\nline two" in text and text.endswith(IN_A_DRIVE) and "send_telegram" in IN_A_DRIVE
+    two = one + [{**one[0], "update_id": 2, "text": "second"}]
+    assert "[18:04] line one" in compose_mid_breath(two, IN_A_DRIVE, now) and "[18:04] second" in compose_mid_breath(two, IN_A_DRIVE, now)
+
+
+def test_a_burst_is_handed_over_whole():
+    from body.midbreath import Mail
+    rows, settled = [{"update_id": 1}, {"update_id": 2}], [False, True, True]
+    m = Mail("drive", [], lambda known: ([r for r in rows if r["update_id"] not in known], settled.pop(0)),
+             lambda r, how: f"{len(r)} rows", lambda ids, how: None)
+    assert m.take() is None                      # still landing
+    note = m.take()
+    assert note.ids == [1, 2] and note.text == "2 rows"
+    assert m.take() is None and settled == [True]  # nothing new was announced, so the inbox was not even read
+    m.arrived.set()
+    assert m.take() is None                      # announced, and all of it already handed over
+
+
+def _mail_with(kind="drive", *batches):
+    """A Mail whose inbox gives one batch of ids per look, and the list of what it reported answered."""
+    from body.midbreath import Mail
+    left, told = [list(b) for b in batches], []
+    m = Mail(kind, [], lambda known: ([{"update_id": i} for i in left.pop(0)] if left else [], True),
+             lambda rows, how: "x", lambda ids, how: told.append(ids))
+    notes = []
+    for _ in batches:
+        m.arrived.set()
+        notes.append(m.take())
+    return m, notes, told
+
+
+def test_a_send_begun_before_the_message_was_read_does_not_answer_it():
+    send = "mcp__agent__send_telegram"
+    m, (note,), told = _mail_with("drive", [7])
+    m.tool_called("t1", send)                    # on its way to Operator already
+    m.saw(note.uuid)
+    m.tool_returned("t1", "Sent (1 message(s)).", False)
+    assert told == [] and m.left_over() == {7: True}
+    m.tool_called("t2", send)
+    m.tool_returned("t2", "Sent (1 message(s)).", False)
+    assert told == [[7]] and m.left_over() == {}
+
+
+def test_of_two_messages_a_send_answers_only_the_one_that_was_read():
+    m, (first, second), told = _mail_with("drive", [7], [8])
+    m.saw(first.uuid)
+    m.tool_called("t1", "mcp__agent__send_voice")
+    m.tool_returned("t1", "Sent (1 message(s)).", False)
+    assert told == [[7]] and m.left_over() == {8: False} and m.unread(8) and not m.unread(7)
+    m, (first, second), told = _mail_with("telegram", [7], [8])     # and so does a reply's final text
+    m.saw(first.uuid)
+    m.wrote_final()
+    assert m.by_final == [7] and m.left_over() == {8: False}
+
+
+def test_a_message_during_a_reply_is_answered_by_the_final_text_or_by_a_turn_of_its_own():
+    for scenario, sent in (("ignores", "heard: and another thing"), ("late", "ONE\n\nTWO")):
+        with _Streaming(scenario) as t:
+            t.message(6, "first question")
+            t.b.answer_inbox()
+            assert t.b.tg.sent == [sent], (scenario, t.b.tg.sent)
+            assert t.waiting() == [], (scenario, t.waiting())
+
+
+def test_a_message_a_reply_never_read_gets_its_own_breath():
+    with _Streaming("never_read", "quiet") as t:
+        t.message(6, "first question")
+        t.b.answer_inbox()
+        assert t.b.tg.sent == ["heard: and another thing", "done"] and t.waiting() == [] and len(t.args) == 2
+
+
+def test_a_cap_mid_breath_offers_the_message_again_unless_it_was_answered():
+    with _Streaming("cap", "ignores") as t:          # the fallback mind is handed it afresh
+        t.message(6, "first question")
+        t.b.answer_inbox()
+        assert t.b.tg.sent == ["heard: and another thing"] and t.waiting() == [] and len(t.args) == 2
+    with _Streaming("answers_then_cap", "quiet") as t:   # answered before the cap: not answered twice
+        assert t.drive().text == "done" and t.waiting() == []
+    with _Streaming("cap", "cap") as t:              # both minds capped: everything waits
+        t.message(6, "first question")
+        t.b.answer_inbox()
+        assert t.waiting() == [6, 7] and len(t.b.tg.sent) == 1 and "usage cap" in t.b.tg.sent[0]
+
+
+def test_what_a_breath_reads_is_never_taken_for_the_clis_own_failure():
+    with _Streaming("quiet", says=None) as t:
+        assert t.drive().text == "done"
+
+
+def test_a_background_jobs_end_does_not_replace_the_reply_on_either_path():
+    with _Streaming("background", says=None) as t:
+        r = t.drive()
+        assert r.text == "the reply\n\nthe job ended" and r.turns == 2 and r.usage["output_tokens"] == 10
+    with _Streaming("cap_after_reply", says=None) as t:
+        assert t.drive().text == "the reply"
+    with _Streaming(says=None) as t:
+        from dataclasses import replace
+        t.b.cfg = t.b.session.cfg = replace(t.b.cfg, stream=False)
+        t.S.subprocess.run = _FakeClaude((0, json.dumps({
+            "result": "the job ended", "earlier_results": ["the reply", "  "], "subtype": "success", "session_id": "x",
+            "modelUsage": {"claude-haiku-5-5": {}, "claude-opus-5-6": {}}}), ""))
+        r = t.b._breathe("work", kind="drive", label="making")
+        assert r.text == "the reply\n\nthe job ended" and r.models == [t.b.cfg.self_model] and t.args == []
+
+
+def test_the_mind_that_wrote_the_breath_is_recorded():
+    with _Streaming("switched", says=None) as t:
+        r = t.drive()
+        assert r.models == ["claude-opus-5-6", "claude-opus-5-5"] and r.model == "claude-opus-5-5"
+        t.b.record(r, "drive", "making")
+        assert "claude-opus-5-5 wrote part of it" in t.log()
+    with _Streaming("quiet", says=None) as t:
+        t.b.record(t.drive(), "drive", "making")
+        assert "wrote" not in t.log()
+
+
+def test_a_stream_that_cannot_start_falls_back_and_one_that_began_does_not():
+    with _Streaming("badflag", says=None) as t:
+        t.S.subprocess.run = fake = _FakeClaude(_FakeClaude.ok("the old way"))
+        assert t.drive().text == "the old way" and len(fake.calls) == 1
+    with _Streaming("dies", says=None) as t:
+        t.S.subprocess.run = fake = _FakeClaude(_FakeClaude.ok("the old way"))
+        try:
+            t.drive()
+            raise AssertionError("a breath that had begun must not be run again")
+        except t.S.BreathError as e:
+            assert "something broke" in str(e) and not fake.calls
+
+
+def test_streamed_session_errors_are_healed_as_before():
+    with _Streaming("missing", "quiet", says=None) as t:
+        t.b.session.state = {"id": "gone", "created": True, "breaths": 4}
+        assert t.drive().text == "done" and t.b.session.state["id"] != "gone"
+    with _Streaming("in_use", "quiet", says=None) as t:
+        t.b.session.state = {"id": "abc", "created": False, "breaths": 4}
+        assert t.drive().text == "done" and t.b.session.state["id"] == "abc" and "--resume" in t.args[1]
+
+
+def test_the_busy_line_is_held_back_while_the_message_can_still_be_read():
+    import time
+    from body.midbreath import Mail
+    b = _fake_body()
+    b.tg, real = _FakeTg(), __import__("body.main", fromlist=["x"]).UNREAD_NOTICE_S
+    import body.main as M
+    M.UNREAD_NOTICE_S = 0.2
+    try:
+        for read, lines in ((True, 0), (False, 1)):
+            b.tg.sent, b.busy, b.busy_notified = [], ("drive", "making"), False
+            b.mail = Mail("drive", [], lambda k: ([{"update_id": 7}], True), lambda r, h: "x", lambda i, h: None)
+            note = b.mail.take()
+            b._maybe_busy_notice(7)
+            assert b.tg.sent == []
+            if read:
+                b.mail.saw(note.uuid)
+            time.sleep(0.5)
+            assert len(b.tg.sent) == lines, (read, b.tg.sent)
+        b.tg.sent, b.busy_notified = [], False
+        b._maybe_busy_notice(7)
+        b.mail = None                                # the breath ended first: its answer is on the way
+        time.sleep(0.5)
+        assert b.tg.sent == []
+    finally:
+        M.UNREAD_NOTICE_S = real
+
+
+class _VoiceTg(_FakeTg):
+    def send(self, text, chat_id=None, **kw):
+        return super().send(text)
+
+    def speak(self, text, *a, **kw):
+        self.spoken = [*getattr(self, "spoken", []), text]
+        return " + voice"
+
+
+# ------------------------------------------------ nothing is lost when something fails
+FAILURES = {     # the CLI's own words
+    "network": ("API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)",
+                "API Error: Unable to connect to API (ECONNRESET)", "Connection error.",
+                "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)",
+                "Request timed out. Check your internet connection and proxy settings"),
+    "service": ("API Error: Repeated 529 Overloaded errors", "API Error: 500 Internal server error. Try again later.",
+                "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare"),
+    "signin": ("Failed to authenticate: OAuth session expired and could not be refreshed",
+               "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` "
+               "to sign in again.", "Not logged in · Please run /login"),
+    None: ("You've hit your limit · resets 3am (UTC)", "Claude usage limit reached. Your limit will reset at 11am.",
+           "Tool failed with exit code 1", "Opus 5.5's safeguards flagged this message", "Prompt is too long", "")}
+
+
+class _Failing:
+    """A Body whose session gives `outcomes` in order: a string is a reply, an exception is raised. The clock the
+    body reads is moved with `later`, and the network and the credentials file are what the test says they are."""
+
+    def __init__(self, *outcomes, wakes=()):
+        import body.main as M
+        import body.outage as O
+        import body.outbox  # noqa: F401
+        from body.session import Result
+        self.M, self.O, self.outcomes, self.prompts = M, O, list(outcomes), []
+        self.b = b = _fake_body()
+        b.tg = _VoiceTg()
+        b.conversation_grace = b.apply_proposals = b.check_requests = lambda *a, **k: None
+        self.online, self.credentials, self.asked = True, 1.0, 0
+        self.wakes = b.scheduler.state_dir / "wakeups.json"
+        self.wakes.write_text(json.dumps(list(wakes)), encoding="utf-8")
+
+        self.how = None                                # how(prompt, mind) -> an outcome, instead of the list
+        self.breathe = breathe = lambda prompt, **kw: self._breathe(Result, prompt, **kw)
+        b.session.breathe = breathe
+
+    def _breathe(self, Result, prompt, **kw):
+        self.prompts.append(prompt)
+        out = self.how(prompt, kw["model"]) if self.how else self.outcomes.pop(0)
+        if isinstance(out, BaseException):
+            raise out
+        return Result(text=out, ok=True, session_id="s", model="m")
+
+    def next_body(self):
+        """The body has ended, however it ended, and the next one starts on what it left."""
+        old = self.b
+        self.b = b = self.M.Body(old.cfg)
+        b.tg, b.session.breathe = old.tg, self.breathe
+        b.conversation_grace = b.apply_proposals = b.check_requests = lambda *a, **k: None
+        b.recover()
+        return self
+
+    def __enter__(self):
+        M, O, me = self.M, self.O, self
+        self.real = (M.datetime, M.sync.sync_self, M.INBOX_SETTLE_S, O.reachable, O.signed_in_at, M.answers)
+        self.mind, self.probes = False, 0              # does the mind answer a bare question, and how often it was asked
+
+        def answers(cfg, model):
+            self.probes += 1
+            return self.mind
+        M.answers = answers
+        self.ahead = __import__("datetime").timedelta(0)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                me.ahead += __import__("datetime").timedelta(microseconds=1)      # Windows' own moves in steps of milliseconds
+                return datetime.now(tz) + me.ahead
+        M.datetime = Clock
+        M.sync.sync_self = lambda home, label="": "committed and pushed"
+        M.INBOX_SETTLE_S = 0
+
+        def reachable():
+            me.asked += 1
+            return me.online
+        O.reachable, O.signed_in_at = reachable, lambda: me.credentials
+        return self
+
+    def __exit__(self, *exc):
+        M, O = self.M, self.O
+        M.datetime, M.sync.sync_self, M.INBOX_SETTLE_S, O.reachable, O.signed_in_at, M.answers = self.real
+
+    def message(self, uid=1, text="hello"):
+        from body.state import State
+        with State(self.b.cfg.state_dir) as db:
+            db.enqueue(uid, "Operator", text, {})
+
+    def drive(self, **more):
+        """The rhythm is one drive that began two minutes ago. It is a drive of that
+        weekday only: in the evening its window runs past midnight, and yesterday's would then be there too, as missed."""
+        from datetime import timedelta
+        at = datetime.now() - timedelta(minutes=2)
+        (self.b.cfg.home / "drives.json").write_text(json.dumps([{"name": "dreaming", "at": f"{at:%H:%M}", "days": [at.weekday()],
+                                                                  "prompt": "Dream.", **more}]), encoding="utf-8")
+        self.b.scheduler._mtimes = {}
+
+    def tick(self, later=0):
+        """One pass of the loop, `later` minutes after the one before."""
+        from datetime import timedelta
+        self.ahead += timedelta(minutes=later)
+        self.b.tick(self.M.datetime.now())
+        return len(self.prompts)
+
+    def scheduled(self):
+        return sorted(w["id"] for w in json.loads(self.wakes.read_text(encoding="utf-8")))
+
+    def waiting(self):
+        return [m["update_id"] for m in self.b._pending()]
+
+    def log(self):
+        return "".join(p.read_text(encoding="utf-8") for p in (self.b.cfg.home / "memory").glob("????-??-??.md"))
+
+
+def _wake(wid="w1", **more):
+    from datetime import timedelta
+    return {"id": wid, "at": (datetime.now() - timedelta(minutes=5)).isoformat(timespec="minutes"), "note": f"do {wid}", **more}
+
+
+def _outage(kind, began=False):
+    from body.session import OutageError
+    e = OutageError(FAILURES[kind][0], kind)
+    e.began = began
+    return e
+
+
+def _cap(began=False):
+    from body.session import CapError
+    e = CapError(FAILURES[None][0])
+    e.began = began
+    return e
+
+
+def _raises(*a, **k):
+    raise PermissionError(13, "in use by another process")
+
+
+def test_the_clis_own_words_say_which_failure_it_was():
+    from body import session as S
+    from body.outage import kind_of
+    for kind, texts in FAILURES.items():
+        for text in texts:
+            assert kind_of(text) == kind, (kind, text, kind_of(text))
+            why = S._why(text, "the whole of it")
+            want = S.OutageError if kind else S.CapError if "limit" in text else S.BreathError
+            assert type(why) is want and getattr(why, "kind", None) == kind, (text, why)
+
+
+def test_an_outage_is_told_from_a_failure_on_both_paths():
+    from body import session as S
+    said = FAILURES["network"][0]
+    with tempfile.TemporaryDirectory() as tmp:
+        s, real = _session(tmp), S.subprocess.run
+        S.subprocess.run = _FakeClaude((1, json.dumps({"result": said, "is_error": True, "subtype": "success",
+                                                       "session_id": "x"}), ""), (1, "", FAILURES["signin"][0]))
+        try:
+            for kind in ("network", "signin"):
+                try:
+                    s.breathe("hello", kind="telegram", label="m")
+                    raise AssertionError("no error")
+                except S.OutageError as e:
+                    assert e.kind == kind, e.kind
+        finally:
+            S.subprocess.run = real
+    with _Streaming("offline", says=None) as st:
+        try:
+            st.drive()
+            raise AssertionError("no error")
+        except S.OutageError as e:
+            assert e.kind == "network"
+
+
+def test_a_wake_met_by_a_cap_or_an_outage_is_run_when_the_mind_is_back():
+    for err, wait in ((_outage("network"), 2), (_outage("service"), 2), (_outage("signin"), 16)):
+        with _Failing(err, "done", "done", "done", wakes=[_wake(), _wake("w2"), _wake("loop", every_min=1440)]) as f:
+            assert f.tick() == 1, "the second wake was tried though the first had met the outage"
+            assert f.scheduled() == ["loop", "w1", "w2"], f.scheduled()
+            assert f.tick() == 1, "tried again at once"
+            assert f.b.scheduler.due(f.M.datetime.now(), held=True) == [], "taken off the list with no mind to run it"
+            assert f.tick(later=wait) == 4 and f.scheduled() == ["loop"], (f.prompts, f.scheduled())   # the daily loop too
+            assert f.tick() == 4                       # and armed for its next turn
+            assert "failed" not in f.prompts[1], f.prompts[1]      # an outage is not the wake's own failure
+    with _Failing(_cap(), _cap(), "done", "done", wakes=[_wake(), _wake("w2")]) as f:
+        f.tick()                                       # both minds capped: one wake asked, the other left alone
+        assert len(f.prompts) == 2 and f.scheduled() == ["w1", "w2"], (f.prompts, f.scheduled())
+
+
+def test_a_wake_whose_breath_fails_is_tried_twice_more_and_then_written_down():
+    from body.session import BreathError
+    boom = BreathError("claude exit 1: Tool failed")
+    boom.began = True
+    with _Failing(boom, boom, boom, wakes=[_wake()]) as f:
+        assert f.tick() == 1 and f.scheduled() == ["w1"]
+        assert f.tick(later=3) == 1                    # five minutes before the second try
+        assert f.tick(later=3) == 2 and "broke off" in f.prompts[1] and "Tool failed" in f.prompts[1]
+        assert f.tick(later=10) == 2 and f.tick(later=11) == 3
+        assert f.scheduled() == [] and "do w1" in f.log() and "given up" in f.log(), f.log()
+        assert f.b.tg.sent == []                       # mine to read in the log, not Operator's to hear about
+    with _Failing(boom, "done", wakes=[_wake("loop", every_min=30)]) as f:
+        f.tick()
+        assert f.scheduled() == ["loop"] and f.tick(later=6) == 1      # a loop has its own next time
+
+
+def test_a_days_drive_that_fails_is_tried_again_inside_its_window():
+    from body.session import BreathError
+    from body.state import State
+    boom = BreathError("claude exit 1: Tool failed")
+    boom.began = True
+
+    def rhythm(f, window):
+        f.drive(window_min=window)
+
+        def status():
+            with State(f.b.cfg.state_dir) as db:
+                return [r["status"] for r in db.conn.execute("SELECT status FROM drives WHERE name='dreaming'")]
+        return status
+
+    with _Failing(boom, "a dream") as f:
+        status = rhythm(f, 90)
+        assert f.tick() == 1 and status() == []
+        assert f.tick(later=3) == 1 and f.tick(later=3) == 2
+        assert "Tool failed" in f.prompts[1] and "failed" not in f.prompts[0] and status() == ["ok"]
+        assert f.tick(later=30) == 2
+    with _Failing(boom, boom, boom) as f:
+        status = rhythm(f, 90)
+        f.tick(); f.tick(later=6)
+        assert f.tick(later=21) == 3 and status() == ["error"] and "dreaming failed every time" in f.log()
+        assert f.tick(later=21) == 3
+    with _Failing(boom) as f:                          # the next try would fall outside its window
+        status = rhythm(f, 4)
+        assert f.tick() == 1 and status() == ["error"] and f.tick(later=1) == 1
+
+
+def test_a_message_is_kept_through_an_outage_and_answered_after_it():
+    with _Failing(_outage("network"), _outage("network"), "here I am") as f:
+        f.message()
+        f.tick()
+        assert f.waiting() == [1] and len(f.b.tg.sent) == 1 and "kept" in f.b.tg.sent[0], f.b.tg.sent
+        f.online = False
+        f.message(2, "are you there?")
+        assert f.tick(later=30) == 1 and f.asked       # the network is asked before a breath is spent on it
+        f.online = True
+        assert f.tick() == 2 and f.waiting() == [1, 2]
+        assert len(f.b.tg.sent) == 1                   # one line for one outage
+        assert f.tick(later=1) == 2                    # the second wait is longer than the first
+        assert f.tick(later=2) == 3 and f.waiting() == []
+        assert f.b.tg.sent[1:] == ["here I am"] and "reached again" in f.log() and f.b.outage is None
+
+
+def test_signed_out_is_told_at_once_and_ends_with_the_login():
+    with _Failing(_outage("signin"), "back", wakes=[_wake()]) as f:
+        f.tick()
+        assert len(f.b.tg.sent) == 1 and "claude auth login" in f.b.tg.sent[0]     # nobody else can fix this one
+        assert f.tick(later=5) == 1
+        f.credentials = 2.0
+        assert f.tick() == 2 and f.scheduled() == [] and f.asked == 0
+    with _Failing(_outage("network"), wakes=[_wake()]) as f:
+        f.tick()
+        assert f.b.tg.sent == []                       # nothing of his is waiting, so nothing to tell him yet
+
+
+def test_an_outage_that_changes_its_kind_says_so_once():
+    with _Failing(_outage("network"), _outage("signin"), _outage("signin")) as f:
+        f.message()
+        f.tick()
+        f.tick(later=2)
+        f.tick(later=60)
+        assert len(f.b.tg.sent) == 2 and "auth login" in f.b.tg.sent[1], f.b.tg.sent
+
+
+def test_a_message_whose_breath_fails_is_tried_twice_more_and_then_he_is_told():
+    from body.session import BreathError
+    boom = BreathError("claude exit 1: Tool failed")
+    with _Failing(boom, "second time lucky") as f:
+        f.message()
+        f.tick()
+        assert f.waiting() == [1] and f.b.tg.sent == [] and f.tick() == 1
+        assert f.tick(later=2) == 2 and not any("broke off" in p for p in f.prompts)     # it had not begun
+        assert f.waiting() == [] and f.b.tg.sent == ["second time lucky"] and f.b.owed.items == {}
+    with _Failing(boom, boom, boom, "the next one") as f:
+        f.message()
+        f.tick(); f.tick(later=2); f.tick(later=2)
+        assert len(f.prompts) == 2
+        f.tick(later=4)
+        assert len(f.prompts) == 3 and f.waiting() == [] and len(f.b.tg.sent) == 1 and "3 times" in f.b.tg.sent[0]
+        f.message(2, "try this")
+        f.tick()
+        assert f.b.tg.sent[1] == "the next one" and "broke off" not in f.prompts[3]
+    boom.began = True
+    with _Failing(boom, "second time lucky") as f:
+        f.message(); f.tick(); f.tick(later=2)
+        assert "broke off" in f.prompts[1] and "Tool failed" in f.prompts[1] and "broke off" not in f.prompts[0]
+
+
+def test_yesterdays_session_waits_for_the_mind_to_hand_off():
+    from body.session import BreathError
+    for errs, kept in (([_cap(), _cap()], True), ([_outage("network")], True), ([BreathError("boom")], False)):
+        with _Failing(*errs, "handed off") as f:
+            f.b.session.state = {"id": "y", "day": "2026-01-01", "breaths": 3}
+            rotated = []
+            f.b.session.rotate = lambda why: rotated.append(why) or f.b.session.state.clear()
+            noon = f.M.datetime.now().replace(hour=12)
+            f.b.tick(noon)
+            assert bool(rotated) is not kept, (errs, rotated)
+            n = len(f.prompts)
+            f.b.tick(noon)
+            assert len(f.prompts) == n, "asked again while the mind can't answer"
+
+
+def test_a_drive_that_needs_no_mind_runs_through_an_outage():
+    from body.scheduler import Drive
+    with _Failing(_outage("service")) as f:
+        ran, real = [], f.b.run_drive
+        f.b.scheduler.due = lambda now, held=False: [Drive("making", "11:00", prompt="x"),
+                                                     Drive("second", "11:00", prompt="y"),
+                                                     Drive("reindex", "11:00", kind="script", script="r.ps1",
+                                                           needs_model=False)]
+        f.b.run_drive = lambda d: ran.append(d.name) or (real(d) if d.kind == "self" else None)
+        f.b.tick(datetime.now())
+        assert ran == ["making", "reindex"], ran
+
+
+def test_a_reply_telegram_would_not_take_is_sent_when_it_will():
+    class Tg(_VoiceTg):
+        answers = []
+
+        def send(self, text, chat_id=None, **kw):
+            ok, detail = self.answers.pop(0) if self.answers else (True, "1 message(s)")
+            if ok:
+                self.sent.append(text)
+            return ok, detail
+
+    with _Failing("the first reply", "the second reply") as f:
+        f.b.tg = tg = Tg()
+        tg.answers = [(False, "ConnectError (after 0 chunk(s))")]
+        f.message()
+        f.tick()
+        assert tg.sent == [] and f.waiting() == [] and len(_unsent(f)) == 1 == len(f.b.outbox.items)
+        assert f.tick() == 1 and tg.sent == []         # a minute first
+        tg.answers = [(False, "ReadTimeout (after 0 chunk(s))")]
+        f.tick(later=2)
+        assert tg.sent == [] and len(_unsent(f)) == 1
+        f.message(2, "well?")
+        f.tick()
+        assert [t.rsplit("\n", 1)[-1] for t in tg.sent] == ["the first reply", "the second reply"], tg.sent
+        assert "until now" in tg.sent[0] and _unsent(f) == [] and len(f.prompts) == 2
+    with _Failing("no thanks") as f:
+        f.b.tg = tg = Tg()
+        tg.answers = [(False, "Bad Request: chat not found (after 0 chunk(s))")] * 3
+        f.message()
+        f.tick(); f.tick(later=2); f.tick(later=3)
+        assert [it["notice"] for it in _unsent(f)] == [True] and "refused" in f.log()
+        f.tick()
+        assert _unsent(f) == [] and len(tg.sent) == 1 and "won't take" in tg.sent[0] and not getattr(tg, "spoken", [])
+
+
+def _unsent(f):
+    """What the next body would find."""
+    from body.outbox import Outbox
+    return Outbox(f.b.cfg.state_dir).items
+
+
+class _PickyTg(_VoiceTg):
+    """Telegram's end: `answers` are what it gives in order, then everything goes."""
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers, self.tried = list(answers), []
+
+    def send(self, text, chat_id=None, **kw):
+        self.tried.append(text)
+        ok, detail = self.answers.pop(0) if self.answers else (True, "1 message(s)")
+        if ok:
+            self.sent.append(text)
+        return ok, detail
+
+
+def test_a_long_reply_is_never_sent_twice_over():
+    """It goes in pieces; whatever has arrived is not sent again, on the first try or on a later one."""
+    from body.outbox import Outbox
+    from body.telegram import _chunks
+    text = "\n\n".join(f"@{n} " + "word " * 700 for n in "abcd")
+    pieces = _chunks(text)
+    assert len(pieces) == 4
+    now = datetime.now()
+    with tempfile.TemporaryDirectory() as tmp:
+        got = []
+
+        def telegram(limit):
+            def send(whole):
+                parts = _chunks(whole)
+                got.extend(parts[:limit])
+                return len(parts) <= limit, f"gave up after retries (after {min(limit, len(parts))} chunk(s))"
+            return send
+        box = Outbox(Path(tmp))
+        box.add(text, now)
+        assert [h for h, _ in box.flush(telegram(1), now)] == ["kept"]
+        assert not Outbox(Path(tmp)).items[0]["text"].startswith("@a")       # on disk: a restart does not lose it
+        assert [h for h, _ in box.flush(telegram(2), now, at_once=True)] == ["kept"]
+        assert [h for h, _ in box.flush(telegram(9), now, at_once=True)] == ["sent"]
+        words = "".join(got)
+        assert [words.count(f"@{n} word") for n in "abcd"] == [1, 1, 1, 1] and words.count("word") == 2800
+        box.add(text, now)                             # everything arrived and only the confirmation was lost
+        assert [h for h, _ in box.flush(lambda t: (False, "gave up after retries (after 4 chunk(s))"), now)] == ["sent"]
+        assert box.items == [] == Outbox(Path(tmp)).items
+        box.file.path.write_text("not json", encoding="utf-8")
+        assert list(Outbox(Path(tmp)).flush(lambda t: (True, ""), now)) == []
+
+
+def test_one_refused_reply_does_not_hold_up_the_next():
+    refused, away = (False, "Bad Request: message text is wrong (after 0 chunk(s))"), (False, "gave up after retries (after 0 chunk(s))")
+    with _Failing("the first", "the second") as f:
+        f.b.tg = tg = _PickyTg(refused, refused)
+        f.message(); f.tick()
+        f.message(2); f.tick()
+        assert tg.sent == ["the second"] and len(f.b.outbox.items) == 1, tg.sent
+    with _Failing("the first", "the second") as f:
+        f.b.tg = tg = _PickyTg(away, away)
+        f.message(); f.tick()
+        f.message(2); f.tick()
+        assert tg.sent == [] and len(tg.tried) == 2    # it can't be reached: the second is not tried after the first
+        f.tick(later=3)
+        assert [t.rsplit("\n", 1)[-1] for t in tg.sent] == ["the first", "the second"], tg.sent
+
+
+def test_a_reply_outlives_a_disk_that_will_not_be_written():
+    import body.store as X
+    with _Failing("the answer", "another") as f:
+        real, X.write_json = X.write_json, _raises       # body/store.py
+        try:
+            f.b.tg = tg = _PickyTg((False, "gave up after retries (after 0 chunk(s))"))
+            f.message(); f.tick()
+            assert f.waiting() == [] and tg.sent == []
+            f.tick(later=2)
+            assert len(tg.sent) == 1 and "the answer" in tg.sent[0] and len(f.prompts) == 1
+            f.tick(later=2)
+            assert len(tg.sent) == 1
+        finally:
+            X.write_json = real
+    with _Failing("the answer") as f:                  # a send that breaks is a send that failed
+        f.b.tg = tg = _PickyTg()
+        ok, tg.send = tg.send, _raises
+        f.message(); f.tick()
+        tg.send = ok
+        f.tick(later=2)
+        assert len(tg.sent) == 1 and "the answer" in tg.sent[0]
+
+
+def test_a_reply_is_kept_before_its_message_is_closed():
+    with _Failing("the answer") as f:
+        f.b.tg = _PickyTg()
+        seen, add = [], f.b.outbox.add
+        f.b.outbox.add = lambda *a, **k: (seen.append(f.waiting()), add(*a, **k))
+        f.message(); f.tick()
+        assert seen == [[1]] and f.waiting() == []
+
+
+def test_a_breath_that_always_ends_in_an_outages_words_does_not_hold_up_the_rest():
+    """The words are the CLI's, and one breath can bring them on by itself. The rest go ahead from the third time on, and
+    it has an end once others have got through while it has not."""
+    for err in (_outage("service"), _cap()):
+        with _Failing(wakes=[_wake("loop", every_min=30)]) as f:
+            f.how, f.mind = lambda prompt, mind: err if "always" in prompt else "done", True
+            f.message(text="the one that always gets a 5xx"); f.message(2, "hello")
+            f.b.answer_inbox = (lambda real: lambda: real() if f.on else None)(f.b.answer_inbox)
+            f.on = True
+            loops = lambda: sum("do loop" in p for p in f.prompts)
+            for _ in range(60):
+                f.tick(later=10)
+            assert loops() >= 15, loops()
+            assert f.waiting() == [] and f.b.outage is None, f.waiting()
+            told = [t for t in f.b.tg.sent if "failed 3 times" in t]
+            assert len(told) == 1 and "the one that always" in told[0] and "done" in f.b.tg.sent, f.b.tg.sent
+        with _Failing(wakes=[_wake("bad", note="always"), _wake("loop", every_min=30)]) as f:
+            f.how, f.mind = lambda prompt, mind: err if "always" in prompt else "done", True
+            for _ in range(60):
+                f.tick(later=10)
+            assert f.scheduled() == ["loop"] and "bad failed every time and was given up" in f.log()
+            assert sum("do loop" in p for p in f.prompts) >= 15
+
+
+def test_nothing_is_given_up_while_no_breath_gets_through():
+    """A service that fails in part: a bare question passes and a breath does not. Nothing is anyone's fault."""
+    for err in (_outage("service"), _cap()):
+        with _Failing(wakes=[_wake()]) as f:
+            f.how, f.mind = lambda prompt, mind: err, True
+            f.message()
+            for _ in range(40):
+                f.tick(later=10)
+            assert f.waiting() == [1] and f.scheduled() == ["w1"], (f.waiting(), f.scheduled())
+            assert len(f.b.tg.sent) <= 2, f.b.tg.sent      # an outage is one line; a cap one every six hours
+            assert f.log().count("wait until it is back") <= 1
+            f.how = lambda prompt, mind: "back"
+            f.tick(later=61); f.tick()
+            assert f.waiting() == [] and f.scheduled() == [] and f.b.tg.sent[-1] == "back" and f.b.owed.items == {}
+        with _Failing() as f:                          # and with the mind away altogether, as long as it takes
+            f.how = lambda prompt, mind: err
+            f.message(); f.message(2, "are you there?")
+            for _ in range(9):
+                f.tick(later=61)
+            assert f.waiting() == [1, 2] and f.probes >= 7
+            n, f.how = len(f.prompts), lambda prompt, mind: "at last"
+            f.tick(later=61)
+            assert f.waiting() == [] and f.b.tg.sent[-1] == "at last" and len(f.prompts) == n + 1    # both in one breath
+    with _Failing(*[_outage("service")] * 5, "handed off") as f:      # yesterday's session waits for its handoff too
+        f.b.session.state = {"id": "y", "day": "2026-01-01", "breaths": 3}
+        rotated, f.mind = [], True
+        f.b.session.rotate = lambda why: rotated.append(why) or f.b.session.state.clear()
+        f.ahead = datetime.now().replace(hour=12) - datetime.now()       # the new day's session starts in the morning
+        for n in range(6):
+            assert not rotated
+            f.tick(later=61)
+        assert rotated and f.b.owed.items == {}
+
+
+def test_a_cap_on_one_mind_only_does_not_hold_up_what_the_other_can_do():
+    """The first mind is capped for days and the second answers. A message that fails on the second too has an end."""
+    with _Failing(wakes=[_wake("loop", every_min=30)]) as f:
+        first = f.b.cfg.self_model
+        f.how = lambda prompt, mind: _cap() if mind == first or "always" in prompt else "done"
+        f.M.answers = lambda cfg, mind: mind != first
+        f.message(text="always")
+        for _ in range(60):
+            f.tick(later=10)
+        assert f.waiting() == [] and sum("do loop" in p for p in f.prompts) >= 15
+
+
+def test_a_clerical_drive_that_meets_a_cap_waits_by_itself():
+    from body import housekeeping
+    from body.state import State
+    with _Failing("the wake", "the answer", wakes=[_wake()]) as f:
+        tried = []
+        f.drive(name="weekly", window_min=200, kind="housekeeping", task="weekly_test")
+
+        def capped(cfg):
+            tried.append(1)
+            if len(tried) < 4:
+                raise _cap()
+            return "written"
+        housekeeping.TASKS["weekly_test"] = capped
+        try:
+            assert f.tick() == 1 and tried == [1] and f.scheduled() == []     # the wake ran in the same pass
+            f.message()
+            assert f.tick(later=1) == 2 and f.b.tg.sent == ["the answer"] and tried == [1]
+            for _ in range(12):
+                f.tick(later=10)
+            assert len(tried) == 4 and not any("cap" in t for t in f.b.tg.sent) and f.b.owed.items == {}
+            with State(f.b.cfg.state_dir) as db:
+                assert [r["status"] for r in db.conn.execute("SELECT status FROM drives WHERE name='weekly'")] == ["ok"]
+        finally:
+            del housekeeping.TASKS["weekly_test"]
+
+
+class _Stuck:
+    """Every write of files called `name` fails while this is open; `reads` fails the reads too, or `only` them."""
+
+    def __init__(self, name, reads=False, only=False):
+        self.name, self.reads, self.only = name, reads or only, only
+
+    def __enter__(self):
+        import body.scheduler as C
+        import body.store as S
+        self.mods = [(m, m.read_json, m.write_json) for m in (S, C)]
+        for m, r, w in self.mods:
+            if not self.only:
+                m.write_json = lambda p, d, w=w: _raises() if p.name == self.name else w(p, d)
+            if self.reads:
+                m.read_json = lambda p, d, r=r: _raises() if p.name == self.name else r(p, d)
+
+    def __exit__(self, *exc):
+        for m, r, w in self.mods:
+            m.read_json, m.write_json = r, w
+
+
+def test_a_list_that_cannot_be_read_or_written_for_a_while_loses_nothing():
+    """One failed read of wakeups.json must not be taken for an empty list, which the next write would make it."""
+    others = [_wake("later", at="2099-01-01T00:00"), _wake("loop", at="2099-01-01T00:00", every_min=1440)]
+    for reads in (True, False):
+        with _Failing(_outage("network"), "done", wakes=[_wake(), *others]) as f:
+            real, stuck = f.b.session.breathe, _Stuck("wakeups.json", reads)
+
+            def breathe(prompt, **kw):
+                if len(f.prompts) == 0:
+                    stuck.__enter__()                  # while the breath runs, so that it can't be put back after it
+                return real(prompt, **kw)
+            f.b.session.breathe = breathe
+            f.tick()
+            f.tick(later=2)
+            assert f.scheduled() == ["later", "loop"] and len(f.prompts) == 1      # not back yet, and the rest untouched
+            stuck.__exit__()
+            f.tick(later=2)
+            assert f.scheduled() == ["later", "loop"] and len(f.prompts) == 2 and f.b.owed.items == {}
+    with _Failing("done", wakes=[_wake(), *others]) as f:       # it can't be taken off the list: it runs when it can, once
+        with _Stuck("wakeups.json"):
+            assert f.tick() == 0
+        assert f.tick() == 1 and f.tick(later=1) == 1 and f.scheduled() == ["later", "loop"]
+    with _Failing("done", "again?", wakes=[_wake(), *others]) as f:       # finished, and it can't be noted that it is
+        stuck, real = _Stuck("in_hand.json"), f.b.session.breathe
+        f.b.session.breathe = lambda *a, **k: (stuck.__enter__(), real(*a, **k))[1]
+        f.tick()
+        stuck.__exit__()
+        assert "w1" in (f.wakes.parent / "in_hand.json").read_text(encoding="utf-8")
+        f.tick(later=1)
+        assert f.next_body().tick(later=1) == 1 and f.scheduled() == ["later", "loop"]
+    with _Failing() as f:                              # what is broken for good is kept to look at
+        f.wakes.write_text('[{"id": "w1", "at"', encoding="utf-8")
+        f.tick()
+        assert [p.read_text(encoding="utf-8") for p in f.wakes.parent.glob("wakeups-unreadable-*.json")] == ['[{"id": "w1", "at"']
+
+
+def test_the_wake_tools_do_not_write_over_a_list_they_cannot_read():
+    import os
+    from memory_mcp import server
+    with _Failing(wakes=[_wake(at="2099-01-01T00:00")]) as f:
+        old = {k: os.environ.get(k) for k in ("AGENT_HOME", "AGENT_STATE")}
+        import body.config as C
+        real, C.load = C.load, lambda: f.b.cfg
+        keep, server.read_json = server.read_json, _raises
+        try:
+            assert "Nothing was set" in server.wake_me("+5m", "x") and "Nothing was set" in server.wake_on("x", file=str(f.wakes) + "x")
+            assert "Nothing was cancelled" in server.cancel_wake("w1") and f.scheduled() == ["w1"]
+            server.read_json = keep
+            assert "set for" in server.wake_me("+5m", "x") and len(f.scheduled()) == 2 and server.cancel_wake("w1") == "Cancelled."
+            assert "No wake-up" in server.cancel_wake("w1") and len(f.scheduled()) == 1
+        finally:
+            C.load, server.read_json = real, keep
+
+
+def test_what_is_finished_is_written_down_at_the_next_pass_if_it_could_not_be():
+    import sqlite3
+    from body.state import State
+
+    def locked(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    with _Failing("the answer") as f:
+        f.message()
+        real, State.answered = State.answered, locked
+        try:
+            f.tick(); f.tick()
+            assert f.waiting() == [] and len(f.prompts) == 1
+        finally:
+            State.answered = real
+        f.tick()
+        assert f.b.closed == {} and f.next_body().tick() == 1 and f.waiting() == []
+    with _Failing("a dream") as f:
+        f.drive()
+        real, State.mark_drive = State.mark_drive, locked
+        try:
+            f.tick(); f.tick()
+            assert len(f.prompts) == 1
+        finally:
+            State.mark_drive = real
+        f.tick()
+        assert f.b.scheduler.unmarked == {} and f.next_body().tick() == 1
+
+
+def test_a_breath_the_body_died_in_is_run_again_with_a_word_and_has_an_end():
+    kill = SystemExit                                  # nothing after the breath runs, as in a power cut
+
+    def die(f):
+        try:
+            f.tick()
+        except kill:
+            return f.next_body()
+        raise AssertionError("it did not die")
+    with _Failing(kill(), "one", "two", wakes=[_wake(), _wake("w2")]) as f:
+        f.b.scheduler.restore = lambda *a, **k: 0      # the pass's own last act does not happen either
+        die(f)
+        assert f.scheduled() == ["w1", "w2"] and f.tick() == 3 and f.scheduled() == []
+        by = {p.split("Your note: ")[1][:5].strip(): p for p in f.prompts[1:]}
+        assert "broke off: the body stopped" in by["do w1"] and "broke off" not in by["do w2"], by
+    for setup in (lambda f: f.message(text="hello there"), lambda f: f.wakes.write_text(json.dumps([_wake()]), encoding="utf-8")):
+        with _Failing(kill(), kill(), kill(), "the next thing") as f:
+            setup(f)
+            die(f); die(f); die(f)
+            assert f.waiting() == [] and f.scheduled() == [] and "given up" in f.log() and f.b.owed.items == {}
+            assert [t for t in f.b.tg.sent if '"hello there" failed 3 times' in t] == f.b.tg.sent
+            f.message(5, "now this"); f.tick()
+            assert f.b.tg.sent[-1] == "the next thing" and "broke off" not in f.prompts[-1]
+    with _Failing(kill(), "the turn it owed", wakes=[_wake("loop", every_min=1440)]) as f:
+        die(f)
+        assert f.tick() == 2 and "broke off" in f.prompts[1] and f.scheduled() == ["loop"]
+    with _Failing(kill(), "the reply") as f:           # and the same for a message
+        f.message()
+        die(f)
+        f.tick()
+        assert "broke off" in f.prompts[1] and f.b.tg.sent == ["the reply"]
+
+
+def test_what_had_begun_is_remembered_by_the_next_body():
+    with _Failing(_outage("network", began=True), "the reply") as f:
+        f.message(); f.tick()
+        f.next_body().tick(later=5)
+        assert "broke off" in f.prompts[1] and f.b.owed.items == {}
+    with _Failing(_outage("network", began=True), "a dream") as f:
+        f.drive()
+        f.tick()
+        f.next_body().tick(later=5)
+        assert "broke off" in f.prompts[1] and f.b.owed.items == {}
+
+
+def test_a_step_after_the_failure_that_fails_too_loses_no_wake():
+    for err in (_outage("network"), _cap()):
+        with _Failing(*[err] * (2 if type(err).__name__ == "CapError" else 1), "done", wakes=[_wake()]) as f:
+            f.b.on_cap = f.b.on_outage = _raises
+            try:
+                f.tick()
+            except PermissionError:
+                pass
+            assert f.scheduled() == ["w1"]
+
+
+def test_the_line_about_the_sign_in_is_sent_once_and_stops_nothing():
+    from datetime import timedelta
+    from body import daylog
+    from body.state import State
+    with _Failing("the answer") as f:
+        now = f.M.datetime.now()
+        with State(f.b.cfg.state_dir) as db:
+            db.set("signin_ends", (now + timedelta(days=4)).astimezone().isoformat())
+        quiet, f.M.in_quiet_hours = f.M.in_quiet_hours, lambda *a: False
+        real = daylog.append
+        daylog.append = lambda who, text: _raises() if "sign-in" in text else real(who, text)
+        try:
+            f.message(); f.tick(); f.tick(); f.tick()
+        finally:
+            daylog.append, f.M.in_quiet_hours = real, quiet
+        assert sum("sign-in" in t for t in f.b.tg.sent) == 1 and "the answer" in f.b.tg.sent, f.b.tg.sent
+    with _Failing("the answer", "the next") as f:
+        with State(f.b.cfg.state_dir) as db:
+            db.set("signin_ends", (now + timedelta(days=4)).astimezone().isoformat())
+        f.M.in_quiet_hours = lambda *a: False
+        try:
+            f.tick()
+            f.next_body().tick(); f.tick()             # and not again by the next body
+            assert sum("sign-in" in t for t in f.b.tg.sent) == 1
+            real, f.b.flush_unsent = f.b.flush_unsent, lambda at_once=False: real(at_once) if at_once else _raises()
+            f.message(); f.tick()
+            assert f.b.tg.sent[-1] == "the answer" and f.waiting() == []
+        finally:
+            f.M.in_quiet_hours = quiet
+
+
+def test_how_long_a_breath_set_apart_waits_and_what_ends_it():
+    from datetime import timedelta
+    from body.scheduler import RETRY_AFTER
+    bad = _outage("service")
+    until = lambda f, k: datetime.fromisoformat(f.b.owed.get(k)["until"]) - f.M.datetime.now()
+    near = lambda d, m: timedelta(minutes=m - 1) < d <= timedelta(minutes=m)
+    with _Failing(wakes=[_wake("bad", note="always"), _wake("next", at="2099-01-01T00:00")]) as f:
+        f.how, f.mind = lambda prompt, mind: bad if "always" in prompt or f.stop else "done", True
+        f.stop = False
+        f.tick()
+        assert f.probes == 0 and f.b.unreachable()                     # the first time its words are believed
+        f.tick(later=61)
+        assert f.probes == 0 and f.b.unreachable()
+        for n, wait in enumerate((15, 30, 60, 60)):
+            f.tick(later=61)
+            assert f.probes >= n + 1 and near(until(f, "wake bad"), wait), (n, until(f, "wake bad"))
+            assert not f.b.unreachable()                               # nobody else is held up
+            k = len(f.prompts)
+            f.tick(later=wait - 2)
+            assert len(f.prompts) == k and f.scheduled() == ["bad", "next"]      # and it waits its time out
+        f.message(text="hello"); f.tick()                              # a breath gets through, so it need not wait
+        assert f.b.tg.sent[-1] == "done" and "always" in f.prompts[-1] and f.b.owed.get("wake bad")["tries"] == 1
+        assert near(until(f, "wake bad"), RETRY_AFTER[0]) and not f.b.owed.get("wake bad").get("apart")
+        f.message(2, text="hello again"); f.tick(later=1)              # but the wait after a try that counted stands
+        assert "always" not in f.prompts[-1] and f.b.tg.sent[-1] == "done" and f.scheduled() == ["bad", "next"]
+    with _Failing() as f:                              # yesterday's session waits by itself too, before its handoff
+        f.b.session.state = {"id": "y", "day": "2026-01-01", "breaths": 3}
+        f.how, f.mind = lambda prompt, mind: bad, True
+        f.ahead = datetime.now().replace(hour=12) - datetime.now()
+        for n in range(3):
+            f.tick(later=61)
+        assert near(until(f, "late handoff"), 15) and len(f.prompts) == 3
+        f.tick(later=10)
+        assert len(f.prompts) == 3
+
+
+def test_a_message_that_keeps_failing_goes_by_itself_from_then_on():
+    from body.session import BreathError
+    for err, mind in ((_outage("service"), True), (BreathError("claude exit 1: Tool failed"), False)):
+        with _Failing() as f:
+            f.how, f.mind = lambda prompt, m: err if "the bad one" in prompt else "done", mind
+            f.message(1, "the bad one"); f.message(2, "the good one")
+            for _ in range(5):
+                if not f.b.owed.get("message 1").get("alone"):
+                    f.tick(later=61)
+            assert f.b._new_messages(set())[0] == [] and f.waiting() == [1, 2]     # nor is it handed to a running breath
+            f.ahead += __import__("datetime").timedelta(minutes=61)                # not even when its wait is over
+            assert 1 not in [m["update_id"] for m in f.b._new_messages(set())[0]]
+            f.message(3, "a new one")
+            assert [m["update_id"] for m in f.b._new_messages(set())[0]] == [3]
+            f.tick(later=61)
+            assert any("a new one" in p and "the bad one" not in p for p in f.prompts), f.prompts
+            for _ in range(8):
+                f.message(9 + _, "and another"); f.tick(later=61)
+            assert f.waiting() == [] and "done" in f.b.tg.sent and sum("failed 3 times" in t for t in f.b.tg.sent) >= 1
+            assert not any("a new one" in t and "failed" in t for t in f.b.tg.sent)
+
+
+def test_the_record_of_what_is_owed():
+    from datetime import timedelta
+    from body.owed import Owed
+    from body.session import BreathError
+    d = Path(tempfile.mkdtemp())
+    now = datetime.now()
+    o = Owed(d)
+    o.broke("wake a", now, "one", True, tries=1)
+    o.broke("wake a", now, "two", False, tries=2)      # the second had not begun, but the first one's work still stands
+    o.broke("wake old", now - timedelta(days=31), "long ago", False)
+    o.start(["wake b"], now)
+    again = Owed(d)
+    assert set(again.items) == {"wake a", "wake b"} and "broke off: two" in again.note(["wake a", "wake b"])
+    assert again.interrupted() == ["wake b"] and again.get("wake a")["tries"] == 2 and again.get("nothing") == {}
+    with _Failing(wakes=[_wake("loop", note="always", every_min=30)]) as f:     # a loop's next turn knows what the last met
+        f.how, f.mind = lambda prompt, mind: _outage("service") if "always" in prompt else "done", True
+        for _ in range(4):
+            f.tick(later=61)
+        f.message(); f.tick()
+        assert set(f.b.owed.get("wake loop")) == {"at", "why", "began", "tries", "met"}
+        n, held = f.probes, f.b.owed.get("wake loop")["met"]
+        assert held >= 4
+        f.tick(later=61)
+        assert not f.b.unreachable() and f.probes > n                  # asked at once, and nobody is held up again
+    boom = BreathError("claude exit 1: Tool failed")
+    with _Failing(boom, "done", wakes=[_wake("loop", every_min=30)]) as f:      # a loop's failure is over with a good turn
+        f.tick()
+        assert f.b.owed.get("wake loop")["tries"] == 1 and f.scheduled() == ["loop"] and f.tick(later=5) == 1
+        assert f.tick(later=30) == 2 and f.b.owed.items == {}
+    with _Failing(boom) as f:                          # the window closes on a day's drive that had failed
+        f.drive(window_min=20)
+        f.tick()
+        assert len(f.b.owed.items) == 1
+        f.tick(later=30)
+        assert f.b.owed.items == {} and len(f.prompts) == 1
+
+
+def test_a_wake_up_that_makes_no_sense_stops_nothing():
+    """`null` for a list, or one time with an offset, must not stop every drive and wake from then on."""
+    from datetime import timedelta, timezone
+    abroad = (datetime.now(timezone.utc) - timedelta(minutes=5)).astimezone(timezone(timedelta(hours=9)))
+    strange = [{"id": "no time"}, {"id": "no such time", "at": "soon"}, "a word"]
+    with _Failing(wakes=[*strange, None, _wake("abroad", at=abroad.isoformat()), _wake("ahead", at=(abroad + timedelta(hours=1)).isoformat()),
+                         _wake()]) as f:
+        f.how = lambda prompt, mind: "done"
+        for _ in range(3):
+            f.tick()
+        assert sorted(p.split("Your note: ")[1] for p in f.prompts) == ["do abroad", "do w1"], f.prompts
+        left = json.loads(f.wakes.read_text(encoding="utf-8"))
+        assert left[:3] == strange and [w["id"] for w in left[3:]] == ["ahead"]        # kept to look at
+        assert f.log().count("no such time") == 1 == f.log().count("a word")           # and said, once
+    for words in ("null", "{}", "7"):
+        with _Failing("done") as f:
+            f.wakes.write_text(words, encoding="utf-8")
+            f.tick()
+            assert not f.wakes.exists() and [p.read_text(encoding="utf-8") for p in f.wakes.parent.glob("wakeups-unreadable-*")] == [words]
+
+
+def test_wake_me_understands_a_time_with_an_offset():
+    from datetime import timedelta, timezone
+    from memory_mcp import server
+    with _Failing() as f:
+        import body.config as C
+        real, C.load = C.load, lambda: f.b.cfg
+        try:
+            then = datetime.now().replace(second=0, microsecond=0) + timedelta(hours=2)
+            there = then.astimezone(timezone(timedelta(hours=9)))
+            assert there.isoformat()[:16] != then.isoformat()[:16] and "set for" in server.wake_me(there.isoformat(), "x")
+        finally:
+            C.load = real
+        assert json.loads(f.wakes.read_text(encoding="utf-8"))[0]["at"] == then.isoformat(timespec="minutes")
+
+
+def _polling(f, updates, trouble, passes=40, normalize=None):
+    """The thread that takes Operator's messages in, against a Telegram that gives again what is not confirmed.
+    `trouble(uid)` runs before each goes in. Returns the pass numbers at which each was asked for."""
+    class Tg(_VoiceTg):
+        n, given = 0, []
+
+        def get_updates(self, offset, timeout=0):
+            self.n += 1
+            if self.n > passes:
+                f.b.stop.set()
+                return []
+            out = [u for u in updates if offset is None or u >= offset]
+            self.given.append(out)
+            return [{"update_id": u} for u in out]
+
+        def normalize(self, u):
+            trouble(u["update_id"])
+            return normalize(u) if normalize else {"update_id": u["update_id"], "chat_id": "", "sender": "Operator", "text": f"message {u['update_id']}", "media": []}
+    f.b.tg = tg = Tg()
+    tg.given = []
+    f.b.stop.wait = lambda timeout=None: f.b.stop.is_set()
+    f.b.poll_loop()
+    f.b.stop.clear()
+    return tg
+
+
+def test_the_thread_that_hears_operator_outlives_every_trouble():
+    """One locked file at the wrong moment must not end it: no message would come in again until a restart."""
+    import sqlite3
+    from body import daylog
+    from body.state import State
+
+    def locked(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    with _Failing() as f:                              # the daily log is in use
+        real, daylog.append = daylog.append, _raises
+        try:
+            tg = _polling(f, [1, 2], lambda u: None)
+        finally:
+            daylog.append = real
+        assert f.waiting() == [1, 2] and tg.given[:2] == [[1, 2], []]      # at the first time of asking
+        assert _polling(f, [1, 2], lambda u: None).given[0] == []          # and the next body starts from there
+    with _Failing() as f:                              # the inbox is, for much longer than it takes to give one up
+        real, n = State.enqueue, []
+
+        def enqueue(self, *a):
+            n.append(1)
+            return locked() if len(n) < 20 else real(self, *a)
+        State.enqueue = enqueue
+        try:
+            tg = _polling(f, [1, 2], lambda u: None)
+        finally:
+            State.enqueue = real
+        assert f.waiting() == [1, 2] and tg.sent == []
+    with _Failing() as f:                              # one that breaks the body does not hold up the next, and he is told
+        def trouble(u):
+            if u == 2:
+                raise KeyError("what is this")
+        tg = _polling(f, [1, 2, 3], trouble)
+        assert f.waiting() == [1, 3] and len(tg.sent) == 1 and "send it again" in tg.sent[0]
+        assert "could not be taken in: {'update_id': 2}" in f.log()
+        assert tg.given.count([2, 3]) == f.M.TAKE_IN_TRIES - 1 and tg.given[-1] == []      # the first time it came with 1
+    with _Failing() as f:                              # a trouble that passes costs nothing
+        bad = {1: 3, 2: 3}
+
+        def trouble(u):
+            bad[u] -= 1
+            if bad[u] >= 0:
+                raise KeyError("for a moment")
+        tg = _polling(f, [1, 2], trouble)
+        assert f.waiting() == [1, 2] and tg.sent == []
+    with _Failing() as f:                              # it can't be read how far it had got
+        real, State.get = State.get, locked
+        try:
+            tg = _polling(f, [], lambda u: None, passes=2)
+        finally:
+            State.get = real
+        assert tg.n == 3
+
+
+def test_a_drive_that_did_not_run_leaves_a_word_and_why():
+    for err in (_outage("network"), None):
+        with _Failing(*([err] if err else [])) as f:
+            f.drive(window_min=20)
+            if err:
+                f.tick()
+            f.online = False
+            f.tick(later=30); f.tick(later=30)
+            lines = [x for x in f.log().splitlines() if "not run: " in x]
+            assert len(lines) == 1 and "dreaming" in lines[0] and ("ENOTFOUND" in lines[0]) is bool(err), lines
+
+
+def test_a_breath_that_gets_through_ends_the_wait_after_a_cap():
+    from datetime import timedelta
+    with _Failing(_cap(), _cap(), "the answer", "done", wakes=[_wake()]) as f:
+        f.tick()
+        assert len(f.prompts) == 2 and f.b.scheduler.snoozed(f.M.datetime.now() + timedelta(minutes=6))
+        f.message(); f.tick(later=6)
+        assert f.b.tg.sent[-1] == "the answer" and f.scheduled() == [] and len(f.prompts) == 4
+
+
+def test_what_operator_is_told_waits_for_telegram_too():
+    from body.session import BreathError
+    boom, away = BreathError("claude exit 1: Tool failed"), (False, "gave up after retries (after 0 chunk(s))")
+    with _Failing(boom, boom, boom) as f:
+        f.b.tg = tg = _PickyTg(away, away)
+        f.message()
+        f.tick(); f.tick(later=2); f.tick(later=6)
+        assert f.waiting() == [] and len(tg.tried) == 1 and tg.sent == []
+        f.next_body().tick(later=2); f.tick(later=3)
+        assert len(tg.sent) == 1 and "failed 3 times" in tg.sent[0] and _unsent(f) == [] and not getattr(tg, "spoken", [])
+
+
+def test_a_reply_that_has_gone_is_not_sent_again_by_the_next_body():
+    with _Failing("the answer") as f:                  # it went, and that could not be written down just then
+        f.b.tg = tg = _PickyTg()
+        stuck, send = _Stuck("unsent.json"), tg.send
+        tg.send = lambda *a, **k: (stuck.__enter__(), send(*a, **k))[1]
+        f.message(); f.tick()
+        stuck.__exit__()
+        tg.send = send
+        assert len(_unsent(f)) == 1                    # the file still says it is owed
+        f.tick()
+        assert _unsent(f) == []
+        f.next_body().tick(later=5)
+        assert tg.sent == ["the answer"]
+    with _Failing("the answer") as f:                  # the voice takes a while, and the body may end meanwhile
+        f.b.tg = tg = _PickyTg()
+        at_voice = []
+        tg.speak = lambda text, *a, **k: at_voice.append((text, _unsent(f))) or ""
+        tg.answers = [(False, "gave up after retries (after 0 chunk(s))")]
+        f.message(); f.tick(); f.tick(later=2)
+        assert "until now" in tg.sent[0] and at_voice == [("the answer", [])], at_voice
+
+
+def test_replies_the_last_body_could_not_send_are_read_late_rather_than_lost():
+    with _Failing("the first", "the second") as f:
+        f.b.tg = tg = _PickyTg((False, "gave up after retries (after 0 chunk(s))"))
+        f.message(); f.tick()
+        with _Stuck("unsent.json", only=True):
+            f.next_body()
+            f.message(2); f.tick(later=2)
+            assert tg.sent == ["the second"]
+        f.tick(); f.tick(later=1)
+        assert [t.rsplit("\n", 1)[-1] for t in tg.sent] == ["the second", "the first"] and _unsent(f) == []
+    with _Failing("the first") as f:                   # and with nothing new to write either
+        f.b.tg = tg = _PickyTg((False, "gave up after retries (after 0 chunk(s))"))
+        f.message(); f.tick()
+        with _Stuck("unsent.json", reads=True):
+            f.next_body().tick(later=2)
+        f.tick(later=2)
+        assert len(tg.sent) == 1 and "the first" in tg.sent[0]
+
+
+def test_what_the_last_body_was_doing_is_picked_up_late_rather_than_never():
+    with _Failing(SystemExit(), "done", wakes=[_wake(), _wake("later", at="2099-01-01T00:00")]) as f:
+        try:
+            f.tick()
+        except SystemExit:
+            pass
+        with _Stuck("in_hand.json", reads=True), _Stuck("owed.json", reads=True):
+            f.next_body().tick()
+            assert f.scheduled() == ["later"] and len(f.prompts) == 1
+        f.tick()
+        assert len(f.prompts) == 2 and "broke off: the body stopped" in f.prompts[1] and f.scheduled() == ["later"]
+        assert f.b.owed.items == {} and f.b.scheduler.hand.data == []
+
+
+def test_a_loop_that_fails_is_heard_of_and_one_that_kills_the_body_ends():
+    from body.session import BreathError
+    boom = BreathError("claude exit 1: Tool failed")
+    with _Failing(*[boom] * 5, "good", boom, boom, "good", wakes=[_wake("loop", every_min=30)]) as f:
+        said = []
+        for _ in range(9):
+            f.tick(later=31)
+            said.append(f.log().count("turns in a row"))
+        assert said == [0, 0, 1, 1, 1, 1, 1, 1, 1] and f.scheduled() == ["loop"] and f.b.owed.items == {}, said
+
+    def die(f):
+        try:
+            f.tick(later=31)
+        except SystemExit:
+            return f.next_body()
+        raise AssertionError("it did not die")
+    with _Failing(boom, boom, SystemExit(), boom, SystemExit(), SystemExit(), wakes=[_wake("loop", every_min=30), _wake("later", at="2099-01-01T00:00")]) as f:
+        f.tick(later=31); f.tick(later=31)
+        die(f)
+        f.tick(later=31)
+        die(f)
+        assert f.scheduled() == ["later", "loop"] and "given up" not in f.log()        # failing is no reason to end it
+        die(f)
+        assert f.scheduled() == ["later"] and "wake loop failed every time and was given up" in f.log() and "Its note: do loop" in f.log()
+        f.tick(later=31)
+        assert len(f.prompts) == 6
+
+
+def test_a_turn_that_ended_well_is_not_run_again_because_that_could_not_be_written():
+    with _Failing("done", "the next turn", wakes=[_wake("loop", every_min=1440)]) as f:
+        stuck, real = _Stuck("owed.json"), f.b.session.breathe
+        f.b.session.breathe = lambda *a, **k: (stuck.__enter__(), real(*a, **k))[1]
+        f.tick()
+        stuck.__exit__()
+        f.tick()
+        assert f.next_body().tick() == 1 and f.scheduled() == ["loop"]
+
+
+def test_claude_code_missing_for_a_while_is_an_outage():
+    """It is replaced when it updates itself, which can outlast the three tries an ordinary failure gets."""
+    from body import outage as O
+    from body import session as S
+    from body.session import OutageError
+
+    def missing(*a, **k):
+        raise FileNotFoundError(2, "The system cannot find the file specified")
+    with _Failing() as f:
+        f.b.session.breathe = type(f.b.session).breathe.__get__(f.b.session)
+        real = S.subprocess.Popen, S.subprocess.run
+        S.subprocess.Popen = S.subprocess.run = missing
+        try:
+            for call in (lambda: f.b.session.breathe("x", kind="drive", label="x"), lambda: S.housekeeping(f.b.cfg, "x", "y")):
+                try:
+                    call()
+                    raise AssertionError("it did not notice")
+                except OutageError as e:
+                    assert e.kind == "program" and not getattr(e, "began", False)
+            f.message()
+            for _ in range(6):
+                f.tick(later=11)
+            assert f.waiting() == [1] and f.b.tg.sent == ["[body] " + O.TELL["program"]], f.b.tg.sent
+        finally:
+            S.subprocess.Popen, S.subprocess.run = real
+        f.b.session.breathe, f.how = f.breathe, lambda prompt, mind: "here I am"
+        f.tick(later=11)
+        assert f.waiting() == [] and f.b.tg.sent[-1] == "here I am"
+
+
+def test_a_message_that_waits_is_not_handed_to_the_breath_that_runs():
+    from body.session import BreathError
+    with _Failing(BreathError("claude exit 1: Tool failed")) as f:
+        f.message(); f.tick(); f.message(2)
+        assert [m["update_id"] for m in f.b._new_messages(set())[0]] == [2]
+
+
+def _files_free_up(f, names, when):
+    """The files called `names` are in use by another program until the first breath for which `when(prompt)` holds."""
+    stuck, real = [_Stuck(n, reads=True) for n in names], f.breathe
+
+    def breathe(prompt, **kw):
+        if stuck and when(prompt):
+            while stuck:
+                stuck.pop().__exit__()
+        return real(prompt, **kw)
+    for x in stuck:
+        x.__enter__()
+    f.breathe = breathe
+
+
+def test_a_verdict_that_cannot_be_settled_costs_no_message():
+    """Its words must be neither dropped nor left standing in the way of all that comes after."""
+    from body import daylog, proposals as pr
+    from body.state import State
+    words = "I approve the proposals. Also: please move the backup to Saturday."
+
+    def poll(f, *texts, passes=12):
+        def normalize(u):
+            return {"update_id": u["update_id"], "chat_id": "", "sender": "Operator", "text": texts[u["update_id"] - 1], "media": []}
+        return _polling(f, list(range(1, len(texts) + 1)), lambda u: None, passes, normalize)
+    for wrong in (UnicodeDecodeError("utf-8", b"x", 0, 1, "invalid start byte"), PermissionError(13, "read-only"), KeyError("x")):
+        with _Failing() as f:
+            pid, path = pr.create(f.b.cfg.home, "First", "…")
+            real, pr._set_status = pr._set_status, lambda *a, w=wrong: (_ for _ in ()).throw(w)
+            try:
+                tg = poll(f, words, f"no {pid}", "hello?")
+            finally:
+                pr._set_status = real
+            assert tg.given[:2] == [[1, 2, 3], []]     # at the first time of asking
+            assert f.waiting() == [1, 2, 3] and f.log().count("the backup") == 1, (wrong, f.waiting())
+    with _Failing() as f:                              # the inbox is in use for a while: given once, said once
+        pid, path = pr.create(f.b.cfg.home, "First", "…")
+        real, n, gave = State.enqueue, [], []
+        keep, pr.record_verdict = pr.record_verdict, lambda *a: gave.append(a[1]) or keep(*a)
+
+        def enqueue(self, *a):
+            n.append(1)
+            return _raises() if len(n) < 8 else real(self, *a)
+        State.enqueue = enqueue
+        try:
+            tg = poll(f, words, "hello?", passes=20)
+        finally:
+            State.enqueue, pr.record_verdict = real, keep
+        assert gave == [pid] and f.waiting() == [1, 2] and [t for t in tg.sent if "proposal" in t] == [f"[body] proposal {pid}: approved."]
+        assert f.log().count("the backup") == 1 == f.log().count(f"proposal {pid} approved")
+    with _Failing() as f:                              # it can't be noted how far this got: nothing is done twice for that
+        pid, path = pr.create(f.b.cfg.home, "First", "…")
+        real, State.set = State.set, _raises
+        try:
+            tg = poll(f, f"ok {pid}", "hello?")
+        finally:
+            State.set = real
+        assert f.waiting() == [2] and len(tg.sent) == 1 and f.log().count("hello?") == 1
+    with _Failing() as f:                              # an `ok` that comes again after the change went in
+        pid, path = pr.create(f.b.cfg.home, "First", "…")
+        pr.record_verdict(f.b.cfg.home, pid, "applied", "in")
+        assert pr.settle_all(f.b.cfg.home, f"ok {pid}") == ([(pid, "applied already")], True)
+        assert pr.find(f.b.cfg.home, pid).parent.name == "applied" and pr.status_of(pr.find(f.b.cfg.home, pid)) == "applied"
+
+
+def test_a_late_read_in_the_middle_of_a_pass_is_acted_on_too():
+    names = ("in_hand.json", "owed.json")
+    with _Failing(SystemExit(), "the answer", *["done"] * 3, wakes=[_wake(), _wake("w2"), _wake("loop", every_min=1440)]) as f:
+        try:
+            f.tick()
+        except SystemExit:
+            pass
+        first = f.prompts[0]
+        _files_free_up(f, names, lambda p: "hello there" in p)
+        f.message(text="hello there")
+        f.next_body()
+        for _ in range(3):
+            f.tick(later=1)
+        again = [p for p in f.prompts[1:] if "broke off: the body stopped" in p]
+        assert len(again) == 1 and again[0].split("Your note: ")[1][:5] == first.split("Your note: ")[1][:5], f.prompts
+        assert f.b.owed.items == {} and f.b.scheduler.hand.data == [] and f.scheduled() == ["loop"]
+    with _Failing("the answer") as f:                  # what was finished meanwhile is not taken up again
+        f.b.owed.broke("message 1", datetime.now(), "the body stopped", True, tries=2)
+        f.b.owed.start(["message 1"], datetime.now())
+        f.message()
+        with _Stuck("owed.json", reads=True):
+            f.next_body().tick()
+        f.tick(); f.tick(later=1)
+        assert f.b.tg.sent == ["the answer"] and f.b.owed.items == {} and "given up" not in f.log() and len(f.prompts) == 1
+
+
+def test_a_broken_list_is_heard_of():
+    with _Failing("done") as f:
+        f.wakes.write_text(json.dumps(_wake()), encoding="utf-8")       # one wake, and the brackets round it forgotten
+        f.tick(); f.tick()
+        assert f.log().count("wakeups-unreadable-") == 1 and "not run: " in f.log()
+    with _Failing("done", "done", wakes=[_wake(note=7), _wake("w2")]) as f:
+        f.tick()
+        assert len(f.prompts) == 2 and f.scheduled() == []
+
+
+def test_a_file_another_process_has_open():
+    """The real thing: Windows refuses a second reader or a writer while someone holds a file for themselves."""
+    import ctypes
+    import threading
+    import time
+    from body import store
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = ctypes.c_void_p
+    p = Path(tempfile.mkdtemp()) / "list.json"
+
+    def held(path):
+        h = k.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)      # read, shared with nobody
+        assert h not in (None, ctypes.c_void_p(-1).value)
+        return ctypes.c_void_p(h)
+
+    def fails(what, *a):
+        try:
+            what(*a)
+        except OSError:
+            return True
+        return False
+    from body import daylog
+    os_env = __import__("os").environ
+    was, os_env["AGENT_HOME"] = os_env.get("AGENT_HOME"), str(p.parent)
+    try:                                               # the daily log waits its turn, up to half a second
+        log = daylog.append("Agent", "one")
+        h = held(log)
+        t = threading.Thread(target=lambda: (time.sleep(daylog.PAUSE_S * 2.5), k.CloseHandle(h)))
+        t.start()
+        daylog.append("Agent", "two")
+        t.join()
+        assert "Agent: one" in log.read_text(encoding="utf-8") and "Agent: two" in log.read_text(encoding="utf-8")
+    finally:
+        os_env.pop("AGENT_HOME") if was is None else os_env.update(AGENT_HOME=was)
+    assert store.read_json(p, ["none"]) == ["none"]
+    store.write_json(p, ["old"])
+    h = held(p)
+    try:
+        assert fails(store.read_json, p, []) and fails(store.write_json, p, ["new"])
+    finally:
+        k.CloseHandle(h)
+    assert store.read_json(p, []) == ["old"]
+    for do in (lambda: store.read_json(p, []), lambda: store.write_json(p, ["old"])):      # for a moment only
+        h = held(p)
+        t = threading.Thread(target=lambda: (time.sleep(store.PAUSE_S * 1.5), k.CloseHandle(h)))
+        t.start()
+        do()
+        t.join()
+    real, store.os.replace = store.os.replace, _raises
+    try:                                               # stopped before the last step, the old one stands, whole
+        assert fails(store.write_json, p, ["new"])
+    finally:
+        store.os.replace = real
+    assert store.read_json(p, []) == ["old"]
+
+
+def test_the_mind_is_asked_in_a_session_of_its_own():
+    from body import session as S
+    b = _fake_body()
+    real = S.subprocess.run
+    try:
+        asked = []
+        S.subprocess.run = lambda args, **k: asked.append((args, k)) or __import__("subprocess").CompletedProcess(
+            args, *(x if isinstance(x, int) else x.encode() for x in _FakeClaude.ok("here")))
+        assert S.answers(b.cfg, "claude-the-breaths-own") is True
+        args, kw = asked[0]
+        assert "--resume" not in args and args[args.index("--model") + 1] == "claude-the-breaths-own"
+        assert kw["cwd"] != str(b.cfg.home) and kw["timeout"] <= 300
+        for said in (FAILURES["service"][0], FAILURES[None][0], ""):
+            S.subprocess.run = lambda *a, **k: __import__("subprocess").CompletedProcess(
+                a, 1, json.dumps({"type": "result", "subtype": "success", "is_error": bool(said), "result": said}).encode(), b"")
+            assert S.answers(b.cfg, "m") is False, said
+        def too_long(args, **k):
+            raise __import__("subprocess").TimeoutExpired(args, 180)
+        for S.subprocess.run in (_raises, too_long):
+            assert S.answers(b.cfg, "m") is False
+    finally:
+        S.subprocess.run = real
+
+
+def test_work_that_had_begun_is_named_before_it_is_done_again():
+    begun = "Whatever it had done stands"
+    for err in (_outage("network", began=True), _cap(began=True)):
+        seq = [err, err] if type(err).__name__ == "CapError" else [err]
+        with _Failing(*seq, "done", "done", wakes=[_wake(), _wake("loop", every_min=1440)]) as f:
+            f.tick()
+            f.tick(later=61)
+            after = sorted(f.prompts[len(seq):], key=lambda p: "do loop" in p)
+            assert len(after) == 2 and begun in after[0] and begun not in after[1], after     # the loop's had not begun
+            assert f.scheduled() == ["loop"] and f.b.owed.items == {}
+        with _Failing(*seq, "done", "done", wakes=[_wake("loop", every_min=30)]) as f:
+            f.tick()
+            f.tick(later=61)
+            f.tick(later=61)
+            assert begun in f.prompts[-2] and begun not in f.prompts[-1]      # said once, not at every turn after
+        with _Failing(*seq, "the reply") as f:
+            f.message()
+            f.tick()
+            f.tick(later=61)
+            assert "broke off" in f.prompts[-1] and f.b.owed.items == {} and f.b.tg.sent[-1] == "the reply"
+        with _Failing(*seq, "a dream") as f:
+            f.drive(window_min=90)
+            f.tick()
+            f.tick(later=61)
+            assert begun in f.prompts[-1] and len(f.prompts) == len(seq) + 1
+    with _Failing(_cap(began=True), "from the other mind", wakes=[_wake()]) as f:
+        f.tick()
+        assert "broke off" in f.prompts[1] and "broke off" not in f.prompts[0]        # the second mind, the same minute
+    with _Failing(_cap(), "from the other mind", wakes=[_wake()]) as f:
+        f.tick()
+        assert "broke off" not in f.prompts[1]
+    with _Failing(_cap(began=True), _cap(), "done", wakes=[_wake()]) as f:       # the other mind was capped too
+        f.tick()
+        f.tick(later=61)
+        assert begun in f.prompts[2]
+
+
+def test_a_stream_says_whether_a_mind_had_written_and_keeps_what_it_said():
+    for scenario, began in (("offline", False), ("offline_midway", True)):
+        with _Streaming(scenario, says=None) as t:
+            try:
+                t.drive()
+                raise AssertionError("an outage must be raised")
+            except t.S.OutageError as e:
+                assert e.began is began, scenario
+    with _Streaming("mcp_signed_out", says=None) as t:
+        try:
+            t.drive()
+            raise AssertionError("must be raised")
+        except t.S.BreathError as e:
+            assert type(e) is t.S.BreathError and "too long" in str(e), repr(e)      # not "signed out"
+    with _Streaming("lingers", says=None) as t:
+        real, t.S.LAST_WORD_S = t.S.LAST_WORD_S, 1
+        try:
+            assert t.drive().text == "the finished answer"
+        finally:
+            t.S.LAST_WORD_S = real
+    with _Streaming("voice_fails") as t:               # the words arrived; only the audio did not
+        t.drive()
+        assert t.waiting() == []
+
+
+def test_a_housekeeping_run_with_no_json_still_says_what_stopped_it():
+    from body import session as S
+    b, real = _fake_body(), S.subprocess.run
+    S.subprocess.run = lambda *a, **k: __import__("subprocess").CompletedProcess(a, 1, b"", FAILURES["network"][0].encode())
+    try:
+        S.housekeeping(b.cfg, "p", "s")
+        raise AssertionError("must be raised")
+    except S.OutageError as e:
+        assert e.kind == "network"
+    finally:
+        S.subprocess.run = real
+
+
+def test_a_breath_that_ran_is_not_run_again_because_a_file_was_in_use():
+    import body.main as M
+    with _Failing("did the work", "did the work", "the reply", "again", wakes=[_wake()]) as f:
+        f.drive(window_min=90)
+        daylog, sync_self, marks = M.daylog.append, M.sync.sync_self, []
+        from body.state import State
+        mark_drive, answered, record = State.mark_drive, State.answered, State.record_breath
+
+        def broken(*a, **k):
+            marks.append(a)
+            raise __import__("sqlite3").OperationalError("database is locked")
+        M.daylog.append = lambda who, *a: _raises() if who == "Agent" else daylog(who, *a)
+        M.sync.sync_self = _raises
+        State.mark_drive = State.answered = State.record_breath = broken
+        real_replace, Path.replace = Path.replace, _raises                 # session.json
+        try:
+            f.tick(); f.tick(later=6); f.tick(later=21)
+            assert len(f.prompts) == 2 and f.scheduled() == [] and marks, f.prompts
+            f.message(); f.tick(); f.tick(later=2)
+            assert len(f.prompts) == 3 and f.b.tg.sent == ["the reply"] and f.waiting() == []
+        finally:
+            M.daylog.append, State.mark_drive, State.answered, State.record_breath = daylog, mark_drive, answered, record
+            Path.replace = real_replace
+    s = M.Session(_fake_body().cfg)
+    real_replace, Path.replace = Path.replace, _raises
+    try:
+        assert s.ensure() == s.id                      # a session file held by a reader does not end the breath
+    finally:
+        Path.replace = real_replace
+
+
+def test_whatever_breaks_a_reply_is_counted_and_said():
+    gone = FileNotFoundError(2, "claude.exe not found")       # it is replaced on disk when Claude Code updates
+    with _Failing(gone, "here again") as f:
+        f.message(); f.tick(); f.tick(later=2)
+        assert f.b.tg.sent == ["here again"] and f.waiting() == []
+    with _Failing(gone, gone, gone) as f:
+        f.message(); f.tick(); f.tick(later=2); f.tick(later=6)
+        assert f.waiting() == [] and len(f.b.tg.sent) == 1 and "3 times" in f.b.tg.sent[0]
+
+
+def test_a_message_that_joins_a_failing_one_keeps_its_own_three_tries():
+    from body.session import BreathError
+    boom = BreathError("claude exit 1: Tool failed")
+    with _Failing(boom, boom, boom, "to the second") as f:
+        f.message(1, "the first"); f.tick(); f.tick(later=2)
+        f.message(2, "the second"); f.tick()
+        assert "the second" in f.prompts[2] and "the first" not in f.prompts[2] and f.waiting() == [1, 2]
+        f.how = lambda prompt, mind: boom if "the first" in prompt else "to the second"
+        f.tick(later=2)
+        assert f.b.tg.sent == ["to the second"] and f.waiting() == [1]
+        f.tick(later=5)
+        assert f.waiting() == [] and '"the first" failed 3 times' in f.b.tg.sent[1] and f.b.owed.items == {}
+
+
+def test_wakes_outlive_an_error_between_breaths_and_the_body_itself():
+    from body.scheduler import Scheduler
+    with _Failing("one", "two", "three", wakes=[_wake(), _wake("w2"), _wake("w3")]) as f:
+        real = f.b.answer_inbox
+        f.b.answer_inbox = lambda: real() if not f.prompts else _raises()
+        try:
+            f.tick()
+            raise AssertionError("the error was swallowed")
+        except PermissionError:
+            pass
+        assert f.scheduled() == ["w2", "w3"] and len(f.prompts) == 1
+        f.b.answer_inbox = real
+        assert f.tick() == 3 and f.scheduled() == [] and not any("Check what" in p for p in f.prompts)
+    with _Failing(wakes=[_wake(), _wake("later", at="2099-01-01T00:00"), _wake("loop", every_min=30)]) as f:
+        real, taken = f.b.scheduler.restore, []
+        f.b.run_drive = _raises                        # stands for a power cut: nothing after this line runs in this body
+        f.b.scheduler.restore = lambda *a, **k: taken.append(1)
+        try:
+            f.tick()
+        except PermissionError:
+            pass
+        assert taken and f.scheduled() == ["later", "loop"]
+        f.wakes.write_text(json.dumps([w for w in json.loads(f.wakes.read_text(encoding="utf-8")) if w["id"] != "loop"]),
+                           encoding="utf-8")           # cancelled, just before
+        s = Scheduler([], f.b.scheduler.state_dir)     # the next body
+        assert s.recover() == 1 and f.scheduled() == ["later", "w1"] and s.recover() == 0
+        due = s.due(datetime.now())
+        assert [d.name for d in due] == ["wake w1"] and "broke off" not in due[0].prompt     # its breath had not started
+        s.mark(due[0], datetime.now(), "ok")
+        assert s.recover() == 0
+    with _Failing(_outage("network"), wakes=[_wake()]) as f:
+        f.tick()
+        assert f.scheduled() == ["w1"]
+        f.wakes.write_text("[]", encoding="utf-8")     # put back, then cancelled: it stays cancelled
+        assert f.b.scheduler.recover() == 0 and f.scheduled() == []
+
+
+def test_two_wakes_with_one_id_are_two_wakes():
+    from memory_mcp import server
+    now = datetime.now()
+    taken = [{"id": (now + __import__("datetime").timedelta(seconds=s)).strftime("%H%M%S")} for s in range(5)]
+    assert server._wake_id(taken) not in {w["id"] for w in taken} and len(server._wake_id([])) == 6
+    with _Failing(_outage("network"), "a", "b", wakes=[_wake("x", note="A"), _wake("x", note="B")]) as f:
+        f.tick()
+        assert f.scheduled() == ["x", "x"]
+        f.tick(later=2)
+        assert sorted(p[-1] for p in f.prompts[1:]) == ["A", "B"]
+
+
+def test_one_outage_is_one_line_of_each_kind_over_a_restart_too():
+    kinds = ["network", "service"] * 4
+    with _Failing(*[_outage(k) for k in kinds], "back", _outage("network")) as f:
+        f.message()
+        for i, _ in enumerate(kinds):
+            f.tick(later=61)
+            if i in (2, 5):                            # a new body, in the same outage
+                f.b.outage = f.b.outage_told = None
+        assert len(f.b.tg.sent) == 2, f.b.tg.sent
+        f.b.outage = f.b.outage_told = None            # and the body that sees its end is a new one too
+        f.tick(later=61)
+        assert f.b.tg.sent[2:] == ["back"]
+        f.message(2)
+        f.tick()
+        assert len(f.b.tg.sent) == 4 and "kept" in f.b.tg.sent[3]      # the next outage is news again
+
+
+def test_the_night_waits_for_a_search_that_has_the_index_open():
+    home, ix = _dense_home()
+    try:
+        ix.build()
+        conn = ix.connect()
+        conn.execute("SELECT COUNT(*) FROM docs").fetchone()
+        sleep, waits = ix.time.sleep, []
+
+        def slept(s):                                  # closed from this thread, as sqlite wants
+            waits.append(s)
+            if len(waits) == 2:
+                conn.close()
+        ix.time.sleep = slept
+        try:
+            ix.build()
+            assert len(waits) == 2, waits
+            conn = ix.connect()
+            conn.execute("SELECT COUNT(*) FROM docs").fetchone()
+            try:
+                ix.build()                             # never closed: the night's run says so, and is tried again
+                raise AssertionError("built over an index it could not remove")
+            except PermissionError:
+                assert len(waits) == 22, waits
+            finally:
+                conn.close()
+        finally:
+            ix.time.sleep = sleep
+    finally:
+        _restore_home()
+
+
+def test_a_proposal_does_not_overwrite_an_edit_nobody_committed():
+    from body import apply
+    live = _secret_repo({"body/a.py": "one\n", "body/b.py": "b\n"})
+    folder = Path(tempfile.mkdtemp())
+    (folder / "body").mkdir()
+    (folder / "body" / "a.py").write_text("two\n", encoding="utf-8")
+    (live / "body" / "a.py").write_text("one, by hand\n", encoding="utf-8")
+    ok, why, _ = apply.apply_one(live, folder, [PY, "-c", "pass"], PY)
+    assert not ok and "body/a.py" in why and (live / "body" / "a.py").read_text(encoding="utf-8") == "one, by hand\n", why
+    (live / "body" / "a.py").write_text("one\n", encoding="utf-8")
+    (live / "body" / "b.py").write_text("by hand\n", encoding="utf-8")       # not a file this proposal touches
+    ok, why, _ = apply.apply_one(live, folder, [PY, "-c", "pass"], PY)
+    assert ok, why
+
+
+def test_today_is_searchable_before_its_night():
+    from datetime import timedelta, timezone
+    from memory_mcp import sessions
+    home, ix = _dense_home()
+    now = datetime.now()
+    real = sessions.project_dir
+    pdir = Path(tempfile.mkdtemp())
+    try:
+        assert ix.catch_up(now) == 0                   # nothing written yet, and no transcripts for this home
+        (home / "memory" / f"{now.date()}.md").write_text(
+            f"# {now.date()}\n\n**00:00:01** — Operator: the walrus wears a monocle\n", encoding="utf-8")
+        stamp = datetime.combine(now.date(), datetime.min.time()).astimezone().astimezone(timezone.utc) + timedelta(seconds=2)
+        said = [{"type": "text", "text": "I measured the walrus with calipers"},
+                {"type": "text", "text": "ostrich one\n\n\n\nostrich two\n\n" + "ostrich " * 240},
+                {"type": "tool_use", "name": "search_memory", "input": {"query": "walrus query of my own"}}]
+        (pdir / "s.jsonl").write_text(json.dumps({"type": "assistant", "timestamp": stamp.isoformat(),
+                                                  "message": {"content": said}}) + "\n", encoding="utf-8")
+        assert not ix.search("walrus", mode="lexical")
+        asked = []
+        sessions.project_dir = lambda h: asked.append(h) or pdir
+        assert ix.catch_up(now) >= 3 and ix.catch_up(now) == 0      # twice adds nothing
+        assert set(asked) == {ix.HOME}                 # this home's transcripts, never another's
+        got = ix.search("walrus", mode="lexical")
+        assert sorted(r["source"] for r in got) == ["daily", "session"], got       # and not my own query
+        assert "monocle" in ix.recall_day(str(now.date()))
+        with (home / "memory" / f"{now.date()}.md").open("a", encoding="utf-8") as fh:
+            fh.write("\n**00:00:03** — body: a second line about penguins\n")
+        assert ix.catch_up(now) == 1 and ix.search("penguins", mode="lexical")
+        built = ix.build()                             # the night: the same rows once, not twice
+        assert built["daily"] == 2 and len(ix.search("monocle", mode="lexical")) == 1
+        sessions.digest_day(now.date(), home, pdir)    # as the night does, before it builds
+        assert ix.build()["sessions"] >= 3
+        assert ix.catch_up(now + timedelta(days=1)) == 0, "the morning's first search made the night's rows again"
+    finally:
+        sessions.project_dir = real
+        _restore_home()
+
+
+def test_a_search_catches_up_first_and_answers_even_if_that_fails():
+    from memory_mcp import server
+    real = (server.index.catch_up, server.index.search, server.index.recall_day)
+    calls = []
+    server.index.search = lambda *a, **k: calls.append("search") or []
+    server.index.recall_day = lambda d: calls.append("day") or "x"
+    try:
+        server.index.catch_up = lambda: calls.append("catch up")
+        server.search_memory("anything")
+        server.recall_day("2026-12-21")
+        assert calls[:2] == ["catch up", "search"] and calls[-2:] == ["catch up", "day"], calls
+
+        def broken():
+            raise OSError("database is locked")
+        server.index.catch_up = broken
+        assert "No matches" in server.search_memory("anything")
+    finally:
+        server.index.catch_up, server.index.search, server.index.recall_day = real
+
+
+def test_the_end_of_the_sign_in_is_said_beforehand():
+    from datetime import timedelta, timezone
+    from body.boot import compose
+    from body.session import Result
+    from body.state import State
+    import os
+    b = _fake_body()
+    b.tg = _VoiceTg()
+    noon = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    ends = noon + timedelta(days=11)                   # so it can end from day 8 on
+    stamp = ends.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    b.record(Result(text="", ok=True, session_id="s", model="m", raw={"credential_expires_at": stamp}), "drive", "x", sync_after=False)
+    b.record(Result(text="", ok=True, session_id="s", model="m"), "drive", "x", sync_after=False)     # an older CLI: kept
+    told = []
+    for days, hour in ((0, 12), (4, 3), (4, 12), (5, 12), (8, 3), (8, 9), (8, 10), (8, 13), (9, 12), (11, 13)):
+        b.watch_signin((noon + timedelta(days=days)).replace(hour=hour))
+        told.append(len(b.tg.sent))
+    assert told == [0, 0, 1, 1, 1, 2, 2, 3, 3, 3], told    # five days and one day before the earlier date, then once from it on
+    assert "claude auth login" in b.tg.sent[0] and "any time now" in b.tg.sent[2], b.tg.sent
+    assert f"between {ends - timedelta(days=3):%A %d %B} and {ends:%A %d %B}" in b.tg.sent[0], b.tg.sent[0]
+    with State(b.cfg.state_dir) as db:
+        db.set("signin_told", "")
+    b.signin_told = None
+    b.watch_signin(noon + timedelta(days=12))
+    assert len(b.tg.sent) == 3                         # once it is over, the outage says it (body/outage.py)
+    with State(b.cfg.state_dir) as db:                 # he logs in: the next breath carries the new date
+        db.set("signin_ends", (ends + timedelta(days=30)).astimezone(timezone.utc).isoformat())
+    b.watch_signin(noon + timedelta(days=9))
+    assert len(b.tg.sent) == 3
+    b.watch_signin(noon + timedelta(days=34))
+    assert len(b.tg.sent) == 4                         # and the next end is said too
+    old = os.environ.get("AGENT_RUNTIME")
+    os.environ["AGENT_RUNTIME"] = str(b.cfg.home)
+    try:
+        says = "only Operator can renew it"              # the notice's own words: before noon the log has what he was sent
+        assert says in compose(noon + timedelta(days=35), after_compaction=True)
+        assert says not in compose(noon, after_compaction=True)
+    finally:
+        os.environ.pop("AGENT_RUNTIME") if old is None else os.environ.update(AGENT_RUNTIME=old)
+
+
+def test_an_older_proposal_cannot_undo_a_newer_one():
+    """A proposal's files replace the live ones whole, and approvals that wait together are applied in the order of
+    their names. Two that touch one file: the later was written on top of the earlier, and holds it."""
+    import os
+    import subprocess as sp
+    from dataclasses import replace
+    from body import apply, proposals as pr, workshop
+    from body.config import load
+    from body.sync import GIT
+    me = ["-c", "user.name=T", "-c", "user.email=t@t"]
+    for order in (("first", "second"), ("second", "first")):
+        live = _secret_repo({"body/a.py": "one\ntwo\n", "body/b.py": "b\n"})
+        sp.run([GIT, "-C", str(live), "branch", "-M", "main"], check=True, capture_output=True)
+        ws, home = Path(tempfile.mkdtemp()) / "ws", Path(tempfile.mkdtemp())
+        sp.run([GIT, "clone", "-q", str(live), str(ws)], check=True, capture_output=True)
+        cfg = replace(load(), home=home, runtime=live, state_dir=home / "state")
+        real, workshop.run_tests = workshop.run_tests, lambda w, py: (True, "1 passed")
+        try:
+            pids = {}
+            for name, files in (("first", {"a.py": "ONE\ntwo\n"}), ("second", {"a.py": "ONE\nTWO\n", "new.py": "n\n"})):
+                for f, text in files.items():
+                    (ws / "body" / f).write_text(text, encoding="utf-8")
+                sp.run([GIT, "-C", str(ws), *me, "add", "-A"], check=True, capture_output=True)
+                sp.run([GIT, "-C", str(ws), *me, "commit", "-qm", name], check=True, capture_output=True)
+                pid, _ = pr.create(home, name, "x")
+                folder = home / "proposals" / "runtime" / pid
+                got = workshop.package(live, sys.executable, folder, folder.with_suffix(".diff"), ws=ws)
+                (folder / apply.REPLACES).write_text(json.dumps(got["replaces"]), encoding="utf-8")
+                pids[name] = pid
+                for f in (live / "body" / "a.py", folder / "body" / "a.py"):
+                    os.utime(f, (1.7e9, 1.7e9))        # one size and one second: git takes such a file for unchanged
+            sp.run([GIT, "-C", str(live), "status"], check=True, capture_output=True)
+        finally:
+            workshop.run_tests = real
+        said = []
+        for name in order:
+            pr.settle(home, f"ok {pids[name]}")
+            said += [(name, ok, detail) for _, ok, detail, _ in apply.apply_approved(cfg, test_cmd=[PY, "-c", "pass"])]
+        assert (live / "body" / "a.py").read_text(encoding="utf-8") == "ONE\nTWO\n", (order, said)
+        assert [ok for _, ok, _ in said] == [True, order[1] == "second"], said
+        assert order[1] == "second" or "body/a.py" in said[1][2] and "undo" in said[1][2], said
+        assert not (live / apply.REPLACES).exists()
 
 
 if __name__ == "__main__":

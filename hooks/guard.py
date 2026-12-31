@@ -11,6 +11,8 @@ which path or process. The rules:
            body/protect.py protects, judged both as written and through junctions; `git rm --cached`
            is not a delete. A path only the running shell knows ($d from a loop it can't read, $(…))
            cannot be checked, so it is refused; scripts/safe_delete.py checks each path as it goes.
+           The other ways of emptying a folder (find -delete, a pipe into a delete, git clean, a move,
+           robocopy /MIR, rmtree in program code, ...) are read by body/removal.py.
   kills    Stop-Process, taskkill and kill may name their targets only as literal pids. Refused,
            wherever it appears in the command: /IM, -Name, $_, a pipe into the kill, pkill, killall,
            wmic … delete/terminate, CIM Terminate, .Kill(). And never the body or its supervisor chain,
@@ -74,13 +76,15 @@ GIT_READ_FORMS = {"branch": {"", "-a", "-r", "-v", "-vv", "--list", "--show-curr
 def _own_pids() -> dict[int, str]:
     """pid -> what it is, for every process a kill must never reach: the body (from its lock file) and the
     chain that supervises it, this breath and the hook's chain up to it, and the breath's tool servers
-    (its python children, which hold the MCP servers)."""
+    (its python children, which hold the MCP servers). A process older than its parent pid's current owner
+    is not a child: Windows hands pids out again, and a detached job whose dead launcher's pid the breath's
+    claude.exe happens to get would otherwise be read as a tool server."""
     roles: dict[int, str] = {}
     try:
-        from body.procs import ancestors, snapshot
+        from body.procs import ancestors, created, snapshot
         snap = snapshot()
     except Exception:  # noqa: BLE001
-        snap, ancestors = {}, None
+        snap, ancestors, created = {}, None, (lambda _pid: None)
     try:
         body = int((RUNTIME / "state" / "body.lock").read_text().strip())
     except (OSError, ValueError):
@@ -107,8 +111,12 @@ def _own_pids() -> dict[int, str]:
         stack = [breath]
         while stack:
             cur = stack.pop()
+            born = created(cur)
             for pid, (parent, exe) in snap.items():
                 if parent == cur and exe.lower() in ("python.exe", "cmd.exe", "node.exe", "uv.exe", "uvx.exe"):
+                    age = created(pid)
+                    if born is not None and age is not None and age < born:
+                        continue                    # older than its "parent": that pid was reused
                     roles.setdefault(pid, "a tool server of this breath")
                     stack.append(pid)
     return roles
@@ -257,13 +265,13 @@ def _delete_words(st):
     v = st.verb
     if v == "git":
         sub, args, repo = _git_sub(st)
-        if sub != "rm" or any(w.text == "--cached" for w in args):
+        if sub != "rm" or any(w.text in ("--cached", "--dry-run", "-n") for w in args):
             return False, [], None
         rec = any(re.fullmatch(r"-[a-zA-Z]*r[a-zA-Z]*", w.text) for w in args)
         return rec, [w for w in args if not w.text.startswith("-")], repo
     if v not in DELETE_VERBS or v == "rmdir" and st.mode == "bash" and not any(w.text.lower() == "/s" for w in st.args):
         return False, [], None
-    if not _recursive(st):
+    if not _recursive(st) or any(w.text.lower() in ("-whatif", "-whatif:$true") for w in st.args):
         return False, [], None
     targets, args, k, after_dashes = [], st.args, 0, False
     while k < len(args):
@@ -293,6 +301,8 @@ def _delete_reason(st, protected) -> str | None:
         return None
     for w in words:
         paths = resolve(w, base, ENV)
+        if paths is None and st.guest:
+            continue                    # a Linux variable; Windows folders are named as /mnt/c there
         if paths is None:
             return (f"a recursive delete needs paths the guard can read, and {plain(w.text)!r} is only known when the "
                     f"command runs; spell it out, or use {SAFE_DELETE}, which checks each path as it deletes")
@@ -356,6 +366,26 @@ def _venv_reason(st) -> str | None:
     return None
 
 
+def _removal_reason(stmts, shown: str, cwd: str, guarded) -> str | None:
+    """The deletes that don't look like deletes (body/removal.py). A fault in that reading must not cost the
+    rules below, so it is swallowed here; AGENT_GUARD_STRICT=1 (tests, replays) lets it out."""
+    try:
+        from body import removal
+        if "]::" in shown or ").Delete" in shown:
+            why = removal.dotnet(shown, cwd, guarded(), ENV)
+            if why:
+                return why
+        for k, st in enumerate(stmts):
+            if st.words and removal.wanted(st):
+                why = removal.reason(stmts, k, guarded(), ENV, str(HOME), _git_sub, _recursive(st))
+                if why:
+                    return why
+    except Exception:  # noqa: BLE001
+        if os.environ.get("AGENT_GUARD_STRICT"):
+            raise
+    return None
+
+
 def shell_reason(cmd: str, tool: str, cwd: str) -> str | None:
     """Why this command must not run, or None."""
     from body.protect import Protected, norm, real, under
@@ -371,28 +401,35 @@ def shell_reason(cmd: str, tool: str, cwd: str) -> str | None:
     pids: list[int] = []
     killing = False
     runtime_n, boot_n = norm(RUNTIME), norm(HOME / "CLAUDE.md")
+    def guarded():
+        nonlocal protected
+        protected = protected or Protected(str(HOME), str(RUNTIME), ENV["agent_repos"][0],
+                                           os.environ.get("AGENT_ARCHIVE", r"C:\Users\user\old-runtime"))
+        return protected
+
+    why = _removal_reason(stmts, shown, cwd, guarded)
+    if why:
+        return why
     for st in stmts:
         if not st.words:
             continue
         v = st.verb
-        why = _machine(st)
+        why = None if st.guest else _machine(st)
         if why:
             return why
         if is_encoded(st):
             return "an encoded PowerShell command, which the guard cannot read"
         if _force_push(st):
             return "force push"
-        if v in NAME_KILL_VERBS:
+        if v in NAME_KILL_VERBS and not st.guest:
             return f"{v} kills by name; use a kill with literal pids"
-        if v in KILL_VERBS:
+        if v in KILL_VERBS and not st.guest:
             killing = True
             why = _kill_reason(st, pids)
             if why:
                 return why
         if v in DELETE_VERBS or v == "git":
-            protected = protected or Protected(str(HOME), str(RUNTIME), ENV["agent_repos"][0],
-                                               os.environ.get("AGENT_ARCHIVE", r"C:\Users\user\old-runtime"))
-            why = _delete_reason(st, protected)
+            why = _delete_reason(st, guarded())
             if why:
                 return why
         why = _git_write_reason(st) or _venv_reason(st)

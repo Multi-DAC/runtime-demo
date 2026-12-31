@@ -11,6 +11,7 @@ Operator's word is the authorisation; this only saves the copying.
 """
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import subprocess
@@ -21,9 +22,11 @@ from typing import Callable
 
 from .proposals import _dir, _set_status, status_of
 from .secrets import refuse_staged
+from .workshop import moved_on
 
 log = logging.getLogger("body.apply")
 GIT = r"C:\Program Files\Git\cmd\git.exe"
+REPLACES = ".replaces.json"     # written by propose(from_workshop=True): the versions its files were written on top of
 FORBIDDEN_TOP = {".env", "state", ".venv", ".git"}
 CODE_DIRS = {"body", "memory_mcp", "hooks", "config", "scripts"}
 
@@ -41,7 +44,13 @@ def _pending(home: Path) -> list[tuple[str, Path, Path]]:
 
 
 def _files(folder: Path) -> list[Path]:
-    return [f for f in folder.rglob("*") if f.is_file() and f.name != ".attempted"]
+    return [f for f in folder.rglob("*") if f.is_file() and f.name not in (".attempted", REPLACES)]
+
+
+def _uncommitted(runtime: Path, rels: list[Path]) -> list[str]:
+    p = subprocess.run([GIT, "-C", str(runtime), "status", "--porcelain", "-z", "--", *[r.as_posix() for r in rels]],
+                       capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+    return [e[3:] for e in p.stdout.decode("utf-8", "replace").split("\0") if e] if p.returncode == 0 else []
 
 
 def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bin: str) -> tuple[bool, str, list[str]]:
@@ -55,6 +64,15 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
         if rel.parts[0] in FORBIDDEN_TOP or ".." in rel.parts:
             return False, f"refused: {rel.as_posix()} is outside what a proposal may change", []
         rels.append(rel)
+    if (folder / REPLACES).exists():      # files are replaced whole, so an older proposal would undo a newer one
+        moved = moved_on(runtime, json.loads((folder / REPLACES).read_text(encoding="utf-8")))
+        if moved:
+            return False, (f"refused: the body has changed {', '.join(moved)} since this was written, and applying it would "
+                           "undo that. Agent can bring the workshop up to date and propose it again"), []
+    edited = _uncommitted(runtime, rels)
+    if edited:
+        return False, (f"refused: {', '.join(edited)} in the live body has changes that were never committed, and applying "
+                       "this would overwrite them"), []
     backup = Path(tempfile.mkdtemp(prefix="agent-apply-"))
     written: list[tuple[Path, Path | None]] = []   # (target, backup path or None if it was new)
     try:
@@ -68,7 +86,7 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
             else:
                 written.append((target, None))
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(f, target)
+            shutil.copyfile(f, target)     # with a time of its own: git goes by size and second to see that a file changed
         cmd = test_cmd or [python_bin, str(runtime / "tests" / "test_body.py")]
         p = subprocess.run(cmd, capture_output=True, timeout=900, cwd=str(runtime))
         out = (p.stdout.decode("utf-8", "replace") + p.stderr.decode("utf-8", "replace"))

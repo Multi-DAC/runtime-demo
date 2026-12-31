@@ -216,17 +216,23 @@ class Telegram:
         Returns (ok, detail). Never raises."""
         ok, detail = self._send_text(text, chat_id)
         if ok and voice:
-            try:
-                from .voice import speech_text, synthesize
-                spoken = speech_text(text)
-                if spoken:
-                    path = synthesize(spoken, voice_dir or self.state_dir / "voice-out", voice_name)
-                    vok, vdetail = self.send_audio(path, caption="", chat_id=chat_id)
-                    detail += " + voice" if vok else f" (voice failed: {vdetail})"
-            except Exception as e:  # noqa: BLE001
-                log.warning("voice rendering failed: %s", e)
-                detail += f" (voice failed: {e})"
+            detail += self.speak(text, chat_id, voice_dir, voice_name)
         return ok, detail
+
+    def speak(self, text: str, chat_id: str | None = None, voice_dir: Path | None = None,
+              voice_name: str = "en-GB-RyanNeural") -> str:
+        """The same words in Agent's voice. Returns what became of it. Never raises."""
+        try:
+            from .voice import speech_text, synthesize
+            spoken = speech_text(text)
+            if not spoken:
+                return ""
+            path = synthesize(spoken, voice_dir or self.state_dir / "voice-out", voice_name)
+            ok, detail = self.send_audio(path, caption="", chat_id=chat_id)
+            return " + voice" if ok else f" (voice failed: {detail})"
+        except Exception as e:  # noqa: BLE001
+            log.warning("voice rendering failed: %s", e)
+            return f" (voice failed: {e})"
 
     def _send_text(self, text: str, chat_id: str | None = None) -> tuple[bool, str]:
         chat_id = chat_id or self.chat_id

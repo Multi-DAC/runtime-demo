@@ -11,7 +11,7 @@ $bodyTrigger.Delay = "PT1M"
 $bodySettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName "Agent body" -Action $bodyAction -Trigger $bodyTrigger -Settings $bodySettings -Description "Starts Agent's body at logon (agent-runtime\scripts\start.ps1). One instance only." -Force | Out-Null
 
-$pilotAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Pilot`"" -WorkingDirectory $Runtime
+$pilotAction = New-ScheduledTaskAction -Execute "conhost.exe" -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$Pilot`"" -WorkingDirectory $Runtime
 $pilotTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
 $pilotSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew -StartWhenAvailable
 Register-ScheduledTask -TaskName "Agent pilot light" -Action $pilotAction -Trigger $pilotTrigger -Settings $pilotSettings -Description "Every 5 minutes: restart Agent's body if it is dead or hung (agent-runtime\scripts\pilot_light.ps1)." -Force | Out-Null

@@ -86,7 +86,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
     changes = _runtime_changes(runtime, last_started) if last_started else []
     if changes:
         lines.append("")
-        lines.append("## The body changed since your last session (Operator's commits to agent-runtime)")
+        lines.append("## The body changed since your last session (commits to agent-runtime; your own proposals are named)")
         lines.extend(f"- {c}" for c in changes)
     others = _home_changes(home, last_started) if last_started else []
     if others:
@@ -100,6 +100,17 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
         pl = orientation_line(home)
         if pl:
             lines.append(pl)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # the sign-in only Operator can renew
+    try:
+        from body.outage import signin_notice
+        from body.state import State
+        with State(state) as db:
+            notice = signin_notice(db.get("signin_ends"), now)
+        if notice:
+            lines.append(f"{notice[1]}; only Operator can renew it (claude auth login), and the body tells Operator as it nears.")
     except Exception:  # noqa: BLE001
         pass
 
@@ -136,7 +147,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
             lines.append("")
             lines.append("## Resurfacing")
             for r in rs:
-                lines.append(f"- {r['when']} ({r['date']}, {r['source']}/{r['kind']}): {r['text']}")
+                lines.append(resurfacing_line(r))
     except Exception:  # noqa: BLE001
         pass
 
@@ -192,6 +203,11 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
 CHANGELOG_RAW = "https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"
 CHANGELOG_PAGE = "https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md"
 CHANGES_SHOWN = 10
+
+
+def resurfacing_line(r: dict) -> str:
+    who = f", from {r['learned_from']}" if r.get("learned_from") else ""
+    return f"- {r['when']} ({r['date']}, {r['source']}/{r['kind']}{who}): {r['text']}"
 
 
 def claude_version_lines(state: Path) -> list[str]:

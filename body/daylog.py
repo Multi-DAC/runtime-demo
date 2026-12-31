@@ -5,10 +5,12 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 
 CAP = 6000
+TRIES, PAUSE_S = 6, 0.1
 
 
 def _home() -> Path:
@@ -22,9 +24,14 @@ def append(speaker: str, text: str, when: datetime | None = None) -> Path:
         text = text[:CAP] + f" … [{len(text) - CAP} more chars not logged]"
     path = _home() / "memory" / f"{when.date().isoformat()}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    new = not path.exists()
-    with path.open("a", encoding="utf-8") as fh:
-        if new:
-            fh.write(f"# {when.date().isoformat()}\n")
-        fh.write(f"\n**{when.strftime('%H:%M:%S')}** — {speaker}: {text}\n")
+    for n in range(TRIES):
+        try:
+            new = not path.exists()
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write((f"# {when.date().isoformat()}\n" if new else "") + f"\n**{when.strftime('%H:%M:%S')}** — {speaker}: {text}\n")
+            return path
+        except PermissionError:            # another program has it open
+            if n == TRIES - 1:
+                raise
+            time.sleep(PAUSE_S)
     return path

@@ -92,3 +92,41 @@ def running(pid: int, born: int | None = None) -> bool:
     finally:
         k32.CloseHandle(h)
     return born is None or created(pid) == born
+
+
+class _PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+    _fields_ = [
+        ("cb", w.DWORD), ("PageFaultCount", w.DWORD), ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t), ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t), ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t), ("PrivateUsage", ctypes.c_size_t),
+    ]
+
+
+def committed(pid: int) -> int | None:
+    """Bytes of memory a process has committed (its private bytes: what it has asked for, in RAM or paged
+    out), or None where Windows will not say. Committed, not resident: 80 GB on a 32 GB machine is mostly
+    in the page file, and that is the case worth an alarm."""
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return None
+    try:
+        c = _PROCESS_MEMORY_COUNTERS_EX()
+        c.cb = ctypes.sizeof(c)
+        if not k32.K32GetProcessMemoryInfo(h, ctypes.byref(c), c.cb):
+            return None
+        return int(c.PrivateUsage)
+    finally:
+        k32.CloseHandle(h)
+
+
+def heavy(limit: int) -> list[tuple[int, str, int, int | None]]:
+    """(pid, exe, committed bytes, created) for every process at or over `limit` bytes, largest first."""
+    out = []
+    for pid, (_, exe) in snapshot().items():
+        n = committed(pid)
+        if n is not None and n >= limit:
+            out.append((pid, exe, n, created(pid)))
+    return sorted(out, key=lambda r: -r[2])

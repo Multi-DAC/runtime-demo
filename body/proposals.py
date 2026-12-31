@@ -101,6 +101,8 @@ def record_verdict(home: Path, pid: str, outcome: str, note: str) -> tuple[str, 
     if not path:
         return pid, "no such proposal"
     d = _dir(home)
+    if outcome == "approved" and path.parent.name == "applied":
+        return pid, "applied already"
     if outcome == "approved":
         _set_status(path, "approved", note)
         if path.parent != d:

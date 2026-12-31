@@ -9,13 +9,19 @@ from dotenv import load_dotenv
 
 RUNTIME = Path(__file__).resolve().parent.parent
 
+# The minds, named once. set_model reads these. config/claude-settings.json (the subagents' default) is JSON
+# and cannot, so a test checks that it agrees.
+OPUS = "claude-opus-5-6"
+FABLE = "claude-fable-5-2"
+SPARE = "claude-opus-5-5"    # when Opus 5.6 is overloaded or capped
+
 
 @dataclass(frozen=True)
 class Config:
     runtime: Path
     home: Path                 # the self tree (AGENT_HOME)
     archive: Path              # the old body, read-only
-    repos: Path                # Agent's repositories (corpus, Frontier, the book, the library)
+    repos: Path                # Agent's own repositories
     state_dir: Path
     claude_bin: str
     python_bin: str
@@ -39,6 +45,8 @@ class Config:
     cap_snooze_min: int = 15         # after a usage cap (self and fallback both refused), hold drives this long
     voice_every_message: bool = True # every message to Operator also arrives spoken in Agent's voice
     postbox: Path = Path(r"C:\Users\user\Inbox\Agent")   # where another agent leaves files for Agent (AGENT_POSTBOX)
+    stream: bool = True              # Operator's messages reach a running breath (body/midbreath.py); AGENT_STREAM=0: they wait
+    memory_alarm_gb: int = 24        # one process committing this much is reported to Operator and Agent; 0 = off
 
     @property
     def settings_file(self) -> Path:
@@ -62,9 +70,9 @@ def load() -> Config:
         state_dir=state,
         claude_bin=os.environ.get("CLAUDE_BIN", str(Path.home() / ".local" / "bin" / "claude.exe")),
         python_bin=str(RUNTIME / ".venv" / "Scripts" / "python.exe"),
-        self_model=os.environ.get("SELF_MODEL", "claude-opus-5-5"),
-        fallback_model=os.environ.get("FALLBACK_MODEL", "claude-fable-5-2"),
-        housekeeping_model=os.environ.get("HOUSEKEEPING_MODEL", "claude-opus-5-5"),
+        self_model=os.environ.get("AGENT_SELF_MODEL", OPUS),
+        fallback_model=os.environ.get("FALLBACK_MODEL", SPARE),
+        housekeeping_model=os.environ.get("AGENT_HOUSEKEEPING_MODEL", OPUS),
         effort_conversation=os.environ.get("EFFORT_CONVERSATION", "xhigh"),
         effort_drive=os.environ.get("EFFORT_DRIVE", "high"),
         telegram_token=os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(),
@@ -81,4 +89,6 @@ def load() -> Config:
         cap_snooze_min=int(os.environ.get("CAP_SNOOZE_MIN", "15")),
         voice_every_message=os.environ.get("VOICE_ON_EVERY_MESSAGE", "1").strip().lower() in ("1", "true", "yes", "on"),
         postbox=Path(os.environ.get("AGENT_POSTBOX", r"C:\Users\user\Inbox\Agent")),
+        stream=os.environ.get("AGENT_STREAM", "1").strip().lower() in ("1", "true", "yes", "on"),
+        memory_alarm_gb=int(os.environ.get("MEMORY_ALARM_GB", "24")),
     )

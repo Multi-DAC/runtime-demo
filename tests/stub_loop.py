@@ -50,7 +50,7 @@ def main() -> int:
         {"name": "later", "at": "23:59", "window_min": 1, "kind": "self", "prompt": "never"},
     ]), encoding="utf-8")
     env = {**os.environ, "AGENT_HOME": str(home), "AGENT_STATE_DIR": str(state), "AGENT_DRIVES_FILE": str(drives),
-           "SELF_MODEL": "claude-opus-5", "EFFORT_DRIVE": "low", "PYTHONUTF8": "1",
+           "AGENT_SELF_MODEL": "claude-opus-5", "EFFORT_DRIVE": "low", "PYTHONUTF8": "1",
            "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""}
     print(f"stub home: {home}")
     proc = subprocess.run([str(RUNTIME / ".venv" / "Scripts" / "python.exe"), "-u", str(RUNTIME / "body" / "main.py"), "--once"],

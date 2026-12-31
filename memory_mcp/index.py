@@ -5,6 +5,8 @@ Files are canonical. This index is derived and disposable: delete it and rebuild
 Sources (all under AGENT_HOME):
   memory/store_export/memory.jsonl     the old body's memory store, text export
   memory/items/*.json                  memory items (old and new)
+  memory/item-questions/<id>.json      questions written for an item, indexed as one extra row that search folds
+                                       back into the item (the doc2query method)
   memory/YYYY-MM-DD.md                 daily logs, split into timestamped entries
   memory/telegram/*.json + memory/telegram-history.json   chat history
   identity/, palace/, memory/handoff.md, memory/archive/, memory/daily-summaries/,
@@ -30,6 +32,14 @@ HOME = Path(os.environ.get("AGENT_HOME", r"C:\Users\user\agent"))
 REPOS = Path(os.environ.get("AGENT_REPOS", r"C:\Users\user\agent-repos"))
 DB = HOME / "index" / "memory.db"
 SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv", "build", "dist"}
+QUESTIONS = HOME / "memory" / "item-questions"
+# An item's questions are one row of their own (source 'item', the item's ref, kind EXPANSION), so they get their own
+# vector: appended to the item, most of them would fall past the embedder's 512 tokens. Search never shows that row;
+# it stands in for its item (_fold_questions). A faded item's questions fade with it, to FADED_EXPANSION.
+EXPANSION = "expansion"
+FADED_EXPANSION = "faded expansion"
+EXPANSION_KINDS = (EXPANSION, FADED_EXPANSION)
+HIDDEN_KINDS = ("faded", FADED_EXPANSION)      # left out of default search
 DOC_MAX_BYTES = 2_000_000   # a markdown file bigger than this is a generated register, not prose
 EPOCH = date(2026, 1, 31)  # Day-N convention: days since the epoch
 
@@ -111,11 +121,11 @@ def _schema(conn: sqlite3.Connection) -> None:
     )
 
 
-def _insert(conn, source, ref, d, t, kind, text) -> bool:
+def _insert(conn, source, ref, d, t, kind, text, ref_in_hash: bool = False) -> bool:
     text = (text or "").strip()
     if not text:
         return False
-    h = _h(source, d or "", t or "", kind or "", text)
+    h = _h(source, d or "", t or "", kind or "", text, *((ref,) if ref_in_hash else ()))
     cur = conn.execute(
         "INSERT OR IGNORE INTO docs(source, ref, date, time, kind, text, hash) VALUES (?,?,?,?,?,?,?)",
         (source, ref, d, t, kind, text, h),
@@ -166,11 +176,37 @@ def ingest_items(conn) -> int:
             text = f"{text}\n[feeling: {row['feeling']}]"
         item_id = row.get("id") or p.stem
         kind = "faded" if row.get("faded") else (row.get("type") or "item")
-        n += _insert(conn, "item", item_id, created[:10] or None, created[11:19] or None, kind, text)
+        added = _insert(conn, "item", item_id, created[:10] or None, created[11:19] or None, kind, text)
+        n += added
+        if added:
+            _insert(conn, "item", item_id, created[:10] or None, created[11:19] or None,
+                    FADED_EXPANSION if row.get("faded") else EXPANSION, questions_text(item_id), ref_in_hash=True)
         for old in row.get("supersedes") or []:
             conn.execute("INSERT OR IGNORE INTO supersessions(new_ref, old_ref, at) VALUES (?,?,?)",
                          (item_id, str(old), created[:10] or None))
     return n
+
+
+def questions_text(item_id: str) -> str:
+    """The item's questions, one per line, from memory/item-questions/<id>.json; "" if it has none."""
+    p = QUESTIONS / f"{item_id}.json"
+    if not p.exists():
+        return ""
+    try:
+        qs = json.loads(_read(p)).get("questions") or []
+    except (json.JSONDecodeError, AttributeError):
+        return ""
+    return "\n".join(" ".join(str(q).split()) for q in qs if str(q).strip())
+
+
+def write_questions(item_id: str, questions: list[str], by: str) -> list[str]:
+    qs = [" ".join(str(q).split()) for q in questions if str(q).strip()]
+    if qs:
+        QUESTIONS.mkdir(parents=True, exist_ok=True)
+        (QUESTIONS / f"{item_id}.json").write_text(json.dumps(
+            {"id": item_id, "questions": qs, "by": by, "written": datetime.now().isoformat(timespec="seconds")},
+            ensure_ascii=False, indent=2), encoding="utf-8")
+    return qs
 
 
 def _split_long(text: str, cap: int) -> list[str]:
@@ -219,15 +255,16 @@ def _parse_entries(text: str) -> list[tuple[str, str, str]]:
 
 
 def _ingest_entry_files(conn, files, source: str, rel_prefix: str) -> int:
+    return sum(_ingest_entries(conn, _read(p), p.stem, source, f"{rel_prefix}/{p.name}") for p in files)
+
+
+def _ingest_entries(conn, log_text: str, d: str, source: str, name: str) -> int:
     n = 0
-    for p in files:
-        d = p.stem
-        for i, (t, kind, text) in enumerate(_parse_entries(_read(p))):
-            if text.startswith("CLAUDE CODE SESSION END"):
-                continue
-            for j, piece in enumerate(_split_long(text.strip(), ENTRY_MAX)):
-                ref = f"{rel_prefix}/{p.name}#{i}" + (f".{j}" if j else "")
-                n += _insert(conn, source, ref, d, t, kind, piece)
+    for i, (t, kind, text) in enumerate(_parse_entries(log_text)):
+        if text.startswith("CLAUDE CODE SESSION END"):
+            continue
+        for j, piece in enumerate(_split_long(text.strip(), ENTRY_MAX)):
+            n += _insert(conn, source, f"{name}#{i}" + (f".{j}" if j else ""), d, t, kind, piece)
     return n
 
 
@@ -394,16 +431,22 @@ def build(full: bool = True) -> dict:
     t0 = time.time()
     if full and DB.exists():
         for suffix in ("", "-wal", "-shm"):
-            try:
-                Path(str(DB) + suffix).unlink()
-            except FileNotFoundError:
-                pass
+            for left in range(20, -1, -1):
+                try:
+                    Path(str(DB) + suffix).unlink(missing_ok=True)
+                    break
+                except PermissionError:        # a search has it open; it is done in a second or two
+                    if not left:
+                        raise
+                    time.sleep(0.5)
     conn = connect()
     _schema(conn)
     counts = {}
     with conn:
         counts["store"] = ingest_store(conn)
         counts["items"] = ingest_items(conn)
+        counts["item_questions"] = conn.execute("SELECT COUNT(*) FROM docs WHERE source='item' AND kind IN (?,?)",
+                                                EXPANSION_KINDS).fetchone()[0]
         counts["daily"] = ingest_daily(conn)
         counts["sessions"] = ingest_sessions(conn)
         counts["telegram"] = ingest_telegram(conn)
@@ -417,6 +460,35 @@ def build(full: bool = True) -> dict:
     counts["seconds"] = round(time.time() - t0, 1)
     conn.close()
     return counts
+
+
+def catch_up(now: datetime | None = None) -> int:
+    """Index what was written since the nightly build: the daily log, and Agent's own words inside breaths, read from
+    the transcripts. Otherwise a day could not be searched before its night. The same words at the same time
+    are one row, so this can run before every search; the nightly build makes these rows again. Tool calls wait for
+    it: a search would otherwise find its own query among them. Returns how many rows were new."""
+    try:
+        from memory_mcp import sessions
+    except ImportError:            # index.py run as a script from memory_mcp/
+        import sessions
+    if not DB.exists():
+        return 0
+    today = (now or datetime.now()).date()
+    conn, n = connect(), 0
+    try:
+        built = conn.execute("SELECT value FROM meta WHERE key='built_at'").fetchone()
+        day = max(date.fromisoformat(built["value"][:10]), today - timedelta(days=7)) if built else today
+        with conn:
+            while day <= today:
+                n += _ingest_entry_files(conn, [p for p in [HOME / "memory" / f"{day}.md"] if p.exists()], "daily", "memory")
+                said = [e for e in sessions.entries_for_day(day, sessions.project_dir(HOME)) if e[1] != "tool"]
+                if said:
+                    n += _ingest_entries(conn, sessions.digest_lines(said), day.isoformat(), "session",
+                                         f"memory/sessions/{day}.md (written tonight)")
+                day += timedelta(days=1)
+    finally:
+        conn.close()
+    return n
 
 
 # ---------------------------------------------------------------- queries
@@ -453,7 +525,8 @@ def search(query: str, k: int = 10, since: str | None = None, until: str | None 
     absent or fail to load. `as_of` answers 'what did I believe on that day': only entries dated on or
     before it, and supersession links made after it are ignored. Without `as_of`, superseded items
     are still returned but carry `superseded_by` so a correction is visible, never silently hidden.
-    Faded items (forget) are left out unless `include_faded`."""
+    Faded items (forget) are left out unless `include_faded`. An item's question row is never returned:
+    where it ranks, its item stands instead, once (_fold_questions)."""
     own = conn is None
     conn = conn or connect()
     try:
@@ -462,10 +535,12 @@ def search(query: str, k: int = 10, since: str | None = None, until: str | None 
         if mode == "hybrid":
             emb = _embed()
             dense = emb.get(DB.parent, emb.built_at(conn))
+        # an item holds at most two rows (itself and its questions), so 2k rows always fold to k results if there are k
         if dense is None:
-            results = _lexical(query, k, conn=conn, **filt)
+            results = _lexical(query, 2 * k, conn=conn, min_hits=min(k, 3), **filt)
         else:
-            results = _fuse(query, k, dense, conn, filt)
+            results = _fuse(query, 2 * k, dense, conn, filt)
+        results = _fold_questions(results, conn, k)
         _mark_superseded(results, conn, as_of)
         return results
     finally:
@@ -476,7 +551,7 @@ def search(query: str, k: int = 10, since: str | None = None, until: str | None 
 def _filter_sql(since, until, sources, as_of, include_faded) -> tuple[str, list]:
     sql, params = "", []
     if not include_faded:
-        sql += " AND d.kind != 'faded'"
+        sql += " AND d.kind NOT IN ('%s', '%s')" % HIDDEN_KINDS
     if since:
         sql += " AND d.date >= ?"; params.append(since)
     if until:
@@ -532,8 +607,47 @@ def _fuse(query: str, k: int, dense, conn, filt: dict) -> list[dict]:
 def _faded_among(conn, ids: list[int]) -> set[int]:
     if not ids:
         return set()
-    return {r[0] for r in conn.execute("SELECT id FROM docs WHERE kind = 'faded' AND id IN (%s)"
-                                       % ",".join("?" * len(ids)), ids)}
+    return {r[0] for r in conn.execute("SELECT id FROM docs WHERE kind IN (?,?) AND id IN (%s)"
+                                       % ",".join("?" * len(ids)), [*HIDDEN_KINDS, *ids])}
+
+
+def _fold_questions(results: list[dict], conn, k: int) -> list[dict]:
+    """An item and its question row are one result. Whichever ranks first takes the item's place, shown as the item
+    (its own text, kind and date, with `via_questions` when the questions put it there); the later one is dropped.
+    Other sources pass unchanged, so with no question rows this is the identity on the first k."""
+    want = sorted({r["ref"] for r in results if r["source"] == "item" and r["kind"] in EXPANSION_KINDS})
+    own: dict[str, dict] = {}
+    if want:
+        for r in conn.execute("SELECT id, source, ref, date, time, kind, text FROM docs WHERE source='item' "
+                              "AND kind NOT IN (?,?) AND ref IN (%s)" % ",".join("?" * len(want)),
+                              [*EXPANSION_KINDS, *want]):
+            d = dict(r)
+            text = " ".join(d.pop("text").split())
+            d["snip"] = text[:220] + (" …" if len(text) > 220 else "")
+            own[d["ref"]] = d
+    out, placed = [], set()
+    for r in results:
+        if len(out) == k:
+            break
+        if r["source"] == "item":
+            if r["ref"] in placed:
+                continue
+            if r["kind"] in EXPANSION_KINDS:
+                if r["ref"] not in own:      # questions whose item is not in the index are never shown
+                    continue
+                r = {**own[r["ref"]], "score": r["score"], "via_questions": True}
+            placed.add(r["ref"])
+        out.append(r)
+    return out
+
+
+def learned_from(item_id: str) -> str:
+    """Who or what a memory came from, as its file says; "" when that was not written down (items from before the field)."""
+    try:
+        row = json.loads(_read(HOME / "memory" / "items" / f"{item_id}.json"))
+        return str(row.get("learned_from") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
 
 
 def _mark_superseded(results: list[dict], conn, as_of) -> None:
@@ -552,8 +666,9 @@ def _mark_superseded(results: list[dict], conn, as_of) -> None:
 
 def _lexical(query: str, k: int, since: str | None = None, until: str | None = None,
              sources: list[str] | None = None, as_of: str | None = None, include_faded: bool = False,
-             conn: sqlite3.Connection | None = None) -> list[dict]:
-    """FTS5 search: every term (AND) first, any term (OR) if that finds fewer than min(k, 3)."""
+             conn: sqlite3.Connection | None = None, min_hits: int | None = None) -> list[dict]:
+    """FTS5 search: every term (AND) first, any term (OR) if that finds fewer than `min_hits` (min(k, 3))."""
+    min_hits = min(k, 3) if min_hits is None else min_hits
     own = conn is None
     conn = conn or connect()
     try:
@@ -573,7 +688,7 @@ def _lexical(query: str, k: int, since: str | None = None, until: str | None = N
             except sqlite3.OperationalError:
                 rows = []
             results = [dict(r) for r in rows]
-            if len(results) >= min(k, 3):
+            if len(results) >= min_hits:
                 break
         return results
     finally:
@@ -668,10 +783,14 @@ def timeline(start: str, end: str | None = None, max_days: int = 60,
 
 
 def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
-             supersedes: list[str] | None = None, feeling: str = "") -> str:
+             supersedes: list[str] | None = None, feeling: str = "", questions: list[str] | None = None,
+             learned_from: str = "") -> str:
     """Append a memory item file (old-body-compatible shape) and index it. `supersedes` names earlier
     item ids this one corrects or replaces; they stay retrievable, labelled. `feeling` is how it
-    felt, in Agent's words, indexed so it can be searched for."""
+    felt, in Agent's words, indexed so it can be searched for. `questions` are kept beside the item in
+    memory/item-questions/<id>.json and indexed as its question row; the item's own file and text are unchanged.
+    `learned_from` is who or what it came from. It is kept in the file and shown with the memory, not indexed, so it
+    changes no ranking; `source` stays what it was, the hand that wrote the item down."""
     now = datetime.now()
     item_id = "itm_" + hashlib.sha1(f"{now.isoformat()}{text}".encode()).hexdigest()[:6]
     row = {
@@ -679,6 +798,7 @@ def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
         "type": kind,
         "content": text,
         "source": "agent (remember)",
+        "learned_from": learned_from or None,
         "categories": [kind],
         "related_items": [],
         "links": list(supersedes or []),
@@ -692,6 +812,7 @@ def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
     p = HOME / "memory" / "items" / f"{item_id}.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(row, ensure_ascii=False, indent=2), encoding="utf-8")
+    qs = write_questions(item_id, questions or [], "remember")
     conn = connect()
     try:
         _schema(conn)
@@ -699,7 +820,9 @@ def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
             body = text + (f"\n[keywords: {', '.join(keywords)}]" if keywords else "")
             if feeling.strip():
                 body += f"\n[feeling: {feeling.strip()}]"
-            _insert(conn, "item", item_id, now.date().isoformat(), now.strftime("%H:%M:%S"), kind, body)
+            d, t = now.date().isoformat(), now.strftime("%H:%M:%S")
+            if _insert(conn, "item", item_id, d, t, kind, body) and qs:
+                _insert(conn, "item", item_id, d, t, EXPANSION, "\n".join(qs), ref_in_hash=True)
             for old in supersedes or []:
                 conn.execute("INSERT OR IGNORE INTO supersessions(new_ref, old_ref, at) VALUES (?,?,?)",
                              (item_id, old, now.date().isoformat()))
@@ -721,7 +844,8 @@ def forget(item_id: str, reason: str = "") -> bool:
     conn = connect()
     try:
         with conn:
-            conn.execute("UPDATE docs SET kind='faded' WHERE source='item' AND ref=?", (item_id,))
+            conn.execute("UPDATE docs SET kind = CASE WHEN kind IN (?,?) THEN ? ELSE 'faded' END "
+                         "WHERE source='item' AND ref=?", (*EXPANSION_KINDS, FADED_EXPANSION, item_id))
     finally:
         conn.close()
     return True
@@ -740,11 +864,13 @@ def resurface(today: date | None = None, conn: sqlite3.Connection | None = None)
             seed = day_number(today) * 7919
             row = conn.execute(
                 "SELECT id, source, ref, date, kind, text FROM docs WHERE date=? AND source IN ('item','store','daily','telegram') "
-                "AND kind NOT IN ('faded','CC prompt','tool','body','log') AND length(text) BETWEEN 80 AND 1500 "
+                "AND kind NOT IN ('faded','CC prompt','tool','body','log','expansion','faded expansion') "
+                "AND length(text) BETWEEN 80 AND 1500 "
                 "ORDER BY (id * 2654435761 + ?) % 1000003 LIMIT 1", (d, seed)).fetchone()
             if row:
                 out.append({"when": label, "date": d, "source": row["source"], "kind": row["kind"], "ref": row["ref"],
-                            "text": re.sub(r"\s+", " ", row["text"])[:320]})
+                            "text": re.sub(r"\s+", " ", row["text"])[:320],
+                            "learned_from": learned_from(row["ref"]) if row["source"] == "item" else ""})
         return out
     finally:
         if own:
@@ -757,8 +883,9 @@ def stats() -> dict:
     conn = connect()
     try:
         out = {"built": True}
-        for r in conn.execute("SELECT source, COUNT(*) c FROM docs GROUP BY source"):
-            out[r["source"]] = r["c"]
+        for r in conn.execute("SELECT CASE WHEN source='item' AND kind IN (?,?) THEN 'item_questions' "
+                              "ELSE source END s, COUNT(*) c FROM docs GROUP BY s", EXPANSION_KINDS):
+            out[r["s"]] = r["c"]
         out["days"] = conn.execute("SELECT COUNT(*) FROM days").fetchone()[0]
         last = conn.execute("SELECT MAX(date) FROM days").fetchone()[0]
         out["last_day"] = last

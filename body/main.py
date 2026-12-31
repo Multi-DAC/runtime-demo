@@ -14,9 +14,11 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -30,19 +32,30 @@ _BODY = Path(__file__).resolve().parent
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != _BODY]
 sys.path.insert(0, str(RUNTIME))
 
-from body import daylog, housekeeping, proposals, sync  # noqa: E402
+from body import daylog, housekeeping, procs, proposals, store, sync  # noqa: E402
 from body.config import Config, load  # noqa: E402
-from body.scheduler import Drive, Scheduler  # noqa: E402
-from body.session import BreathError, CapError, Session  # noqa: E402
+from body.midbreath import Mail  # noqa: E402
+from body.outage import PLAIN, TELL, Outage, signin_notice  # noqa: E402
+from body.outbox import Outbox  # noqa: E402
+from body.owed import stamp  # noqa: E402
+from body.scheduler import RETRY_AFTER, Drive, Scheduler  # noqa: E402
+from body.session import BreathError, CapError, OutageError, Session, answers  # noqa: E402
 from body.state import State  # noqa: E402
 from body.telegram import Telegram  # noqa: E402
 from memory_mcp import index  # noqa: E402
 
 log = logging.getLogger("body")
 POLL_TIMEOUT = 25
+TAKE_IN_TRIES = 5            # an update that breaks the body this often is passed over, and Operator is told
 NEW_DAY_HOUR = 4          # a session older than today rotates after this hour if no handoff closed it
 CAP_NOTICE_EVERY = timedelta(hours=6)
 INBOUND_NOTICE_EVERY = timedelta(hours=1)   # a flapping webhook must not turn into a stream of alerts
+UNREAD_NOTICE_S = 60      # a message the running breath has not read by then: one line says it is in a long step
+REPLY_AGAIN_AFTER = (1, 5)  # minutes before a message whose breath failed is tried again; after the last it is closed
+ASK_FROM = 3              # the same breath has met a cap or an outage this often: look whose fault it is (whose_fault)
+APART = (15, 30, 60)      # minutes one waits by itself when that can't be told yet; the last repeats
+BROKE_OFF = ("\n\n(A breath for this broke off a moment ago. Whatever it had done stands: check before doing it "
+             "again.)")
 INBOX_SETTLE_S = 3        # a message Telegram split, or a burst, lands within this; read it whole
 
 
@@ -88,12 +101,14 @@ def take_lock(state_dir: Path) -> Path | None:
 SYNC_FAILED = ("ADD FAILED", "commit failed", "PUSH FAILED", "sync error")
 sync_note = ""         # set by Body.note_sync while the self sync is failing; every header carries it
 postbox_note = ""      # set by Body.note_postbox while a file in the post box has not been in a breath's header
+memory_note = ""       # set by Body.watch_memory while one process holds more memory than the alarm allows
 
 
 def header(now: datetime, source: str) -> str:
     post = f" · {postbox_note}" if postbox_note else ""
     warn = f" · {sync_note}" if sync_note else ""
-    return f"[{now.strftime('%Y-%m-%d %a %H:%M')} · Day {index.day_number(now.date())} · {source}{post}{warn}]"
+    mem = f" · {memory_note}" if memory_note else ""
+    return f"[{now.strftime('%Y-%m-%d %a %H:%M')} · Day {index.day_number(now.date())} · {source}{post}{warn}{mem}]"
 
 
 def postbox_text(names: list[str]) -> str:
@@ -124,6 +139,22 @@ def compose_inbox_prompt(pending: list[dict], now: datetime) -> tuple[str, str]:
     return prompt, f"msgs {pending[0]['update_id']}-{pending[-1]['update_id']}"
 
 
+def compose_mid_breath(rows: list[dict], how_to_answer: str, now: datetime) -> str:
+    """What a running breath is handed: Operator's words under a header of their own, then where an answer goes."""
+    parts = [r["text"] if len(rows) == 1 else f"[{r['received'][11:16]}] {r['text']}" for r in rows]
+    return (f"{header(now, 'Telegram from ' + rows[0]['sender'] + ', while you are working')}\n\n"
+            + "\n\n".join(parts) + f"\n\n{how_to_answer}")
+
+
+@contextmanager
+def may_fail(what: str):
+    """For the steps after a breath: one that fails is logged, and the breath still counts as having run."""
+    try:
+        yield
+    except Exception:  # noqa: BLE001
+        log.exception("%s failed; carrying on", what)
+
+
 def in_quiet_hours(cfg: Config, now: datetime) -> bool:
     h = now.hour
     return h >= cfg.quiet_start or h < cfg.quiet_end
@@ -142,18 +173,62 @@ class Body:
         self.wake = threading.Event()
         self.last_cap_notice: datetime | None = None
         self.last_inbound_notice: datetime | None = None
-        self.consecutive_errors = 0
+        self.owed = self.scheduler.owed              # how each thing that is owed a breath has fared (body/owed.py)
+        self.closed: dict[int, str | None] = {}      # done with, and the inbox could not be written yet to say so
+        self.last_good = ""                          # when a breath last got through
+        self.settled: tuple[int | None, list, bool] = (None, [], False)      # an update and the verdicts in it, given once
+        self.signin_told: str | None = None          # the last line about the sign-in's end, if it could not be written
+        self.outage: Outage | None = None            # set while Claude can't be reached (body/outage.py)
+        self.outage_told: set[str] | None = None     # the kinds Operator has had a line about; kept over a restart
+        self.outbox = Outbox(cfg.state_dir)          # replies on their way to him
         self.sync_failures = 0
         self.exit_code = 0
         self.busy: tuple[str, str] | None = None      # (kind, label) while a breath runs
         self.busy_notified = False
+        self.mail: Mail | None = None                # Operator's messages for the breath that is running
+        self.read_unanswered: set[int] = set()       # read by a breath that ended without answering them
         self.last_exchange_at: datetime | None = None
         self.msg_hold_until: datetime | None = None
+        self.heavy_told: dict[tuple[int, int | None], int] = {}   # (pid, created) -> bytes when last reported
 
     def _heartbeat_loop(self) -> None:
         while not self.stop.is_set():
             self.heartbeat()
+            self.watch_memory()
             self.stop.wait(30)
+
+    def watch_memory(self) -> None:
+        """Report a process that has committed more memory than the alarm allows: once to Operator, once in
+        the daily log, and in every breath's header until it ends; again if it doubles. Run from the heartbeat
+        thread, so a breath of any length cannot hide it: one runaway script can make every tool time out for
+        hours before anyone reads the process table. Stopping it is never the body's: the process may be another agent's or Operator's."""
+        global memory_note
+        gb = 2 ** 30
+        if self.cfg.memory_alarm_gb <= 0:
+            return
+        try:
+            found = procs.heavy(self.cfg.memory_alarm_gb * gb)
+            for pid, exe, n, born in found:
+                if n < 2 * self.heavy_told.get((pid, born), 0):
+                    continue
+                self.heavy_told[(pid, born)] = n
+                chain = procs.ancestors(pid)
+                ours = ("It is under Agent's body." if os.getpid() in [p for p, _ in chain] else
+                        "It is not under Agent's body (a job Agent detached would also read this way).")
+                under = ", ".join(e for _, e in chain[1:4]) or "no parent still running"
+                text = (f"memory: {exe} (pid {pid}) has committed {n / gb:.0f} GB, over the {self.cfg.memory_alarm_gb} GB "
+                        f"alarm. Its parents: {under}. {ours} Nothing has been stopped.")
+                daylog.append("body", text)
+                log.warning(text)
+                if self.tg:   # its own thread: a slow send must not hold the heartbeat (see body/voice.py)
+                    threading.Thread(target=self.tg.send, args=("[body] " + text,), daemon=True).start()
+            for key in [k for k in self.heavy_told if not procs.running(*k)]:
+                del self.heavy_told[key]      # kept while it runs: one hovering at the alarm is reported once
+                daylog.append("body", f"memory: pid {key[0]} has ended")
+            memory_note = ("memory: " + ", ".join(f"{exe} pid {pid} at {n / gb:.0f} GB" for pid, exe, n, _ in found[:2])
+                           if found else "")
+        except Exception:  # noqa: BLE001
+            log.exception("memory watch failed")
 
     def _effort_pref(self) -> str | None:
         p = self.cfg.state_dir / "effort.json"
@@ -169,23 +244,57 @@ class Body:
         except (OSError, ValueError):
             return None
 
-    def _breathe(self, prompt: str, *, kind: str, label: str, effort: str | None = None):
+    def _new_messages(self, known: set[int]) -> tuple[list[dict], bool]:
+        """Operator's unanswered messages the running breath has not been handed, and whether a burst has finished."""
+        rows = [m for m in self._pending() if m["update_id"] not in known
+                and not self.owed.get(f"message {m['update_id']}").get("alone")       # that one gets a breath of its own
+                and not self.owed.waits(f"message {m['update_id']}", datetime.now())]
+        newest = max((datetime.fromisoformat(m["received"]) for m in rows), default=datetime.min)
+        return rows, (datetime.now() - newest).total_seconds() >= INBOX_SETTLE_S
+
+    def _answered_mid_breath(self, ids: list[int], how: str) -> None:
+        self.close(ids)
+        self.last_exchange_at = datetime.now()
+        log.info("message(s) %s %s", ids, how)
+
+    def _breathe(self, prompt: str, *, kind: str, label: str, effort: str | None = None, in_hand: list[int] | None = None):
         """One breath as the self, falling back to the fallback mind if the self's is capped."""
         effort = self._effort_pref() or effort   # Agent's own settings outrank the drive's
         model = self._model_pref() or self.cfg.self_model
+        kw = {}
+        if self.cfg.stream:
+            kw["mail"] = self.mail = Mail(kind, in_hand or [], self._new_messages,
+                                          lambda rows, how: compose_mid_breath(rows, how, datetime.now()),
+                                          self._answered_mid_breath)
         self.busy = (kind, label)
         self.busy_notified = False
         try:
             try:
-                return self.session.breathe(prompt, kind=kind, label=label, effort=effort, model=model)
-            except CapError:
+                res = self.session.breathe(prompt, kind=kind, label=label, effort=effort, model=model, **kw)
+            except CapError as e:
                 fb = self.cfg.fallback_model
                 if not fb or fb == model:
                     raise
                 log.warning("usage cap on %s; retrying this breath on %s", model, fb)
-                return self.session.breathe(prompt, kind=kind, label=label, effort=effort, model=fb)
+                if self.mail:
+                    self.mail.start_again()
+                try:
+                    res = self.session.breathe(prompt + (BROKE_OFF if e.began else ""), kind=kind, label=label,
+                                               effort=effort, model=fb, **kw)
+                except BreathError as e2:
+                    e2.began = e2.began or e.began
+                    raise
+            self.last_good = stamp(datetime.now())
+            with may_fail("noting that the mind is back"):
+                self.owed.mind_is_back()
+                self.scheduler.awake()
+                self.outage_over()
+            return res
         finally:
             self.busy = None
+            if self.mail:
+                self.read_unanswered |= {i for i, read in self.mail.left_over().items() if read}
+            self.mail = None
 
     # ---------------------------------------------------------- liveness + requests
     def heartbeat(self) -> None:
@@ -247,70 +356,105 @@ class Body:
     # ---------------------------------------------------------- telegram poller
     def poll_loop(self) -> None:
         assert self.tg is not None
-        with State(self.cfg.state_dir) as db:
-            offset = db.get("tg_offset")
-            offset = int(offset) if offset else None
+        offset, troubles = None, 0      # None: whatever Telegram still holds; what is in already does not go in twice
+        with may_fail("reading how far Telegram's messages were taken in"), State(self.cfg.state_dir) as db:
+            offset = int(db.get("tg_offset") or 0) or None
         while not self.stop.is_set():
-            updates = self.tg.get_updates(offset, timeout=POLL_TIMEOUT)
-            self.heartbeat()
-            self._check_inbound_health()
-            for u in updates:
-                offset = u["update_id"] + 1
-                msg = self.tg.normalize(u)
-                if not msg:
-                    continue
-                if msg["chat_id"] != str(self.cfg.telegram_chat_id):
-                    log.warning("ignored message from chat %s (%s)", msg["chat_id"], msg["sender"])
-                    continue
-                text = msg["text"]
-                if msg["media"]:
-                    text = (text + "\n" if text else "") + "\n".join(f"[attached: {m}]" for m in msg["media"])
-                if not text.strip():
-                    continue
-                verdicts, bookkeeping = ([], False) if msg["media"] else proposals.settle_all(self.cfg.home, text)
-                if verdicts:
-                    daylog.append(msg["sender"], text)
-                    for pid, outcome in verdicts:
-                        log.info("proposal %s: %s", pid, outcome)
-                        daylog.append("body", f"proposal {pid} {outcome}")
-                    self.tg.send("[body] " + "; ".join(f"proposal {pid}: {outcome}" for pid, outcome in verdicts) + ".")
-                    if bookkeeping:   # `ok <id>`: bookkeeping, not conversation
-                        with State(self.cfg.state_dir) as db:
-                            db.set("tg_offset", offset)
-                        self.wake.set()   # the main loop applies an approval at its next gap between breaths
-                        continue
-                with State(self.cfg.state_dir) as db:
-                    if db.enqueue(msg["update_id"], msg["sender"], text, msg):
-                        log.info("inbound from %s (%d chars)", msg["sender"], len(text))
-                        if not verdicts:
-                            daylog.append(msg["sender"], text)
-                        self._maybe_busy_notice()
-                    db.set("tg_offset", offset)   # persisted only after the message itself is
-                self.wake.set()
-            if updates:
-                with State(self.cfg.state_dir) as db:
-                    db.set("tg_offset", offset)
+            updates = []
+            try:
+                updates = self.tg.get_updates(offset, timeout=POLL_TIMEOUT)
+                self.heartbeat()
+                self._check_inbound_health()
+                for u in updates:
+                    self._take_in(u)
+                    offset, troubles = u["update_id"] + 1, 0
+                troubles = 0
+            except Exception as e:  # noqa: BLE001 — this thread is how Operator reaches Agent; it may not end
+                troubles += 1
+                log.exception("taking in Telegram's messages failed (%d)", troubles)
+                left = [u["update_id"] for u in updates if offset is None or u["update_id"] >= offset]
+                # a disk or a database in use will be free again, and Telegram keeps the message until then
+                if left and troubles >= TAKE_IN_TRIES and not isinstance(e, (OSError, sqlite3.Error)):
+                    offset, troubles = left[0] + 1, 0
+                    with may_fail("the daily log"):
+                        daylog.append("body", f"this from Telegram could not be taken in: {str(updates[-len(left)])[:2000]}")
+                    with may_fail("telling Operator"):
+                        self.tg.send("[body] A message of yours could not be taken in. Please send it again in other words.")
+                self.stop.wait(min(2 ** troubles, 30))
 
-    def _maybe_busy_notice(self) -> None:
-        """One short line to Operator when a message lands mid-drive. Never while a reply is in progress."""
+    def _take_in(self, u: dict) -> None:
+        """One update from Telegram. Operator's `ok <id>` goes to its proposal, and all else he writes into the inbox. This
+        may run again for the same update, and what goes wrong with a verdict must not cost him his message."""
+        uid = u["update_id"]
+        msg = self.tg.normalize(u)
+        if msg and msg["chat_id"] != str(self.cfg.telegram_chat_id):
+            log.warning("ignored message from chat %s (%s)", msg["chat_id"], msg["sender"])
+            msg = None
+        text = msg["text"] if msg else ""
+        if msg and msg["media"]:
+            text = (text + "\n" if text else "") + "\n".join(f"[attached: {m}]" for m in msg["media"])
+        if text.strip() and not msg["media"] and self.settled[0] != uid:
+            self.settled = (uid, [], False)
+            with may_fail("settling a proposal"):
+                self.settled = (uid, *proposals.settle_all(self.cfg.home, text))
+        verdicts, bookkeeping = self.settled[1:] if self.settled[0] == uid else ([], False)
+        new = False
+        if text.strip() and not bookkeeping:
+            with State(self.cfg.state_dir) as db:
+                new = db.enqueue(uid, msg["sender"], text, msg)
+        with may_fail("noting how far Telegram's messages are in"), State(self.cfg.state_dir) as db:
+            db.set("tg_offset", uid + 1)     # only after the message itself is
+        if not (new or verdicts):
+            return
+        self.wake.set()                      # an approval is applied at the next gap between breaths
+        with may_fail("the daily log"):
+            daylog.append(msg["sender"], text)
+            for pid, outcome in verdicts:
+                log.info("proposal %s: %s", pid, outcome)
+                daylog.append("body", f"proposal {pid} {outcome}")
+        if verdicts:
+            self.tg.send("[body] " + "; ".join(f"proposal {pid}: {outcome}" for pid, outcome in verdicts) + ".")
+        if new:
+            log.info("inbound from %s (%d chars)", msg["sender"], len(text))
+            if (mail := self.mail) is not None:
+                mail.arrived.set()
+            with may_fail("the line that Agent is busy"):
+                self._maybe_busy_notice(uid)
+
+    def _maybe_busy_notice(self, update_id: int | None = None) -> None:
+        """One short line to Operator when his message lands mid-drive. Never while a reply to him is in progress.
+        When the running breath can be handed the message, only if it is still unread a minute later: Agent reads
+        between steps, and a single step can be long."""
         busy = self.busy
         if not busy or busy[0] != "drive" or self.busy_notified or not self.tg:
+            return
+        if self.mail is not None and update_id is not None:
+            t = threading.Timer(UNREAD_NOTICE_S, self._unread_notice, args=(self.mail, update_id, busy[1]))
+            t.daemon = True
+            t.start()
             return
         self.busy_notified = True
         self.tg.send(f"[body] Agent is in the middle of a drive ({busy[1]}) and will answer as soon as it finishes.")
 
+    def _unread_notice(self, mail: Mail, update_id: int, label: str) -> None:
+        if self.mail is mail and not self.busy_notified and mail.unread(update_id):
+            self.busy_notified = True
+            self.tg.send(f"[body] Agent is in one long step of a drive ({label}) and will see your message when it ends.")
+
     # ---------------------------------------------------------- breaths
     def _pending(self) -> list[dict]:
         with State(self.cfg.state_dir) as db:
-            return [dict(r) for r in db.unanswered()]
+            return [dict(r) for r in db.unanswered() if r["update_id"] not in self.closed]
 
     def answer_inbox(self) -> None:
         """Everything Operator has sent since the last reply goes into ONE breath: a message Telegram
         split, or several sent while a drive ran, arrive together and get one answer."""
         self.note_postbox()
-        if self.msg_hold_until and datetime.now() < self.msg_hold_until:
+        if self.closed:
+            self.close([])
+        if self.msg_hold_until and datetime.now() < self.msg_hold_until or self.unreachable():
             return
-        pending = self._pending()
+        pending = self._ready()
         if not pending:
             return
         # let a multi-part send finish landing before we read it
@@ -319,44 +463,96 @@ class Body:
             if (datetime.now() - newest).total_seconds() >= INBOX_SETTLE_S:
                 break
             time.sleep(0.5)
-            pending = self._pending()
+            pending = self._ready() or pending
         now = datetime.now()
         prompt, label = compose_inbox_prompt(pending, now)
         ids = [m["update_id"] for m in pending]
+        if self.read_unanswered & set(ids):
+            prompt += "\n\n(You read this during your last breath, and nothing you sent since answered it.)"
+        keys = [f"message {i}" for i in ids]
+        if note := self.owed.note(keys):
+            prompt += f"\n\n{note}"
+        self.owed.start(keys, now)
         try:
-            res = self._breathe(prompt, kind="telegram", label=label)
-        except CapError as e:
-            self.on_cap(e)
-            self.msg_hold_until = datetime.now() + timedelta(minutes=5)
-            return   # left unanswered; retried after the hold
-        except BreathError as e:
-            log.error("breath failed for %s: %s", label, e)
-            self.consecutive_errors += 1
-            with State(self.cfg.state_dir) as db:
-                for uid in ids:
-                    db.answered(uid, error=str(e)[:300])
-            if self.tg and self.consecutive_errors <= 2:
-                self.tg.send(f"[body] Agent's reply failed: {str(e)[:200]}. Logged; the message is kept in the log.")
-            return
-        self.consecutive_errors = 0
+            res = self._breathe(prompt, kind="telegram", label=label, in_hand=ids)
+        except Exception as e:  # noqa: BLE001 — a claude.exe that is missing for a moment, say, while it updates
+            whose = self.whose_fault(keys, e)
+            if whose == "own":
+                log.error("breath failed for %s: %r", label, e, exc_info=not isinstance(e, BreathError))
+                self.on_failed_reply(pending, str(e) or repr(e), getattr(e, "began", False))
+            elif whose == "unknown":
+                self.set_apart(keys, alone=True)
+            elif isinstance(e, CapError):
+                self.msg_hold_until = datetime.now() + timedelta(minutes=5)
+                self.on_cap(e)
+            else:
+                self.on_outage(e, for_operator=True)
+            return   # left unanswered; answered when the mind is back
+        done = [*ids, *res.also_answered]
         self.record(res, "telegram", label, sync_after=False)   # the reply goes first; the sync can take a while
         self.last_exchange_at = datetime.now()
-        with State(self.cfg.state_dir) as db:
-            for uid in ids:
-                db.answered(uid)
         if res.text.strip():
             if self.tg:
-                ok, detail = self.tg.send(res.text, voice=self.cfg.voice_every_message,
-                                          voice_dir=self.cfg.home / "memory" / "telegram" / "media" / "voice-out",
-                                          voice_name=self.cfg.voice)
-                if not ok:
-                    log.error("send failed: %s", detail)
+                self.outbox.add(res.text, datetime.now())       # kept before its message is closed, sent after
         else:
             log.warning("empty reply to %s", label)
-        self.note_sync(sync.sync_self(self.cfg.home, f"telegram {label}"))
+        self.close(done)
+        self.read_unanswered -= set(done)
+        self.flush_unsent(at_once=True)
+        with may_fail("the sync"):
+            self.note_sync(sync.sync_self(self.cfg.home, f"telegram {label}"))
         self.check_requests()
-        if not self.stop.is_set() and self._pending():
+        if not self.stop.is_set() and self._ready():
             self.answer_inbox()   # something arrived while we were answering
+
+    def _ready(self) -> list[dict]:
+        """The messages for the next breath: all that may be answered now, together. One that keeps failing gets a
+        breath of its own, after the others, so that what is wrong with it is not laid at their door."""
+        now = datetime.now()
+        rows = [m for m in self._pending() if not self.owed.waits(f"message {m['update_id']}", now)]
+        return [m for m in rows if not self.owed.get(f"message {m['update_id']}").get("alone")] or rows[:1]
+
+    def close(self, ids: list[int], error: str | None = None) -> None:
+        """These messages are done with. If the inbox can't be written now, it is at the next pass; until then they
+        are remembered here, so that none is answered twice."""
+        self.closed.update({i: error for i in ids})
+        self.owed.over([f"message {i}" for i in ids])
+        with may_fail("closing the messages in the inbox"), State(self.cfg.state_dir) as db:
+            for uid, why in list(self.closed.items()):
+                db.answered(uid, error=why)
+                del self.closed[uid]
+
+    def whose_fault(self, keys: list[str], e: Exception) -> str:
+        """A breath for `keys` has failed. "mind": Claude is away (a cap, an outage), so it is owed another and all else
+        waits too. "own": it fails on its own account, which is counted and has an end. "unknown": it can't be told.
+        The CLI's words for a cap or an outage can also come from this one breath, every time it is run (its text,
+        say, or its length while the service is failing in part), and it would then hold up everything after it for
+        good. So from the third time in a row two things are looked at. Has another breath got through since the last
+        time? Then it is this one. If not, does either mind answer a bare question? Then the others go ahead while this
+        one waits by itself, and nothing is counted: a short question may pass where no long breath does."""
+        now, began = datetime.now(), getattr(e, "began", False)
+        if not isinstance(e, (CapError, OutageError)):
+            return "own"
+        before = {k: self.owed.get(k) for k in keys}
+        last, met = max(r.get("at", "") for r in before.values()), 1 + max(r.get("met", 0) for r in before.values())
+        for k in keys:
+            self.owed.broke(k, now, str(e) or repr(e), began, met=before[k].get("met", 0) + 1)
+        if met < ASK_FROM:
+            return "mind"
+        if last and self.last_good > last:
+            log.warning("%s has failed %d times while other breaths got through: the fault is its own", keys, met)
+            return "own"
+        minds = dict.fromkeys([self._model_pref() or self.cfg.self_model, self.cfg.fallback_model])
+        return "unknown" if any(answers(self.cfg, m) for m in minds if m) else "mind"
+
+    def set_apart(self, keys: list[str], **more) -> None:
+        """These wait by themselves for a while and the rest go ahead; the first breath that gets through ends it."""
+        now = datetime.now()
+        for k in keys:
+            r = self.owed.get(k)
+            n = min(max(r.get("met", 0) - ASK_FROM, 0), len(APART) - 1)
+            self.owed.broke(k, now, r.get("why", ""), False, until=stamp(now + timedelta(minutes=APART[n])), apart=True, **more)
+            log.warning("%s has failed %d times and a mind answers; it waits by itself for %d min", k, r.get("met", 0), APART[n])
 
     def run_drive(self, d: Drive) -> None:
         now = datetime.now()
@@ -375,21 +571,94 @@ class Body:
             self.note_postbox()
             prompt = f"{header(now, 'drive: ' + d.name)}\n\n{d.prompt.strip()}"
             daylog.append(f"drive {d.name}", d.prompt.strip()[:400])
+            self.owed.start([d.key], now)
             res = self._breathe(prompt, kind="drive", label=d.name, effort=d.effort)
-            self.record(res, "drive", d.name)
-            self.scheduler.mark(d, now, "ok", f"{res.turns} turns")
-            if d.rotate_after:
-                self.session.rotate(f"handoff ({d.name})")
-            self.check_requests()
-        except CapError as e:
-            # not marked: the drive stays due inside its window and is retried after the snooze
-            self.on_cap(e)
-        except BreathError as e:
-            self.scheduler.mark(d, now, "error", str(e)[:200])
-            log.error("drive %s failed: %s", d.name, e)
         except Exception as e:  # noqa: BLE001
-            self.scheduler.mark(d, now, "error", repr(e)[:200])
-            log.exception("drive %s crashed", d.name)
+            began_at, now, why = now, datetime.now(), str(e) or repr(e)
+            if d.kind != "self" and isinstance(e, CapError):
+                # the clerical mind is capped. It has no spare, and Agent's own breaths may still get through: hold this alone
+                log.warning("drive %s met a usage cap; it is tried again inside its window", d.name)
+                self.owed.broke(d.key, now, why, False, until=stamp(now + timedelta(minutes=self.cfg.cap_snooze_min)))
+                return
+            whose = self.whose_fault([d.key], e)
+            if whose == "own":
+                log.error("drive %s failed: %s", d.name, why, exc_info=not isinstance(e, BreathError))
+                self.on_failed_drive(d, began_at, why, getattr(e, "began", False))
+                return
+            # not marked: a drive stays due inside its window, and a wake goes back on the list, before anything else
+            self.scheduler.restore([d], "its breath met " + ("a usage cap" if isinstance(e, CapError) else "an outage"))
+            if whose == "unknown":
+                self.set_apart([d.key])
+            else:
+                self.on_cap(e) if isinstance(e, CapError) else self.on_outage(e)
+            return
+        self.scheduler.mark(d, now, "ok", f"{res.turns} turns")   # the breath has run: nothing below may have it run again
+        self.record(res, "drive", d.name)
+        if d.rotate_after:
+            self.session.rotate(f"handoff ({d.name})")
+        self.check_requests()
+
+    def on_failed_drive(self, d: Drive, now: datetime, why: str, began: bool) -> None:
+        """A failure of the breath's own. It is tried twice more, a day's drive inside its window, then given up in the
+        daily log, where Agent will read it. A loop has its next turn already."""
+        if self.scheduler.put_off(d, datetime.now(), why, began):
+            return
+        if d.wake or d.day:
+            self.say_given_up(d.name, why, d.wake)
+        else:
+            tries = self.owed.get(d.key).get("tries", 0) + 1
+            self.owed.broke(d.key, datetime.now(), why, began, tries=tries)
+            if tries == len(RETRY_AFTER) + 1:
+                with may_fail("the daily log"):
+                    daylog.append("body", f"{d.name} has failed {tries} turns in a row ({why[:160]}). It goes on until cancel_wake.")
+        self.scheduler.mark(d, now, "error", why[:200])
+
+    @staticmethod
+    def say_given_up(name: str, why: str, wake: dict | None) -> None:
+        note = f" Its note: {str(wake.get('note', ''))[:300]}" if wake else ""
+        with may_fail("the daily log"):
+            daylog.append("body", f"{name} failed every time and was given up ({why[:160]}).{note}")
+
+    def catch_up(self) -> None:
+        """No breath is running. What this body keeps and could not read or write before is read and written now."""
+        kept = (self.owed.file, self.scheduler.hand, self.outbox.file)
+        for k in kept:
+            k.settle()
+        if any(k.late for k in kept):
+            for k in kept:
+                k.late = False
+            self.recover()
+
+    def recover(self) -> None:
+        """At the body's start: what the last one was in the middle of when it ended without a word (a power cut, a
+        kill). That counts as a try, so a breath that takes the body down with it has an end too."""
+        wakes = {f"wake {w.get('id')}": w for w in self.scheduler.all_wakes()}
+        once = [f"wake {w.get('id')}" for w in self.scheduler.hand.data]
+        given_up, turns = [], {}
+        for key in self.owed.interrupted():
+            r = self.owed.get(key)
+            r = self.owed.broke(key, datetime.fromisoformat(r["started"]), "the body stopped before it had ended", True,
+                                tries=r.get("tries", 0) + 1, kills=r.get("kills", 0) + 1)
+            loop = key.startswith("wake ") and key not in once         # it may fail as often as it likes, but not do this
+            if r["kills" if loop else "tries"] > len(RETRY_AFTER):
+                given_up.append(key)
+            elif key.startswith("wake "):
+                turns[key.removeprefix("wake ")] = r["at"][11:16]
+        self.scheduler.recover(turns, given_up)
+        for key in given_up:
+            why = f"the body stopped {self.owed.get(key)['tries']} times while it ran"
+            log.error("%s is given up: %s", key, why)
+            what, _, rest = key.partition(" ")
+            if what == "message":
+                with State(self.cfg.state_dir) as db:
+                    rows = [dict(m) for m in db.unanswered() if str(m["update_id"]) == rest]
+                self.give_up_messages(rows, why)
+                continue
+            if what == "drive":
+                name, _, day = rest.rpartition(" ")
+                self.scheduler._mark(name, day, "error", why)
+            self.owed.over([key])
+            self.say_given_up(key, why, wakes.get(key))
 
     def archive_handoff(self, now: datetime, stamp_time: bool = False) -> None:
         hp = self.cfg.home / "memory" / "handoff.md"
@@ -406,19 +675,28 @@ class Body:
 
     def record(self, res, kind: str, label: str, sync_after: bool = True) -> None:
         """Log the breath and its words, then commit the home. A Telegram reply passes sync_after=False and
-        syncs after sending, so a slow sync cannot hold the reply back."""
+        syncs after sending, so a slow sync cannot hold the reply back. The breath has run, so nothing here may
+        raise: its caller would take that for a breath that failed."""
         u = res.usage or {}
-        with State(self.cfg.state_dir) as db:
+        with may_fail("recording the breath"), State(self.cfg.state_dir) as db:
             db.record_breath(started=None, ended=datetime.now().isoformat(timespec="seconds"), kind=kind, label=label,
                              model=res.model, session=res.session_id, ok=int(res.ok),
                              input_tokens=u.get("input_tokens"), cache_read=u.get("cache_read_input_tokens"),
                              cache_create=u.get("cache_creation_input_tokens"), output_tokens=u.get("output_tokens"),
                              cost_usd=res.cost_usd, turns=res.turns, note=None)
+            if (res.raw or {}).get("credential_expires_at"):
+                db.set("signin_ends", res.raw["credential_expires_at"])
         self.postbox_shown()
-        if res.text.strip():
-            daylog.append("Agent", res.text)
+        other = [m for m in res.models if res.asked and not m.startswith(res.asked)]
+        with may_fail("writing the breath to the daily log"):
+            if other:      # a safeguard or an outage can switch the mind partway
+                daylog.append("body", f"{kind} {label} was asked of {res.asked}; {', '.join(other)} wrote "
+                                      f"{'part' if len(other) < len(res.models) else 'all'} of it")
+            if res.text.strip():
+                daylog.append("Agent", res.text)
         if sync_after:
-            self.note_sync(sync.sync_self(self.cfg.home, f"{kind} {label}"))
+            with may_fail("the sync"):
+                self.note_sync(sync.sync_self(self.cfg.home, f"{kind} {label}"))
 
     postbox_state = None       # {"seen": [...], "waiting": [...]}; read from state/postbox.json at the first look
 
@@ -497,6 +775,106 @@ class Body:
         if self.sync_failures == 2 or self.sync_failures % 12 == 0:
             daylog.append("body", f"self sync has failed {self.sync_failures} times in a row: {result[:200]}")
 
+    def flush_unsent(self, at_once: bool = False) -> None:
+        """The replies on their way to Operator: the new one, and any that Telegram would not take before."""
+        if not self.tg:
+            return
+        for how, it in self.outbox.flush(self.tg.send, datetime.now(), at_once):
+            if how == "kept":
+                log.error("send failed: %s; the reply is kept and sent again after %s", it["why"], it["next"][11:16])
+            elif how == "sent":
+                if it["tries"] > 1:
+                    log.info("the reply written %s has reached Operator after %d tries", it["written"], it["tries"])
+                if self.cfg.voice_every_message and not it.get("notice"):    # it is written down as sent: this takes a while
+                    folder = self.cfg.home / "memory" / "telegram" / "media" / "voice-out"
+                    log.info("the voice of it:%s", self.tg.speak(it["text"], None, folder, self.cfg.voice) or " nothing to say")
+            elif it.get("notice"):
+                log.error("Telegram refused the body's own notice (%s): %s", it["why"], it["text"][:200])
+            else:
+                self.outbox.add(f"[body] Telegram won't take the reply Agent wrote at {it['written'][11:16]} ({it['why'][:120]}). "
+                                "Agent's daily log has it.", datetime.now(), notice=True)
+                with may_fail("the daily log"):
+                    daylog.append("body", f"Telegram refused the reply written {it['written'][11:16]} ({it['why']}); it stands in this log")
+
+    def on_failed_reply(self, rows: list[dict], why: str, began: bool) -> None:
+        """The breath answering Operator broke off for a reason of its own. A message is tried again, twice, the last
+        time by itself; then it is closed and he is told, so one message cannot hold up everything after it. Each has
+        its own three: one that came while an older one was failing is not closed with it."""
+        now, spent = datetime.now(), []
+        for m in rows:
+            key = f"message {m['update_id']}"
+            tries = self.owed.get(key).get("tries", 0) + 1
+            if tries > len(REPLY_AGAIN_AFTER):
+                spent.append(m)
+                continue
+            more = {"alone": True} if tries == len(REPLY_AGAIN_AFTER) else {}
+            self.owed.broke(key, now, why, began, tries=tries, **more,
+                            until=stamp(now + timedelta(minutes=REPLY_AGAIN_AFTER[tries - 1])))
+        if spent:
+            self.give_up_messages(spent, why)
+
+    def give_up_messages(self, rows: list[dict], why: str) -> None:
+        self.close([m["update_id"] for m in rows], error=why[:300])
+        with may_fail("the daily log"):
+            daylog.append("body", f"the reply to Operator failed {len(REPLY_AGAIN_AFTER) + 1} times and was given up: {why[:200]}")
+        for m in rows if self.tg else ():
+            words = " ".join(m["text"].split())
+            self.outbox.add(f"[body] Agent's reply to \"{words[:60]}{'…' if len(words) > 60 else ''}\" failed "
+                            f"{len(REPLY_AGAIN_AFTER) + 1} times ({why[:200]}). Your message is in the log; write again and "
+                            "Agent will see both.", datetime.now(), notice=True)
+        with may_fail("telling Operator"):
+            self.flush_unsent(at_once=True)
+
+    def unreachable(self) -> bool:
+        return self.outage is not None and not self.outage.over(datetime.now())
+
+    def on_outage(self, e: OutageError, for_operator: bool = False) -> None:
+        """Claude can't be reached: hold what needs a mind, say so once, and look again (body/outage.py says when)."""
+        first = self.outage is None
+        self.outage = Outage(e.kind, datetime.now(), self.outage)
+        log.warning("Claude can't be reached (%s, try %d): %s", e.kind, self.outage.tries, str(e)[:200].replace("\n", " "))
+        if first:
+            daylog.append("body", f"{PLAIN[e.kind]}; messages, drives and wake-ups wait until it is back")
+        if self.tg and e.kind not in self._outage_told() and (for_operator or e.kind == "signin"):
+            if self.tg.send("[body] " + TELL[e.kind])[0]:
+                self._outage_told(self._outage_told() | {e.kind})
+
+    def _outage_told(self, now: set[str] | None = None) -> set[str]:
+        """The kinds of this outage Operator has had a line about: one each, however they alternate, and over a restart."""
+        if now is None and self.outage_told is None:
+            with State(self.cfg.state_dir) as db:
+                self.outage_told = set((db.get("outage_told") or "").split())
+        elif now is not None and now != self.outage_told:
+            self.outage_told = now
+            with may_fail("keeping what he was told"), State(self.cfg.state_dir) as db:
+                db.set("outage_told", " ".join(sorted(now)))
+        return self.outage_told
+
+    def watch_signin(self, now: datetime) -> None:
+        """A sign-in ends some weeks after the login, and only Operator can renew it. Unannounced, that costs a day."""
+        if in_quiet_hours(self.cfg, now):
+            return
+        with State(self.cfg.state_dir) as db:
+            stamp, told = db.get("signin_ends"), db.get("signin_told")
+        notice = signin_notice(stamp, now)
+        if not notice or f"{stamp} {notice[0]}" in (told, self.signin_told):
+            return
+        text = (f"{notice[1]}. Before that, at the computer, run: claude auth login. If it runs out first, nothing is lost, "
+                "but Agent sleeps until you do.")
+        if self.tg and not self.tg.send("[body] " + text)[0]:
+            return                                  # said again at the next pass
+        self.signin_told = f"{stamp} {notice[0]}"
+        daylog.append("body", text)
+        with State(self.cfg.state_dir) as db:
+            db.set("signin_told", f"{stamp} {notice[0]}")
+
+    def outage_over(self) -> None:
+        if self._outage_told():
+            self._outage_told(set())
+        was, self.outage = self.outage, None
+        if was:
+            daylog.append("body", f"Claude can be reached again ({PLAIN[was.kind]} from {was.since:%m-%d %H:%M})")
+
     def on_cap(self, e: CapError) -> None:
         until = datetime.now() + timedelta(minutes=self.cfg.cap_snooze_min)
         log.warning("usage cap on both minds: %s (hint: %s)", str(e)[:200].replace("\n", " "), e.reset_hint)
@@ -515,7 +893,8 @@ class Body:
     # ---------------------------------------------------------- rotation
     def maybe_rotate_for_new_day(self, now: datetime) -> None:
         s = self.session.state
-        if s.get("id") and s.get("day") and s["day"] != now.date().isoformat() and now.hour >= NEW_DAY_HOUR:
+        if (s.get("id") and s.get("day") and s["day"] != now.date().isoformat() and now.hour >= NEW_DAY_HOUR
+                and not self.owed.waits("late handoff", now)):
             if s.get("breaths", 0) > 0:
                 # give yesterday's Agent the chance to hand off before the session closes
                 try:
@@ -524,8 +903,16 @@ class Body:
                     daylog.append("drive handoff (late)", "yesterday's session is still open; writing the handoff before it closes")
                     res = self._breathe(prompt, kind="drive", label="handoff (late)", effort="medium")
                     self.record(res, "drive", "handoff (late)")
-                except BreathError as e:
-                    log.error("late handoff failed: %s", e)
+                except Exception as e:  # noqa: BLE001
+                    whose = self.whose_fault(["late handoff"], e)
+                    if whose != "own":       # yesterday's session waits for the mind rather than close without a word
+                        if whose == "unknown":
+                            self.set_apart(["late handoff"])
+                        else:
+                            self.on_cap(e) if isinstance(e, CapError) else self.on_outage(e)
+                        return
+                    log.error("the late handoff failed; closing the session without it: %r", e)
+                self.owed.over(["late handoff"])
             self.session.rotate("new day (the nightly handoff did not close the previous session)")
 
     # ---------------------------------------------------------- main
@@ -567,31 +954,49 @@ class Body:
                 self.stop.set()
                 self.wake.set()
 
+    def asleep(self) -> bool:
+        """A usage cap or an outage: nothing that needs a mind can run."""
+        return self.scheduler.snoozed(datetime.now()) or self.unreachable()
+
     def tick(self, now: datetime) -> int:
         """One pass: rotate if a new day, answer the inbox, run due drives with conversation between them."""
         self.heartbeat()
-        self.maybe_rotate_for_new_day(now)
+        with may_fail("catching up with what could not be read or written"):
+            self.catch_up()
+        if not self.asleep():
+            self.maybe_rotate_for_new_day(now)
+        with may_fail("sending what is unsent"):
+            self.flush_unsent()
+        with may_fail("the look at the sign-in"):
+            self.watch_signin(now)
         self.answer_inbox()
         self.apply_proposals()
         if self.stop.is_set():
             return 0
         ran = 0
-        drives = self.scheduler.due(now)
-        for i, d in enumerate(drives):
-            if self.stop.is_set():
-                self.scheduler.restore(drives[i:])
-                break
-            self.conversation_grace()
-            if self.stop.is_set():
-                self.scheduler.restore(drives[i:])
-                break
-            self.run_drive(d)
-            ran += 1
-            if self.stop.is_set():
-                self.scheduler.restore(drives[i + 1:])
-                break
-            self.answer_inbox()
-            self.apply_proposals()   # clerical drives never pass check_requests; an approval still lands here
+        todo = list(self.scheduler.due(now, held=self.unreachable()))
+        if missed := self.scheduler.missed + [f"whatever {name} holds, which could not be understood" for name in store.ASIDE]:
+            self.scheduler.missed = []
+            store.ASIDE.clear()
+            with may_fail("the daily log"):
+                daylog.append("body", "not run: " + "; ".join(missed))
+        try:
+            while todo:
+                self.conversation_grace()
+                if self.stop.is_set():
+                    break
+                if todo[0].needs_model and self.asleep():      # an earlier one in this pass met a cap or an outage
+                    self.scheduler.restore([todo.pop(0)], "the mind can't be reached")
+                    continue
+                self.run_drive(todo.pop(0))      # from here on it is run_drive's to put back
+                ran += 1
+                if self.stop.is_set():
+                    break
+                self.answer_inbox()
+                self.apply_proposals()   # clerical drives never pass check_requests; an approval still lands here
+        finally:
+            if todo:                     # the body is stopping, or something above raised
+                self.scheduler.restore(todo)
         return ran
 
     def run(self, once: bool = False) -> int:
@@ -601,6 +1006,8 @@ class Body:
             log.info("Telegram inbound live (chat %s)", self.cfg.telegram_chat_id)
         elif not self.tg:
             log.warning("Telegram NOT configured: the body can act but not hear or speak on Telegram")
+        with may_fail("picking up what the last body was doing"):
+            self.recover()
         log.info("body up · self %s · housekeeping %s · home %s%s", self.cfg.self_model,
                  self.cfg.housekeeping_model, self.cfg.home, " · ONCE" if once else "")
         if once:

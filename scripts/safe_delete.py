@@ -3,7 +3,7 @@
     <python> C:\\Users\\user\\agent-runtime\\scripts\\safe_delete.py [--dry-run] PATH [PATH ...]
 
 A link is unlinked and its target left alone, wherever it sits in the tree; that is what keeps a lane's
-`.lake/packages` junction from taking main's Mathlib with it. Each PATH is refused if the guard protects
+`.lake/packages` junction from taking the shared packages with it. Each PATH is refused if the guard protects
 it (body/protect.py), judged as written and through any junction above it. Prints what was freed, how
 many links were unlinked, and every error; exit 0 when everything asked for is gone, 1 on errors, 2 if
 any PATH was refused. Long trees are fine: run it detached (tools/detach_run.py) and wake_on its pid.

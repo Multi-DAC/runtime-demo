@@ -81,19 +81,21 @@ def entries_for_day(day: date, pdir: Path | None = None) -> list[tuple[datetime,
     return out
 
 
+def digest_lines(entries: list[tuple[datetime, str, str]]) -> str:
+    """The entries as the digest writes them. A search before the night reads the same text, so a row made by day and
+    the one the night makes are the same row."""
+    return "\n".join(f"**{ts.strftime('%H:%M:%S')}** — {who}: " + re.sub(r"\n{3,}", "\n\n", text) + "\n"
+                     for ts, who, text in entries)
+
+
 def digest_day(day: date, home: Path = HOME, pdir: Path | None = None) -> Path | None:
     entries = entries_for_day(day, pdir)
     if not entries:
         return None
     dest = home / "memory" / "sessions" / f"{day.isoformat()}.md"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    lines = [f"# Session record {day.isoformat()} — what Agent thought and did inside each breath "
-             f"(distilled from Claude Code transcripts; {len(entries)} entries)", ""]
-    for ts, who, text in entries:
-        text = re.sub(r"\n{3,}", "\n\n", text)
-        lines.append(f"**{ts.strftime('%H:%M:%S')}** — {who}: {text}")
-        lines.append("")
-    dest.write_text("\n".join(lines), encoding="utf-8")
+    dest.write_text(f"# Session record {day.isoformat()} — what Agent thought and did inside each breath (distilled from "
+                    f"Claude Code transcripts; {len(entries)} entries)\n\n" + digest_lines(entries), encoding="utf-8")
     return dest
 
 

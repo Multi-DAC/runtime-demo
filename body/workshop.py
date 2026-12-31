@@ -110,6 +110,26 @@ def run_tests(ws: Path, python_bin: str) -> tuple[bool, str]:
     return True, f"{passed} passed"
 
 
+def _blobs(repo: Path, commit: str) -> dict[str, str]:
+    """{path: blob id} of every file in one commit."""
+    return {path: meta.split()[2] for meta, _, path in (n.partition("\t") for n in _names(repo, "ls-tree", "-r", "-z", commit))}
+
+
+def replaces(ws: Path, base: str, rels: list[str]) -> dict[str, list[str]]:
+    """For each file, the versions this change was written on top of: the shared commit's, and any the workshop has
+    committed since (an earlier proposal, say). "" stands for no such file."""
+    _, since = _git(ws, "rev-list", f"{base}..HEAD")
+    trees = [_blobs(ws, c) for c in [base, *since.decode().split()]]
+    return {rel: sorted({t.get(rel, "") for t in trees}) for rel in rels}
+
+
+def moved_on(runtime: Path, known: dict[str, list[str]]) -> list[str]:
+    """The files whose version in the live body is none of those the change was written on top of: copying the
+    change's file over one would undo whatever was applied in between."""
+    live = _blobs(runtime, "HEAD")
+    return [rel for rel, versions in known.items() if live.get(rel, "") not in versions]
+
+
 def package(runtime: Path, python_bin: str, folder: Path, diff_path: Path, ws: Path | None = None) -> dict:
     """Check, test and copy the workshop's changes into a proposal folder. Raises WorkshopError with the reason."""
     ws = ws or WORKSHOP
@@ -133,4 +153,4 @@ def package(runtime: Path, python_bin: str, folder: Path, diff_path: Path, ws: P
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ws / rel, dest)
     diff_path.write_text(_diff(runtime, ws, ch["files"] + ch["deleted"]), encoding="utf-8")
-    return {**ch, "tests": tests}
+    return {**ch, "tests": tests, "replaces": replaces(ws, base.decode().strip(), ch["files"])}

@@ -129,6 +129,37 @@ def skip_oversized(repo: Path, limit: int | None = None) -> str:
     return OVERSIZED + "; ".join(bits) if bits else ""
 
 
+BUSY_RE = re.compile(r"unable to index file '([^']+)'")
+BUSY_TRIES, BUSY_WAIT_S = 3, 2.0
+
+
+def add_all(repo: Path, tries: int = BUSY_TRIES, wait_s: float = BUSY_WAIT_S, sleep=time.sleep) -> tuple[int, str, list[str]]:
+    """`git add -A`, tolerant of files another process is writing at that moment.
+
+    While a background job writes into the self tree, `git add` fails with "unable to index file '<file>': failed to
+    insert into database": git read a file whose size changed under it. Retry a few times (the writer usually finishes in a moment); if the same files still cannot
+    be read, add everything else and leave those out of this commit (they are added at the next sync). Returns
+    (code, output, busy paths left out)."""
+    code, out = _git(repo, "add", "-A")
+    busy: list[str] = []
+    for attempt in range(tries):
+        if code == 0:
+            break
+        found = BUSY_RE.findall(out)
+        if not found:
+            break                                     # some other failure: report it as before
+        sleep(wait_s)
+        if attempt == 0:                              # the writer has usually finished by now: try it all again
+            code, out = _git(repo, "add", "-A")
+            continue
+        busy = sorted(set(busy) | set(found))
+        code, out = _git(repo, "add", "-A", "--", ".", *[f":(exclude,literal){p}" for p in busy])
+    if code == 0 and busy:
+        log.warning("busy skip: left %s out of this commit (being written)", ", ".join(busy[:3]) +
+                    (f" +{len(busy) - 3} more" if len(busy) > 3 else ""))
+    return code, out, busy
+
+
 def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, progress=None) -> str:
     """Stage everything, commit if dirty, push if a remote exists. Returns a one-line summary.
     `progress(step)` is called before each git step (add, credentials, size, status, commit, remote, push)."""
@@ -137,7 +168,7 @@ def commit_and_push(repo: Path, message: str, author_as_agent: bool = True, prog
         return "not a git repo"
     cleared = clear_stale_lock(repo)
     step("add")
-    code, out = _git(repo, "add", "-A")
+    code, out, _busy = add_all(repo)
     if code != 0:                          # a stale index.lock once hid four days behind "nothing new"
         return f"ADD FAILED: {out[-200:]}" + (f" ({cleared})" if cleared else "")
     step("credentials")

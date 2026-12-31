@@ -37,6 +37,8 @@ class Statement:
     cwd: str | None = None                          # where it runs, when that is known
     heredoc: str | None = None
     mode: str = "bash"
+    after_and: bool = False                         # joined to the one before by &&: runs only if that worked
+    guest: bool = False                             # runs inside WSL: its pids are not Windows pids
 
     @property
     def verb(self) -> str:
@@ -76,7 +78,7 @@ class _Scanner:
         self.heredocs: list[tuple[str, bool, int]] = []  # (delimiter, strip tabs, statement index)
 
     def _reset_stmt(self, piped: bool = False) -> None:
-        self.words, self.redirs, self.piped = [], [], piped
+        self.words, self.redirs, self.piped, self.and_ = [], [], piped, False
 
     def _reset_word(self) -> None:
         self.buf, self.pieces, self.piece, self.quoted, self.subst, self.started = [], [], [], False, False, False
@@ -103,7 +105,7 @@ class _Scanner:
             self.redirs.append((self.redir_op, None))
             self.redir_op = None
         if self.words or self.redirs:
-            self.stmts.append(Statement(self.words, self.redirs, self.piped, mode=self.mode))
+            self.stmts.append(Statement(self.words, self.redirs, self.piped, mode=self.mode, after_and=self.and_))
         self._reset_stmt(piped_next)
 
     def _matching(self, j: int, open_: str, close: str) -> int:
@@ -254,6 +256,7 @@ class _Scanner:
                 self.i = k + 1
             elif c == "&" and nxt == "&" or c == "|" and nxt == "|":
                 self.end_stmt()
+                self.and_ = c == "&"
                 self.i += 2
             elif c == "|":
                 self.end_stmt(piped_next=True)
@@ -438,7 +441,7 @@ def _after_cd(st: Statement, cwd: str | None, env: dict) -> str | None:
         return cwd
     if st.verb == "popd":
         return None
-    args = [w for w in st.args if not w.text.startswith("-") or w.text == "-"]
+    args = [w for w in st.args if (not w.text.startswith("-") or w.text == "-") and w.text.lower() != "/d"]
     if not args:
         return env.get("home", [cwd])[0] if st.mode == "bash" else cwd
     if args[0].text == "-":
@@ -450,7 +453,9 @@ def _after_cd(st: Statement, cwd: str | None, env: dict) -> str | None:
 def _inner_commands(st: Statement, env: dict, depth: int) -> list[Statement]:
     """The commands a statement hands to another shell: bash -c '…', powershell -Command '…', cmd /c …,
     iex '…', and a heredoc fed to a shell."""
-    v, args = st.verb, st.args
+    v = st.verb
+    # Single quotes hid $ and % from the outer shell; the inner one expands them, so bring them back.
+    args = [Word(plain(w.text), w.quoted, w.subst, [plain(p) for p in w.pieces]) for w in st.args]
     if v in SHELLS_BASH:
         for k, w in enumerate(args):
             if re.fullmatch(r"-[a-z]*c[a-z]*", w.text) and k + 1 < len(args):
@@ -469,6 +474,19 @@ def _inner_commands(st: Statement, env: dict, depth: int) -> list[Statement]:
         for k, w in enumerate(args):
             if w.text.lower() in ("/c", "/k", "//c", "//k"):      # Git Bash doubles the slash
                 return parse(" ".join(x.text for x in args[k + 1:]), "cmd", st.cwd, env, depth + 1)
+    if v == "wsl":                                    # Windows paths are /mnt/c there, and ~ is not this profile
+        k = 0
+        while k < len(args) and args[k].text.startswith("-"):
+            k += 2 if args[k].text in ("-d", "--distribution", "-u", "--user", "--cd") else 1
+        env2 = {**env, "home": [r"\\wsl\home"]}
+        rest = args[k:]
+        if rest and verb_of(rest[0].text) in SHELLS_BASH:
+            inner = _inner_commands(Statement(rest, cwd=st.cwd, heredoc=st.heredoc), env2, depth + 1)
+        else:
+            inner = parse(" ".join(x.text for x in rest), "bash", st.cwd, env2, depth + 1) if rest else []
+        for x in inner:
+            x.guest = True
+        return inner
     if v in ("iex", "invoke-expression") and args:
         return parse(args[0].text, "ps", st.cwd, env, depth + 1)
     return []
@@ -536,6 +554,8 @@ def to_windows(text: str, cwd: str | None, env: dict) -> str | None:
     profile = env.get("home", [r"C:\Users\user"])[0]
     if t == "~" or t.startswith(("~/", "~\\")):
         t = profile + t[1:]
+    if re.match(r"^/mnt/[a-zA-Z](/|$)", t):               # WSL's spelling of a drive
+        t = t[4:]
     m = re.match(r"^/([a-zA-Z])(/|$)", t)
     if m:
         t = f"{m.group(1).upper()}:\\" + t[3:]
@@ -553,12 +573,18 @@ def to_windows(text: str, cwd: str | None, env: dict) -> str | None:
     return ntpath.normpath(ntpath.join(cwd, t))
 
 
+def _braces(word: Word) -> list[str]:
+    """~/{a,b}/x is two paths. Only a bare word with one brace list; anything else is left as it is."""
+    m = None if word.quoted else re.fullmatch(r"([^{}]*)\{([^{}]*,[^{}]*)\}([^{}]*)", word.text)
+    return [m.group(1) + x + m.group(3) for x in m.group(2).split(",")] if m else word.pieces or [word.text]
+
+
 def resolve(word: Word, cwd: str | None, env: dict) -> list[str] | None:
     """Every path a word can name, or None when the guard cannot know it."""
     if word.subst:
         return None
     out = []
-    for piece in word.pieces or [word.text]:
+    for piece in _braces(word):
         vals = expand(piece, env)
         if vals is None:
             return None

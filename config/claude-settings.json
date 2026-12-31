@@ -4,7 +4,7 @@
   "env": {
     "PYTHONUTF8": "1",
     "PYTHONIOENCODING": "utf-8",
-    "CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-5"
+    "CLAUDE_CODE_SUBAGENT_MODEL": "claude-opus-5-6"
   },
   "hooks": {
     "SessionStart": [
