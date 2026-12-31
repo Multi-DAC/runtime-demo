@@ -61,6 +61,10 @@ class Drive:
         would only show when the drive is due is refused here, with a ValueError that says what is wrong."""
         if not isinstance(d, dict):
             raise ValueError("it is not an object with a name and a time")
+        try:
+            json.dumps(d, ensure_ascii=False).encode()
+        except UnicodeEncodeError:
+            raise ValueError("it holds half a character, such as one part of an emoji") from None
         kind, days, dom = d.get("kind", "self"), d.get("days", [0, 1, 2, 3, 4, 5, 6]), d.get("dom")
         for wrong, why in (
                 (not isinstance(d.get("name"), str) or not d["name"].strip(), "it has no name"),
@@ -120,7 +124,7 @@ class Scheduler:
             if not mtimes.get(f):
                 continue
             try:
-                rows = json.loads(f.read_text(encoding="utf-8"))
+                rows = json.loads(f.read_text(encoding="utf-8-sig"))
                 if not isinstance(rows, list):
                     raise ValueError("it has to be a list: [ {...}, {...} ]")
                 for k, d in enumerate(rows, 1):
@@ -128,7 +132,7 @@ class Scheduler:
                         drive = Drive.from_dict(d)
                     except (KeyError, ValueError, TypeError, AttributeError) as e:
                         name = d.get("name") if isinstance(d, dict) else None
-                        left_out(f, f"the drive {str(name or f'number {k}')[:60]!r} is left out: {str(e)[:200]}")
+                        left_out(f, f"the drive {ascii(name) if not str(name).isprintable() else repr(str(name or f'number {k}')[:60])} is left out: {str(e)[:200]}")
                         continue
                     if drive.kind == "script" and f != self.drives_files[0] and not self._bodys_own(drive):
                         self.missed.append(f"{drive.name} in {f}: only the body's own scripts can be drives of the kind script, since the body "

@@ -365,6 +365,10 @@ class _Scanner:
             elif c == "&":
                 self.end_stmt()
                 self.i += 1
+            elif c == "(" and bash and self.buf and self.buf[-1] in tuple("!?*+@") and any(w.text not in PREFIXES for w in self.words):
+                k = self._matching(self.i + 1)               # rm -rf !(this|that)
+                self._literal_or_nested(s[self.i + 1:k]) if "$(" in s[self.i:k] or "`" in s[self.i:k] else self._add(s[self.i:k + 1])
+                self.i = k + 1
             elif c == "(" and ps and (self.started or self.words):
                 k = self._matching(self.i + 1)
                 self._literal_or_nested(s[self.i + 1:k])
@@ -866,11 +870,14 @@ def _to_windows(t: str, cwd: str | None, env: dict) -> str | None:
 
 def _braces(text: str, limit: int = 64) -> list[str]:
     """~/{a,b}/x is two paths, and so on inwards and to the right. [] when there is none to open. Raises OverflowError when they are too many."""
-    m = re.search(r"\{([^{}]*,[^{}]*)\}|\{(\d{1,4})\.\.(\d{1,4})\}", text)
+    m = re.search(r"\{([^{}]*,[^{}]*)\}|\{(\d{1,4}|[A-Za-z])\.\.(\d{1,4}|[A-Za-z])(?:\.\.\d+)?\}", text)
     if not m:
         return []
     if m.group(1) is not None:
         parts = m.group(1).split(",")
+    elif not (m.group(2) + m.group(3)).isdigit():
+        a, b = sorted(map(ord, (m.group(2)[0], m.group(3)[0])))
+        parts = [chr(n) for n in range(a, b + 1)]
     else:
         a, b = int(m.group(2)), int(m.group(3))
         parts = [str(n) for n in range(min(a, b), min(max(a, b), min(a, b) + limit) + 1)]
@@ -900,7 +907,7 @@ def resolve(word: Word, cwd: str | None, env: dict) -> list[str] | None:
         if vals is None:
             return None
         for v in vals:
-            p = to_path(v, cwd, env)
+            p = to_path(re.sub(r"\[[\^!]?[^\]\[]*(?:\[:\w+:\][^\]\[]*)+\]", "?", v), cwd, env)           # [[:alpha:]] is one of many, and so is ?
             if p is None:
                 return None
             out.append(plain(p))
@@ -908,7 +915,7 @@ def resolve(word: Word, cwd: str | None, env: dict) -> list[str] | None:
 
 
 def has_glob(text: str) -> bool:
-    return bool(re.search(r"[*?]|\[[^\]/\\]+\]", text))
+    return bool(re.search(r"[*?]|\[[^\]/\\]+\]|[!@+]\(", text))
 
 
 def glob_prefix(path: str) -> str:

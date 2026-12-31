@@ -423,9 +423,99 @@ def test_a_key_in_a_commit_of_the_agents_own_is_not_pushed():
     assert "PUSH FAILED: not tried" in said and "notes.md (github token)" in said and key not in said, said
     assert subprocess.run([GIT, "-C", str(away), "rev-parse", "HEAD"], capture_output=True).stdout.decode() == was
     [back] = re.findall(r"`git (reset --soft \S+)`", said)                      # what it says to do about it works
+    run("branch", "keep")
     run(*back.split())
     assert sync.commit_and_push(home, "body").startswith("committed and pushed")
     assert key.encode() not in subprocess.run([GIT, "-C", str(away), "log", "-p"], capture_output=True).stdout
+
+
+def test_a_key_in_a_message_or_a_name_is_not_pushed_either():
+    key = "ghp_" + "Ab1" * 12
+    for named, how in (("the message of a commit", ("--allow-empty", "-m", f"with {key}")), ("the name of a file", ("-m", "x"))):
+        home, away = _with_remote()
+        run = lambda *a, at=home: subprocess.run([GIT, "-C", str(at), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True).stdout.decode()  # noqa: E731
+        if "file" in named:
+            (home / f"{key}.md").write_text("x\n", encoding="utf-8")
+            run("add", "-A")
+        run("commit", "-q", *how)
+        said = sync.push_if_ahead(home)
+        assert "not pushed" in said and named in said and key not in said, said
+        run("config", sync.PASSED, "HEAD")                                    # a person says that it is all right
+        assert sync.push_if_ahead(home) == "pushed 1 commit(s)"
+    home, away = _with_remote()
+    run("tag", "-a", "v1", "-m", key, at=home)
+    run("config", "push.followTags", "true", at=home)
+    (home / "a.md").write_text("x\n", encoding="utf-8")
+    assert sync.commit_and_push(home, "body").startswith("committed and pushed") and run("tag", at=away) == ""
+
+
+def test_a_branch_is_not_pushed_into_one_of_another_name():
+    home, away = _with_remote()
+    run = lambda *a, at=home: subprocess.run([GIT, "-C", str(at), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True).stdout.decode().strip()  # noqa: E731
+    main = run("symbolic-ref", "--short", "HEAD")
+    was, there = run("rev-parse", "HEAD"), lambda name: subprocess.run([GIT, "-C", str(away), "rev-parse", "-q", "--verify", f"refs/heads/{name}"], capture_output=True, text=True).stdout.strip()
+    for how in ("--track", "--no-track"):
+        name = f"fix{how}"
+        run("checkout", "-q", "-b", name, how, f"origin/{main}")
+        run("commit", "-q", "--allow-empty", "-m", "not reviewed")
+        said = sync.push_if_ahead(home), sync.commit_and_push(home, "x")
+        assert there(main) == was, said
+        assert ("another name" in said[0]) == (how == "--track") and there(name) == ("" if how == "--track" else run("rev-parse", "HEAD")), said
+    run("checkout", "-q", "-b", "local", "--track", main)                     # follows a branch in here, and must not move it
+    run("commit", "-q", "--allow-empty", "-m", "y")
+    sync.push_if_ahead(home)
+    assert run("rev-parse", main) == was == there(main)
+    run("checkout", "-q", "fix--track")
+    run("config", "push.default", "upstream")                                 # they want it so
+    assert sync.push_if_ahead(home) == "pushed 1 commit(s)" and there(main) == run("rev-parse", "HEAD")
+
+
+def test_only_the_commit_that_was_looked_at_is_pushed():
+    home, away = _with_remote()
+    run = lambda *a: subprocess.run([GIT, "-C", str(home), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True).stdout.decode().strip()  # noqa: E731
+    run("commit", "-q", "--allow-empty", "-m", "one")
+    looked, real = run("rev-parse", "HEAD"), sync.in_outgoing
+
+    def look(*a):
+        found = real(*a)
+        run("commit", "-q", "--allow-empty", "-m", "made in between")
+        return found
+    with mock.patch.object(sync, "in_outgoing", look):
+        assert sync.push(home)[0]
+    assert subprocess.run([GIT, "-C", str(away), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() == looked
+    assert sync.push_if_ahead(home) == "pushed 1 commit(s)"
+
+
+def test_what_a_forks_parent_shows_to_everyone_is_no_secret():
+    parent, _ = _with_remote()
+    home, away = _with_remote()
+    run = lambda *a, at=home: subprocess.run([GIT, "-C", str(at), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True).stdout.decode().strip()  # noqa: E731
+    (parent / "server.key").write_text("-----BEGIN " + "PRIVATE KEY-----\n" + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n" * 8 + "-----END " + "PRIVATE KEY-----\n", encoding="utf-8")
+    run("add", "-A", at=parent)
+    run("commit", "-q", "-m", "a key for the tests", at=parent)
+    run("remote", "add", "upstream", str(parent))
+    run("fetch", "-q", "upstream")
+    run("merge", "-q", "--allow-unrelated-histories", "-s", "recursive", "-X", "theirs", "-m", "in", f"upstream/{run('symbolic-ref', '--short', 'HEAD', at=parent)}")
+    asked = lambda repo, remote="": ["https://example.com/parent"] if remote == "upstream" else []              # noqa: E731
+    with mock.patch.object(sync, "_addresses", asked), mock.patch.object(sync, "_open", lambda repo, at: False):
+        assert "server.key (private key)" in sync.push(home)[1]
+    with mock.patch.object(sync, "_addresses", asked), mock.patch.object(sync, "_open", lambda repo, at: True), mock.patch.dict(os.environ, {"AGENT_PUSH_IN_PUBLIC": "1"}):
+        assert sync.push(home)[0]
+
+
+def test_an_old_repository_with_a_new_remote_is_told_something_that_works():
+    home, away = _runtime(), Path(tempfile.mkdtemp())
+    run = lambda *a: subprocess.run([GIT, "-C", str(home), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True).stdout.decode()  # noqa: E731
+    (home / "old.md").write_text("ghp_" + "Ab1" * 12 + "\n", encoding="utf-8")
+    run("add", "-A")
+    run("commit", "-q", "-m", "years ago")
+    subprocess.run([GIT, "init", "-q", "--bare", str(away)], check=True)
+    run("remote", "add", "origin", str(away))
+    said = sync.push(home)[1]
+    assert "old.md (github token)" in said and "reset --soft" not in said, said
+    [pass_] = re.findall(r"`git (config \S+ \w+)`", said)
+    run(*pass_.split())
+    assert sync.push(home)[0] and run("rev-parse", "@{u}") == run("rev-parse", "HEAD")
 
 
 def test_what_a_repository_is_pushed_to_is_what_is_looked_at():
@@ -563,6 +653,47 @@ def test_an_original_that_can_not_be_put_back_at_once_is_tried_again():
         [(got, ok, detail, restart)] = go()
         assert not ok and "originals are back" in detail and guard.read_text() == "old\n" and restart is not by_the_starter
         assert go() == [] and not list((cfg.state_dir / "applying").iterdir())
+
+
+def test_the_supervisor_finds_the_state_folder_as_the_body_does():
+    d = Path(tempfile.mkdtemp())
+    for line, at in (("AGENT_STATE_DIR=/x/y", "/x/y"), ('  export AGENT_STATE_DIR = "/x/a b"  # here', "/x/a b"), ("AGENT_STATE_DIR=/x/y # c", "/x/y"), ("AGENT_STATE_DIR=", ""), ("#AGENT_STATE_DIR=/x", "")):
+        (d / ".env").write_text(f"A=1\n{line}\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"AGENT_STATE_DIR": ""}):
+            m = _start_script(mock.Mock())
+            m.RUNTIME = d
+            assert m._state() == (Path(at) if at else d / "state"), line
+            assert paths._read(d / ".env").get("AGENT_STATE_DIR", "") == at, line
+        with mock.patch.dict(os.environ, {"AGENT_STATE_DIR": "/first"}):
+            assert m._state() == Path("/first")
+
+
+def test_what_was_tested_is_told_of_even_when_the_body_ends_after_the_commit():
+    class Dead(BaseException):
+        pass
+    cfg, pid, told, go = _approved("pass")
+    with mock.patch.object(apply, "_finish", mock.Mock(side_effect=Dead)):
+        try:
+            go()
+        except Dead:
+            pass
+    assert [r[:2] for r in go()] == [(pid, True)] and proposals.find(cfg.home, pid).parent.name == "applied" and len(told) == 1
+    log = subprocess.run([GIT, "-C", str(cfg.runtime), "log", "--format=%s"], capture_output=True, text=True).stdout
+    assert log.count(pid) == 1 and go() == [] and not list((cfg.state_dir / "applying").iterdir())
+
+
+def test_a_note_that_can_not_be_read_loses_no_original():
+    cfg, pid, told, go = _approved("pass")
+    room = cfg.state_dir / "applying" / "x"
+    (room / "backup" / "hooks").mkdir(parents=True)
+    (room / "backup" / "hooks" / "guard.py").write_text("old\n", encoding="utf-8")
+    (room / "undo.json").write_text("", encoding="utf-8")
+    said = []
+    _start_script(cfg).undo_what_was_not_tested(said.append)
+    assert "could not be undone" in said[0]
+    go()
+    [kept] = cfg.state_dir.glob("not-understood-*/backup/hooks/guard.py")
+    assert kept.read_text() == "old\n" and "can't be read" in told[0] and str(kept.parent.parent) in told[0]
 
 
 def test_half_of_a_change_is_never_committed():

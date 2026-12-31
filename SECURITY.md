@@ -35,7 +35,7 @@ The guard refuses commands and file tools that open the keys. A script could sti
 
 What the agent writes is committed after every breath. Before each commit the runtime looks through it. A file whose purpose is to hold a credential is left out, and so is a file that can't be cleaned, such as an archive with one of the body's own keys in it. In an ordinary text, one of the body's keys, a private key or a token in its maker's exact form is taken out of what is committed. What only looks like one is reported. If this look fails, nothing is committed.
 
-The agent can make commits too, and nothing looks at those as they are made. So before each push the runtime looks through every commit that the other side doesn't have yet. If one holds a credential, nothing is pushed, and it says which file and what to do. A repository that anyone can read is not pushed to, unless you allow it. What the agent pushes with a `git push` of its own goes past both of these.
+The agent can make commits too, and nothing looks at those as they are made. So before each push the runtime looks through every commit that the other side doesn't have yet. If one holds a credential, in a file, a file's name or its message, nothing is pushed, and it says where and what to do. (`git config agent.passed <commit>` lets through what you have looked at yourself.) A repository that anyone can read is not pushed to, unless you allow it. What the agent pushes with a `git push` of its own goes past both of these.
 
 ## Who else sees what
 

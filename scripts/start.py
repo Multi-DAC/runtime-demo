@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -20,7 +21,24 @@ import time
 from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parent.parent
-STATE = Path(os.environ.get("AGENT_STATE_DIR") or RUNTIME / "state")
+
+
+LINE = r"""\s*(?:export\s+)?AGENT_STATE_DIR\s*=\s*(?:(["'])(.*?)\1\s*(?:\#.*)?|(.*?)(?:\s+\#.*)?|\#.*)\s*"""
+
+
+def _state() -> Path:
+    """As body/paths.py has it: the environment, then the .env."""
+    at = os.environ.get("AGENT_STATE_DIR", "")
+    try:
+        for line in (RUNTIME / ".env").read_text(encoding="utf-8-sig", errors="replace").splitlines() if not at else ():
+            if m := re.fullmatch(LINE, line):
+                at = (m[2] if m[1] else m[3] or "").strip()
+    except OSError:
+        pass
+    return Path(at) if at else RUNTIME / "state"
+
+
+STATE = _state()
 CONSOLE = STATE / "console.log"
 KEEP = 5_000_000
 WAITS, MOST, WELL_S = (10, 10, 60, 60, 60, 300), 10, 1800
