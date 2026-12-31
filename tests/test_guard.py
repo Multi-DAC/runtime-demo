@@ -153,7 +153,7 @@ def test_a_guard_that_takes_too_long_says_no_by_itself():
     assert p.returncode == 2 and b"was not done with it" in p.stderr and time.monotonic() - t < 15, p
 
 
-@only(WINDOWS)
+@only("windows")
 def test_the_guard_never_asks_another_computer():
     """Windows signs in to any name it is asked about, and in a command such a name may be a piece of some text."""
     asked = []

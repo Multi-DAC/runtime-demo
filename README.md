@@ -98,7 +98,7 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `scripts/start.py` | Supervisor: restarts on crash with capped backoff |
 | `scripts/pilot_light.py` | Watchdog, started by the system every five minutes: restarts a dead or hung process |
 | `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
-| `tests/` | 315 unit tests that need no model and no network |
+| `tests/` | 316 unit tests that need no model and no network |
 
 ## Design points
 
