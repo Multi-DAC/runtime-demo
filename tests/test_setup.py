@@ -23,6 +23,21 @@ from here import WINDOWS, program  # noqa: E402
 spec = importlib.util.spec_from_file_location("setup_script", RUNTIME / "scripts" / "setup.py")
 S = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(S)
+BARE = """
+import importlib.util, os, subprocess, sys
+spec = importlib.util.spec_from_file_location("setup_script", sys.argv[1])
+S = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(S)
+ran = []
+S.VENV, S.PY = S.Path(sys.argv[2], "venv"), S.Path(sys.argv[2], "venv", "python")
+def call(args, **k):
+    env = k.get("env") or os.environ
+    ran.append((" ".join(map(str, args[1:4])), "TELEGRAM_BOT_TOKEN" in env))
+    return 0
+S.subprocess.call = call
+S.sys.exit = lambda code=0: None
+print(S.main(["--auto", "--set", "understood=yes"]), ran, sorted(m for m in ("httpx", "mcp") if m in sys.modules))
+"""
 TOKEN = "123456789:" + "AAbbCCddEEffGGhhIIjjKKllMMnnOOppQQr"
 
 
@@ -287,3 +302,14 @@ def test_packages_are_pinned_and_put_in_once():
         pins = [ln for ln in text.splitlines() if ln and ln[0].isalnum()]
         assert pins and all("==" in ln for ln in pins) and text.count("--hash=sha256:") >= len(pins), f
     assert S.main(["--set", "x"]) == 2
+
+
+def test_the_first_steps_need_nothing_but_python():
+    """Before the packages are in: Python alone, started from another folder, with nothing of the runtime on its path."""
+    d = Path(tempfile.mkdtemp())
+    (d / "venv").mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_", "PYTHONPATH"))} | {"TELEGRAM_BOT_TOKEN": TOKEN, "AGENT_ENV_FILE": str(d / ".env"), "AGENT_KEYS_FILE": str(d / "k.env")}
+    p = subprocess.run([sys.executable, "-S", "-c", BARE, str(RUNTIME / "scripts" / "setup.py"), str(d)], cwd=d, env=env, capture_output=True, text=True, encoding="utf-8")
+    assert p.returncode == 0, p.stderr[-900:]
+    last = p.stdout.strip().splitlines()[-1]
+    assert last.startswith("0 [") and "-m pip" in last and "-m pip --disable-pip-version-check', True" not in last and last.endswith("[]"), p.stdout[-900:]

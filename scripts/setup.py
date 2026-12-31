@@ -145,7 +145,7 @@ def packages(ask: Asker) -> None:
             had = {h for h in had if not h.startswith(part + ":")} | {mark}
             done.write_text("\n".join(sorted(had)) + "\n")
     if "recall" in want and os.name == "nt" and shutil.which("nvidia-smi"):
-        print("HINT  To search on your NVIDIA card, put its build of PyTorch in by hand (README, \"Search by meaning\").")
+        print("HINT  To search on your NVIDIA card, put its build of PyTorch in by hand (README, \"Searching memory by meaning\").")
 
 
 def _part_of(had: set[str], part: str) -> bool:
@@ -595,11 +595,11 @@ def main(argv: list[str]) -> int:
             return 0 if argv[k] in ("-h", "--help") else 2
         k += 1
     ask = Asker(given, auto)
+    sys.path.insert(0, str(RUNTIME))         # some of the body is asked before there is anything but Python itself: that part needs no packages
     try:
         if Path(sys.prefix).resolve() != VENV.resolve():         # not yet the runtime's own Python
             packages(ask)
             return subprocess.call([str(PY), str(Path(__file__).resolve()), *argv])
-        sys.path.insert(0, str(RUNTIME))
         return only_the_key(ask) if key else steps(ask)
     except Stop as e:
         print(f"\nSTOPPED  {e}")
