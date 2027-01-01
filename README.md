@@ -6,7 +6,7 @@ You talk to it where you already are: Telegram, Discord, Slack, Matrix, Signal, 
 
 The model behind the agent can be changed. The runtime drives the command-line program of a coding agent (Claude Code, Google's Antigravity CLI and others), and everything it knows about such a program is in one file. It can also do without one, and talk to a model's API or to a model on your own computer. Whatever the runtime adds to help a model along can be switched off for a model that no longer needs it, and a trial says which that is ([docs/PARTS.md](docs/PARTS.md)).
 
-It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. It is published for reference. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
+It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
 
 About 20,900 lines of Python in 95 files, and 440 unit tests.
 
@@ -156,4 +156,10 @@ Without anything more, memory is searched by words. The setup offers to add sear
 
 ## Status
 
-Reference only. Issues and pull requests are not accepted, and no licence is granted.
+Not released yet. What has been run for real, and what has only been tested against stand-ins, is said at each engine and each channel above and in [docs/CHANNELS.md](docs/CHANNELS.md).
+
+If you miss something, such as a channel that isn't there, ask for it in an issue. Pull requests are not accepted for now.
+
+## Licence
+
+Copyright 2026 Clayton Schnell. [Apache License 2.0](LICENSE): you may use it, change it and pass it on, and there is no warranty. The libraries and models that the setup fetches have licences of their own.
