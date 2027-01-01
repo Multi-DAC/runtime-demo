@@ -184,6 +184,24 @@ def forget(item_id: str, reason: str = "") -> str:
 
 
 @mcp.tool()
+def keep_skill(name: str, when: str = "", steps: str = "", done: str = "") -> str:
+    """Keep how something is done as a skill, so that it need not be worked out again. For work that will come back and that cost something to find
+    out: an order that matters, a path, a flag or a name one has to know, what fails first. Not for what you would do right anyway.
+    `name` like weekly-report. `when`: what it does and when to open it, in the words in which the need comes up; of a skill you see nothing else
+    until you open it. `steps`: what to do, in order, with exact commands and paths, what goes wrong, and how you see that it worked.
+    `done`: when you did this and how it went; steps written before the work has been done once are a guess, and are not kept.
+    What is the same each time belongs into a script: put it into the skill's folder, and run it from there once.
+    A draft of the clerk's is taken by its name alone. To change a skill, edit its file; to put one away, move its folder to tools/skills-aside/."""
+    from body import paths, skills
+    try:
+        kept, look = skills.keep(paths.home(), name, when, steps, done)
+    except skills.No as e:
+        return f"Not kept: {e}."
+    _daylog("Agent (skill)", f"{kept.name}: {kept.when}")
+    return f"Kept as {kept.file}. You see it in your list from the next breath on." + (f"\n{look}" if look else "")
+
+
+@mcp.tool()
 def screenshot() -> str:
     """Look at the screen: captures every monitor to a PNG under the body's state folder and returns the
     path, which you can open with your file reader. Ephemeral; copy it into your home if you want to keep it.
@@ -210,18 +228,14 @@ MINDS = ENGINE.minds
     or 'default' to return to the body's setting. Subagents are unaffected (you name their model when you
     spawn them). Housekeeping processes are not you and are not affected.""")
 def set_model(mind: str) -> str:
+    from body import settings
     from body.config import load
     cfg = load()
-    p = cfg.state_dir / "model.json"
-    m = mind.strip().lower()
-    if m in ("default", "", "auto"):
-        p.unlink(missing_ok=True)
-        return f"Back to the body's default ({cfg.self_model})."
-    if MINDS and m not in MINDS:
-        return f"Unknown mind {mind!r}; choose {', '.join(MINDS)}, or default."
-    name = MINDS.get(m, mind.strip())
-    p.write_text(json.dumps({"model": name, "engine": ENGINE.name, "set_at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
-    return f"Your breaths use {name} from the next one on."
+    try:
+        name = settings.choose_mind(cfg.state_dir, ENGINE, mind)
+    except settings.Unfit as e:
+        return f"{e}."
+    return f"Your breaths use {name} from the next one on." if name else f"Back to the body's default ({cfg.self_model})."
 
 
 def _speech(text: str) -> str:
@@ -578,24 +592,17 @@ def restart_body(reason: str) -> str:
     return "Restart queued: this breath finishes normally, then the body exits and the supervisor restarts it."
 
 
-EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
-
-
 @mcp.tool()
 def set_effort(level: str) -> str:
     """Choose how much thinking your breaths get from now on: low, medium, high, xhigh, max, or 'default'
     to go back to the body's per-drive settings. Takes effect from the next breath and stays until changed."""
+    from body import settings
     from body.config import load
-    cfg = load()
-    p = cfg.state_dir / "effort.json"
-    level = level.strip().lower()
-    if level in ("default", "auto", ""):
-        p.unlink(missing_ok=True)
-        return "Effort preference cleared; drives use their configured levels (conversation xhigh, drives high)."
-    if level not in EFFORT_LEVELS:
-        return f"Unknown level {level!r}. Choose one of {', '.join(EFFORT_LEVELS)} or 'default'."
-    p.write_text(json.dumps({"level": level, "set_at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
-    return f"Effort set to {level} from the next breath on."
+    try:
+        now = settings.choose_effort(load().state_dir, level)
+    except settings.Unfit as e:
+        return f"{e}."
+    return f"Effort set to {now} from the next breath on." if now else "Effort preference cleared; drives use their configured levels (conversation xhigh, drives high)."
 
 
 @mcp.tool()
@@ -708,11 +715,12 @@ def body_status() -> str:
             pass
     else:
         lines.append(f"mind: {cfg.self_model} (body default; fallback {cfg.fallback_model})")
-    drafts = cfg.home / "tools" / "skill-drafts"
-    if drafts.exists():
-        n = len([p for p in drafts.iterdir() if p.is_dir() and (p / "SKILL.md").exists()])
-        if n:
-            lines.append(f"skill drafts awaiting your review: {n} in tools/skill-drafts/ (move the ones you want into {ENGINE.skills_dir}/)")
+    try:
+        from body import skills
+        if said := skills.in_a_line(cfg.home, cfg.state_dir):
+            lines.append(said)
+    except OSError as e:
+        lines.append(f"skills: unreadable ({e})")
     ep = cfg.state_dir / "effort.json"
     if ep.exists():
         try:
@@ -724,6 +732,10 @@ def body_status() -> str:
     st = index.stats()
     lines.append("index: " + (", ".join(f"{k}={v}" for k, v in st.items()) if st.get("built") else "NOT BUILT"))
     lines.append(f"channels to Operator: {', '.join(cfg.channels) or 'none'}")
+    from body import orders, settings
+    quiet, most = settings.quiet_hours((cfg.quiet_start, cfg.quiet_end)), orders.limit()
+    lines.append(f"Operator's to set, {'on the page under Settings' if 'page' in cfg.channels else 'in .env or with the setup'}: tokens a day "
+                 f"{f'{most:,}' if most else 'without limit'}; no reminder of an ending sign-in from {quiet[0]}:00 to {quiet[1]}:00")
     try:
         from body.state import State
         with State(cfg.state_dir) as db:

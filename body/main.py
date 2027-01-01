@@ -31,7 +31,7 @@ _BODY = Path(__file__).resolve().parent
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != _BODY]
 sys.path.insert(0, str(RUNTIME))
 
-from body import approvals, channels, daylog, housekeeping, orders, parts, paths, procs, proposals, store, sync  # noqa: E402
+from body import approvals, boot, channels, daylog, housekeeping, orders, parts, paths, procs, proposals, settings, store, sync  # noqa: E402
 from body.channels import Channel, Channels, Heard  # noqa: E402
 from body.config import Config, load  # noqa: E402
 from body.machine import only_mine  # noqa: E402
@@ -154,8 +154,9 @@ def may_fail(what: str):
 
 
 def in_quiet_hours(cfg: Config, now: datetime) -> bool:
-    h = now.hour
-    return h >= cfg.quiet_start or h < cfg.quiet_end
+    """Asked anew each time, for they can be set on the page while the body runs."""
+    (start, end), h = settings.quiet_hours((cfg.quiet_start, cfg.quiet_end)), now.hour
+    return start <= h < end if start <= end else h >= start or h < end
 
 
 class Halted(BreathError):
@@ -239,19 +240,11 @@ class Body:
             log.exception("memory watch failed")
 
     def _effort_pref(self) -> str | None:
-        p = self.cfg.state_dir / "effort.json"
-        try:
-            return json.loads(p.read_text(encoding="utf-8")).get("level") if p.exists() else None
-        except (OSError, ValueError):
-            return None
+        return settings.chosen(self.cfg.state_dir, "effort").get("level")
 
     def _model_pref(self) -> str | None:
-        p = self.cfg.state_dir / "model.json"
-        try:
-            row = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-            return row.get("model") if row.get("engine", "claude_code") == self.session.engine.name else None
-        except (OSError, ValueError):
-            return None
+        row = settings.chosen(self.cfg.state_dir, "model")
+        return row.get("model") if row.get("engine", "claude_code") == self.session.engine.name else None
 
     def _new_messages(self, known: set[int]) -> tuple[list[dict], bool]:
         """Operator's unanswered messages the running breath has not been handed, and whether a burst has finished."""
@@ -463,12 +456,14 @@ class Body:
         """A channel can stop hearing while it still speaks, and Operator would wait for an answer that never comes."""
         if ch.inbound_ok_again:
             ch.inbound_ok_again = False
+            self._note_trouble(ch, "")
             log.info("%s can be heard again", ch.label)
             daylog.append("body", f"{ch.label} can be heard again")
             self.channels.send(f"[body] {ch.label} is working again.", ch.name)
         description, ch.inbound_fault = ch.inbound_fault, None
         if not description:
             return
+        self._note_trouble(ch, description)
         log.error("nothing comes in from %s: %s", ch.label, description)
         daylog.append("body", f"nothing comes in from {ch.label}: {description}")
         now, last = datetime.now(), self.last_inbound_notice.get(ch.name)
@@ -479,9 +474,15 @@ class Body:
             daylog.append("body", done)
         self.channels.send(f"[body] I am not receiving {ch.label} messages — {description} {done or 'Anything you send there is not reaching me.'}", ch.name)
 
+    def _note_trouble(self, ch: Channel, why: str) -> None:
+        """For the page, where Operator looks when another channel is silent."""
+        with may_fail("noting how a channel is"), State(self.cfg.state_dir) as db:
+            db.set(f"trouble {ch.name}", why)
+
     def listen_loop(self, ch: Channel) -> None:
         """A thread for each channel. Its mark says how far what came is in; None: whatever the channel still holds."""
         mark, troubles, key = None, 0, f"heard {ch.name}"
+        self._note_trouble(ch, "")
         with may_fail(f"reading how far {ch.label}'s messages were taken in"), State(self.cfg.state_dir) as db:
             mark = db.get(key) or (db.get("tg_offset") if ch.name == "telegram" else None) or None      # the last: from when there was only Telegram
         while not self.stop.is_set():
@@ -831,6 +832,8 @@ class Body:
                 self.archive_handoff(now)
             self.note_postbox()
             prompt = f"{header(now, 'drive: ' + d.name)}\n\n{d.prompt.strip()}" + (f"\n\n{found}" if found else "")
+            if d.rotate_after:
+                prompt = boot.last_words(prompt)
             daylog.append(f"drive {d.name}", d.prompt.strip()[:400])
             self.owed.start([d.key], now)
             res = self._breathe(prompt, kind="drive", label=d.name, effort=d.effort)
@@ -896,6 +899,18 @@ class Body:
             for k in kept:
                 k.late = False
             self.recover()
+
+    def greet(self) -> None:
+        """On its first day the agent speaks first. Whoever has just set it up looks at an empty page, and doesn't know yet what to write."""
+        state = self.cfg.state_dir
+        if not self.channels or not parts.on("first_talk") or self.session.state.get("id") or not boot.new_here(self.cfg.home, state, datetime.now()):
+            return
+        with State(state) as db:
+            if db.get("greeted") or any(db.conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("breaths", "inbox")):
+                return
+            db.set("greeted", datetime.now().isoformat(timespec="seconds"))
+        with store.changing(state / "wakeups.json", []) as items:
+            items.append({"id": "first", "at": datetime.now().isoformat(timespec="minutes"), "first": True, "note": "its first day: it says hello"})
 
     def recover(self) -> None:
         """At the body's start: what the last one was in the middle of when it ended without a word (a power cut, a
@@ -1179,7 +1194,7 @@ class Body:
         if self.session.state.get("breaths", 0) > 0:
             try:
                 self.archive_handoff(now, stamp_time=label != "handoff (late)")
-                prompt = f"{header(now, f'drive: {label}')}\n\n{words.format(now=now.strftime('%A %H:%M'), why=why)}"
+                prompt = boot.last_words(f"{header(now, f'drive: {label}')}\n\n{words.format(now=now.strftime('%A %H:%M'), why=why)}")
                 daylog.append(f"drive {label}", f"{why}; writing the handoff before it closes")
                 res = self._breathe(prompt, kind="drive", label=label, effort="medium")
                 self.record(res, "drive", label)
@@ -1298,6 +1313,8 @@ class Body:
             self.recover()
         with may_fail("the look at what has changed in the runtime"):
             self.watch_runtime()
+        with may_fail("the hello of the first day"):
+            self.greet()
         log.info("body up · %s · self %s · housekeeping %s · home %s%s", self.session.engine.cli, self.cfg.self_model or "its own choice",
                  self.cfg.housekeeping_model or "its own choice", self.cfg.home, " · ONCE" if once else "")
         if once:

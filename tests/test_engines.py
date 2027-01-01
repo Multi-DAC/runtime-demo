@@ -611,9 +611,10 @@ def test_the_whole_body_runs_with_no_mind_at_all():
         assert b.tick(datetime.now()) == 1
         assert b._pending() == [] and b.session.id is None                    # answered; and the handoff closed the session
         log = "".join(p.read_text(encoding="utf-8") for p in (cfg.home / "memory").glob("????-??-??.md"))
-        assert "turn 1 of this session. You said: good morning" in log and "turn 2 of this session. You said: Hand off." in log
+        assert "turn 1 of this session. You said: good morning" in log and "turn 2 of this session" in log
         told = next(iter(json.loads((cfg.state_dir / "stub-sessions.json").read_text(encoding="utf-8")).values()))
         assert "the kettle is on" in told[0] and "# Orientation" not in told[1]       # no hook here, so the body orients
+        assert "Hand off." in told[1] and "one look back" in told[1]                  # the last breath of a session is asked what could be easier
         assert b.tick(datetime.now()) == 0
 
 

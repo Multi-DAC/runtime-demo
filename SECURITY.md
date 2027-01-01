@@ -17,7 +17,7 @@ So the wall has to be yours:
 An agent that reads mail, web pages and other people's files will meet text that tries to give it orders. This is called prompt injection, and no model is proof against it. What stands behind the model here:
 
 - **One person is listened to.** On each channel a message counts only if it comes from the private chat with the one account named in `.env`, which you proved to be yours with a number that only the setup's screen showed. Everything else is dropped before anything in it is downloaded. E-mail counts only if your own mail server vouches for the sender, and even then no yes in it approves anything.
-- **The page is for this computer alone.** It listens on the computer's own address, asks for a passphrase that is kept only as a digest, answers only to its own name, and takes no order from another site. Programs that call the agent (`POST /event/…`) have a key of their own, and what they say is shown as nobody's instruction.
+- **The page is for this computer alone.** It listens on the computer's own address, asks for a passphrase that is kept only as a digest, answers only to its own name, and takes no order from another site. Programs that call the agent (`POST /event/…`) have a key of their own, and what they say is shown as nobody's instruction. What can be set on it is how the agent thinks, the limit for a day, when you are not reminded of a sign-in, and which reminders it gets. Keys, channels and whose word counts are set in the terminal, with the setup: so nobody who got hold of an open page can make themselves the one the agent obeys.
 - **Memory can't be given false roots.** Words that a memory quotes from you are looked up in what you really wrote. What came from a page, a mail or a file is marked so, for as long as it is kept. Poisoned memory is a known way to turn an agent over weeks; this doesn't make it impossible, but it leaves a trace.
 - **Changes to the runtime need that person's own yes.** The message that asks for it names every file the change would touch. Your yes is `ok` and the name of the proposal; a sentence that sounds like a yes is not one. (While a single proposal waits, `ok proposal` will do.) It covers those files as they were then, for one attempt, and nothing else is committed with them. The agent's word that you agreed is not enough, unless you set `AGENT_MAY_PASS_ON_APPROVALS=1`.
 - **Settings of this kind are read from the `.env` alone**, where there is one, not from the user's environment, which any program can change.
@@ -71,6 +71,8 @@ The agent can make commits too, and nothing looks at those as they are made. So 
 ## Adding to it
 
 A tool server in `config/mcp.json` runs with your rights, and what it returns is read by the agent. Add only ones you would run yourself. The same goes for skills and scripts from elsewhere that you put into the home.
+
+Skills that the agent writes come from its own work, and that work includes what it has read. A page that gave it a trick could find its way into one and be followed for months. A draft by a clerk therefore waits until it is taken, its steps can be read on the page before that, and what it claims is looked up in the records. What the agent keeps by itself stands in the day's log under `Agent (skill)` and on the page under **Skills**; look there now and then.
 
 ## Telling us of a hole
 

@@ -1,5 +1,5 @@
 """A page on this computer: the whole conversation from every channel, the proposals with what each would change, the day's
-plan, and what the agent remembers. It is also the door for programs: a bridge to another messenger, or something that
+plan, what the agent remembers and has learnt to do, how it is, and what can be set. It is also the door for programs: a bridge to another messenger, or something that
 calls the agent (docs/CHANNELS.md).
 
 It listens on this computer's own address only. That keeps the network out, and not the programs that run here, the agent's
@@ -25,14 +25,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .. import approvals, orders, paths, proposals, store
+from .. import approvals, orders, overview, paths, proposals, settings, skills, store
 from ..state import State
 from .base import Channel, Heard, Spool, Trouble
 
 log = logging.getLogger("body.channels")
 PORT = 8377
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/page.js": ("page.js", "text/javascript; charset=utf-8"),
-         "/page.css": ("page.css", "text/css; charset=utf-8")}
+         "/page.css": ("page.css", "text/css; charset=utf-8"), "/icon.svg": ("icon.svg", "image/svg+xml")}
 RULES = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; form-action 'none'; "
          "base-uri 'none'; frame-ancestors 'none'")
 WAIT_S = 25
@@ -237,7 +237,7 @@ class Page(Channel):
         folder, told = p.parent / pid, []
         seen, text = self.mark_of(pid), p.read_text(encoding="utf-8", errors="replace")
         changes = [{"name": visible(n), "watched": approvals.watched(n), "lines": _changes(paths.runtime() / n, folder / n)} for n in approvals.carried(folder)]
-        approvals.tell(self.state_dir, pid, folder, lambda text, _: told.append(text) or (self.name, now_us()), "You have it before you.")
+        approvals.tell(self.state_dir, pid, folder, lambda text, _: told.append(text) or (self.name, self.place()), "You have it before you.")
         if self.mark_of(pid) != seen:
             return None                # it was written to at this moment: what is shown must be what is approved
         return {"id": pid, "status": proposals.status_of(p), "text": visible(text), "told": told[0], "changes": changes, "seen": seen}
@@ -301,8 +301,32 @@ class Page(Channel):
             done = f"{ref} erased"
         else:
             return ""
+        return self._note(f"memory: by Operator, on the page: {done}", done)
+
+    def skill(self, what: str, name: str) -> str:
+        """Operator takes a draft, puts a skill aside or brings one back. Returns what was done, "" when there is none of that name."""
+        home = paths.home()
+        if what == "take":
+            try:
+                done = f"{skills.keep(home, name)[0].name} taken" if name in {d.name for d in skills.drafts(home)} else ""
+            except skills.No as e:
+                raise _No(409, str(e)) from None
+        else:
+            to = {"aside": skills.put_aside, "back": skills.bring_back}.get(what, lambda home, name: None)(home, name)
+            done = f"{name} {'put aside' if what == 'aside' else 'brought back'}" if to else ""
+        return done and self._note(f"skills: by Operator, on the page: {done}", done)
+
+    def set(self, what: str, which: str, value: str) -> str:
+        try:
+            done = overview.set_(self.state_dir, paths.home(), what, which, value)
+        except settings.Unfit as e:
+            raise _No(400, str(e)) from None
+        return self._note(f"settings: by Operator, on the page: {done}", done)
+
+    @staticmethod
+    def _note(line: str, done: str) -> str:
         from .. import daylog
-        daylog.append("body", f"memory: by Operator, on the page: {done}")
+        daylog.append("body", line)
         return done
 
     def event(self, name: str, text: str) -> str:
@@ -368,6 +392,9 @@ def _changes(old: Path, new: Path) -> list[str]:
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != "nt"            # on Windows it would let another program take the same port
+
+    def handle_error(self, request, client_address):
+        log.debug("a browser went away in the middle of a request", exc_info=True)        # not onto the body's console
 
 
 class _No(Exception):
@@ -486,6 +513,22 @@ def _door(page: Page) -> type[BaseHTTPRequestHandler]:
                 if not (done := page.mend(str(got.get("do")), str(got.get("ref") or ""), str(got.get("text") or "").strip())):
                     raise _No(404, "there is no such memory, or nothing to do with it")
                 return {"done": done}
+            if (method, path) == ("GET", "/api/skills"):
+                return skills.laid_out(paths.home(), page.state_dir)
+            if (method, path) == ("GET", "/api/skill"):
+                if not (one := skills.whole(paths.home(), ask.get("where", ""), ask.get("name", ""))):
+                    raise _No(404, "there is no such skill")
+                return {**one, "text": visible(one["text"])}
+            if (method, path) == ("POST", "/api/skill"):
+                got = self._json()
+                if not (done := page.skill(str(got.get("do")), str(got.get("name") or ""))):
+                    raise _No(404, "there is no such skill, or nothing to do with it")
+                return {"done": done}
+            if (method, path) == ("GET", "/api/state"):
+                return overview.look(page.state_dir, paths.home())
+            if (method, path) == ("POST", "/api/set"):
+                got = self._json()
+                return {"done": page.set(str(got.get("what")), str(got.get("which") or ""), str(got.get("value") or ""))}
             raise _No(404, "there is nothing here")
 
         def _chat(self, ask: dict) -> dict:

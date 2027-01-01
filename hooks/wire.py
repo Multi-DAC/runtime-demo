@@ -61,6 +61,7 @@ class Call:
     source: str = ""                                     # of a SessionStart: startup, resume, clear, compact
     prompt: str = ""
     trigger: str = ""
+    args: dict = field(default_factory=dict)             # as the CLI gave them
 
     def refuse(self, reason: str) -> int:
         """Print the refusal and return the exit code."""
@@ -139,6 +140,7 @@ def parse(p: dict) -> Call:
             args = {"input": args}
     if not isinstance(args, dict):
         raise Unreadable(f"the arguments of {c.tool}")
+    c.args = args
     if c.dialect == "camel":
         c.server = str(args.get("ServerName") or "")
     elif c.tool.startswith("mcp__"):

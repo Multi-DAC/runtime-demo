@@ -3,6 +3,7 @@
 Run it again whenever you like: what is set already is offered as the answer. Nothing is installed, signed in to or
 started without a yes to that very thing.
 
+    --all               ask about everything; else what few want to change is taken as it is, and named
     --key               only put in a new key for the model's API
     --set NAME=VALUE    answer a question beforehand (its name stands in brackets); as often as you like
     --auto              the usual answer to every other question. It never says yes to installing, signing in or starting
@@ -42,8 +43,18 @@ class Stop(Exception):
 
 # ------------------------------------------------------------------ asking
 class Asker:
-    def __init__(self, given: dict[str, str] | None = None, auto: bool = False):
-        self.given, self.auto = dict(given or {}), auto
+    """`seldom`, in any of these: few want another answer than the usual one. It is taken, and told at the end, unless --all was said."""
+
+    def __init__(self, given: dict[str, str] | None = None, auto: bool = False, everything: bool = True):
+        self.given, self.auto, self.everything = dict(given or {}), auto, everything
+        self.taken: list[str] = []
+        self.passphrase = ""              # the page's, when this setup has made it: shown once more at the end, and kept nowhere
+
+    def _passes(self, seldom: str, answer: str) -> bool:
+        if seldom and not self.auto and not self.everything:
+            self.taken.append(f"{seldom}: {answer}")
+            return True
+        return False
 
     def _line(self, prompt: str) -> str:
         try:
@@ -51,27 +62,29 @@ class Asker:
         except EOFError:
             raise Stop("there is nobody to answer; use --auto and --set NAME=VALUE") from None
 
-    def text(self, name: str, question: str, default: str = "") -> str:
+    def text(self, name: str, question: str, default: str = "", seldom: str = "") -> str:
         if name in self.given:
             return self.given[name]
-        if self.auto:
+        if self.auto or self._passes(seldom, default or "none"):
             return default
         return self._line(f"{question} [{name}]{f' ({default})' if default else ''}: ") or default
 
-    def yes(self, name: str, question: str, default: bool = False, acts: bool = False) -> bool:
+    def yes(self, name: str, question: str, default: bool = False, acts: bool = False, seldom: str = "") -> bool:
         """`acts`: a yes installs, signs in or starts something, or allows it. --auto never gives that one."""
         if name in self.given:
             return self.given[name].lower() in ("1", "y", "yes", "true", "on")
         if self.auto:
             return default and not acts
+        if self._passes(seldom, "yes" if default else "no"):
+            return default
         said = self._line(f"{question} [{name}] ({'Y/n' if default else 'y/N'}): ").lower()
         return said in ("y", "yes") if said else default
 
-    def pick(self, name: str, question: str, rows: list[tuple[str, str]], default: str = "", others: bool = False) -> str:
+    def pick(self, name: str, question: str, rows: list[tuple[str, str]], default: str = "", others: bool = False, seldom: str = "") -> str:
         """One of the rows (what it is called, what to say about it): by number, by name, or by a part of it that narrows the list.
         `others`: a name that is not among them may be meant all the same."""
         names = [r[0] for r in rows]
-        if name in self.given or self.auto:
+        if name in self.given or self.auto or default and self._passes(seldom, default):
             return self.given.get(name, default)
         shown = rows
         while True:
@@ -103,6 +116,11 @@ def _from_file() -> set[str]:
     return set(filter(None, os.environ.get("AGENT_FROM_ENV_FILE", "").split(",")))
 
 
+def again() -> str:
+    """How this is started."""
+    return "setup.cmd" if os.name == "nt" else "sh setup.sh"
+
+
 def head(text: str) -> None:
     print(f"\n--- {text} " + "-" * max(70 - len(text), 3))
 
@@ -132,10 +150,13 @@ def packages(ask: Asker) -> None:
     done = VENV / "installed.txt"
     had = set(done.read_text().split()) if done.is_file() else set()
     want = {"base"}
-    if ask.yes("voice", "Replies spoken as well as written, and voice notes understood? About 400 MB more", _part_of(had, "voice")):
+    if ask.yes("voice", "Replies spoken as well as written, and voice notes understood? About 400 MB more", _part_of(had, "voice"), seldom="replies spoken, and voice notes understood"):
         want.add("voice")
-    if ask.yes("recall", "Memory searched by meaning as well as by words? 1 to 5 GB more, and slow without a graphics card", _part_of(had, "recall")):
+    if ask.yes("recall", "Memory searched by meaning as well as by words? 1 to 5 GB more, and slow without a graphics card", _part_of(had, "recall"),
+               seldom="memory searched by meaning as well as by words"):
         want.add("recall")
+    if ask.taken:
+        print(f"Not asked about: {'; '.join(ask.taken)}. {again()} --all does, now or later.")
     for part in sorted(want):
         file = NEEDS / f"{part}.txt"
         mark = f"{part}:{hashlib.sha256(file.read_bytes()).hexdigest()[:16]}"
@@ -158,63 +179,12 @@ def _part_of(had: set[str], part: str) -> bool:
 
 
 # ------------------------------------------------------------------ the .env
-def with_settings(text: str, new: dict[str, str]) -> str:
-    """The .env with these set, its comments and order kept. A setting that is commented out is switched on where it stands."""
-    lines, left = text.replace("\r\n", "\n").rstrip("\n").split("\n") if text.strip() else [], dict(new)
-    for off in (False, True):                       # one that is set comes before one that is only mentioned
-        for k, ln in enumerate(lines):
-            m = re.match(r"\s*#\s?([A-Z][A-Z0-9_]*)=" if off else r"\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=", ln)
-            if m and m[1] in left:
-                lines[k] = f"{m[1]}={_written(left.pop(m[1]))}"
-    return "\n".join(lines + [f"{k}={_written(v)}" for k, v in left.items()]) + "\n"
-
-
-def _written(v: str) -> str:
-    if re.search(r"[\r\n]", v) or '"' in v and "'" in v:
-        raise Stop("a setting can't hold a line break, or both kinds of quotation mark")
-    if '"' in v:
-        return f"'{v}'"
-    return f'"{v}"' if re.search(r"\s#|^\s|\s$|^['#]", v) else v
-
-
 def save(new: dict[str, str]) -> None:
-    """Into the .env, and the keys into a file of their own, apart from the runtime: the agent may read and search the
-    runtime, and would meet them there. Keys that somebody has put into the .env go over too."""
-    from body import paths
-    from body.secrets import KEYS
-    env = paths.ENV_FILE
-    text = (env if env.is_file() else RUNTIME / ".env.example").read_text(encoding="utf-8-sig")
-    keys = {k: v for k, v in {**(paths._read(env) if env.is_file() else {}), **new}.items() if k in KEYS and v}
-    rest = {k: v for k, v in new.items() if k not in KEYS}
-    if keys:
-        at = Path(os.path.expanduser(paths.get("AGENT_KEYS_FILE"))) if paths.get("AGENT_KEYS_FILE") else \
-            Path.home() / ".agent-keys" / f"{RUNTIME.name}-{hashlib.sha256(str(RUNTIME).encode()).hexdigest()[:6]}.env"
-        _write(at, with_settings(at.read_text(encoding="utf-8-sig") if at.is_file() else
-                                 "# The keys of an agent's body. Whoever has them can speak to the agent, or spend your money.\n", keys))
-        rest |= {"AGENT_KEYS_FILE": str(at), **{k: "" for k in KEYS if k in paths._read(env)}}
-        os.environ["AGENT_KEYS_FILE"] = str(at)
-    _write(env, with_settings(text, rest))
-    paths._dotenv.cache_clear()
-    read = paths.from_file()
-    if wrong := [k for k, v in new.items() if read.get(k, "") != v.strip()]:
-        raise Stop(f"{', '.join(wrong)} could not be written to {env} so that it reads the same")
-    os.environ.update(new)
-    # as load_env() would say it: the programs started from here must not take the keys for ones that the person has set
-    os.environ["AGENT_FROM_ENV_FILE"] = ",".join(sorted(_from_file() | set(new)))
-
-
-def _write(at: Path, text: str) -> None:
-    """A file that only this user can read, from its first byte on."""
-    from body import machine
-    if not at.parent.exists():
-        at.parent.mkdir(parents=True)
-        machine.only_mine(at.parent)
-    tmp = at.with_name(at.name + ".new")
-    tmp.unlink(missing_ok=True)
-    os.close(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-    machine.only_mine(tmp)
-    tmp.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(tmp, at)
+    from body import settings
+    try:
+        settings.save(new)
+    except settings.Unfit as e:
+        raise Stop(str(e)) from None
 
 
 # ------------------------------------------------------------------ the mind
@@ -365,18 +335,19 @@ def the_minds(ask: Asker, name: str) -> dict[str, str]:
     same = paths.from_file().get("AGENT_ENGINE") == name
     offers = e.offers(e.here() if e.program else [])
 
-    def one(key: str, var: str, question: str, usual: str, none: str = "") -> str:
+    def one(key: str, var: str, question: str, usual: str, none: str = "", seldom: str = "") -> str:
         now = (paths.get(var) if same else "") or usual
         rows = offers + ([("none", none)] if none else [])
         if now and now not in [r[0] for r in rows]:
             rows.append((now, ""))
-        said = ask.pick(key, question, rows, now or ("none" if none else ""), others=True) if offers else ask.text(key, question + " (its exact name)", now)
+        said = (ask.pick(key, question, rows, now or ("none" if none else ""), others=True, seldom=seldom) if offers else
+                ask.text(key, question + " (its exact name)", now, seldom=seldom))
         return "" if said == "none" else said
     mind = one("mind", "AGENT_SELF_MODEL", "The agent's mind", e.default_mind)
     if not mind and name == "direct":
         raise Stop("the standalone engine has to be told which model (AGENT_SELF_MODEL)")
-    spare = one("spare", "AGENT_FALLBACK_MODEL", "Its spare, when the first is at its limit", e.spare_mind, "no spare")
-    clerk = one("clerk", "AGENT_HOUSEKEEPING_MODEL", "For summaries and other clerical work (a cheap one will do)", mind)
+    spare = one("spare", "AGENT_FALLBACK_MODEL", "Its spare, when the first is at its limit", e.spare_mind, "no spare", seldom="the spare mind")
+    clerk = one("clerk", "AGENT_HOUSEKEEPING_MODEL", "For summaries and other clerical work (a cheap one will do)", mind, seldom="the mind for clerical work")
     if name == "direct":
         _look_at(mind)
     return {"AGENT_SELF_MODEL": mind, "AGENT_FALLBACK_MODEL": spare, "AGENT_HOUSEKEEPING_MODEL": clerk}
@@ -451,9 +422,10 @@ def the_channels(ask: Asker, wait_s: int = 300) -> None:
           "With two, one can take over when the other is down.\n")
     for name in channels.NAMES:
         print(f"  {name:<9} {channels.label(name)}{'  <- now' if name in now else ''}" + {
-            "page": ": on this computer only, in a browser or a terminal; it also shows the agent's plan, its memory and its proposals",
+            "page": ": in the browser, on this computer only. It needs no account, and shows the agent's plan, memory, skills, proposals and settings as well",
             "email": ": slow, and a yes in a mail can't let a change into the runtime"}.get(name, ""))
-    usual = ",".join(now) or ("telegram" if os.environ.get("TELEGRAM_BOT_TOKEN") or not ask.auto else "none")
+    usual = ",".join(now) or ("telegram" if os.environ.get("TELEGRAM_BOT_TOKEN") else "page")
+    print("\nThe page is enough to begin with. To write from your phone as well, add one that is an app there: page,telegram. That can be done later too.")
     said = ask.text("channels", "Which, separated by commas, the usual one first? Or none: then it can act, and neither hear nor speak", usual)
     names = list(dict.fromkeys(n for n in re.split(r"[\s,]+", said.lower()) if n and n != "none"))
     if wrong := [n for n in names if n not in channels.NAMES]:
@@ -540,8 +512,10 @@ def the_page(ask: Asker, wait_s: int = 0) -> dict[str, str]:
         raise Stop("that is shorter than 12 characters")
     new = {"AGENT_PAGE_SECRET": sealed(own or made)}
     if not own:
+        ask.passphrase = made
         print(f"\n    Your passphrase:  {made}\n\nIt is not kept anywhere, so write it down. Lost it? Run this again.")
-    if not paths.get("AGENT_PAGE_KEY") and ask.yes("programs", "Will programs write to the agent or call it (a bridge to another messenger, a script, your home's automation)?"):
+    if not paths.get("AGENT_PAGE_KEY") and ask.yes("programs", "Will programs write to the agent or call it (a bridge to another messenger, a script, your home's automation)?",
+                                                       seldom="a key for programs that write to the agent"):
         new["AGENT_PAGE_KEY"] = secrets.token_urlsafe(32)
         print("Their key is AGENT_PAGE_KEY, in the file with the keys. docs/CHANNELS.md shows its use. No yes that comes with it approves anything.")
     print(f"Once the body runs: http://127.0.0.1:{paths.ruled('AGENT_PAGE_PORT') or PORT} or {_shown(PY)} scripts/talk.py")
@@ -639,7 +613,7 @@ The safest place for it is a computer, a virtual machine or at least a user acco
     head("Where you two talk")
     the_channels(ask)
     aloud = _has("edge_tts") and ask.yes("spoken", "Every reply spoken as well as written? The text goes to Microsoft's speech service for it",
-                                         paths.get("VOICE_ON_EVERY_MESSAGE", "0") == "1")
+                                         paths.get("VOICE_ON_EVERY_MESSAGE", "0") == "1", seldom="every reply spoken as well")
     save({"VOICE_ON_EVERY_MESSAGE": "1" if aloud else "0"})
 
     head("What the engine reads")
@@ -659,14 +633,62 @@ The safest place for it is a computer, a virtual machine or at least a user acco
                 raise Stop("it did not pass. Don't start the agent on this engine; what failed stands above")
 
     head("Starting")
-    by_hand = f"{_shown(PY)} {_shown(RUNTIME / 'scripts' / 'start.py')}"
-    if ask.yes("autostart", "Start it now, and by itself whenever you sign in?", acts=True):
+    start = [sys.executable, str(RUNTIME / "scripts" / "start.py")]
+    always = ask.yes("autostart", "Start it now, and by itself whenever you sign in?", acts=True)
+    now = not always and ask.yes("start", "Only now, then, in this window, until you close it?", acts=True)
+    if always:
         subprocess.call([sys.executable, str(RUNTIME / "scripts" / "autostart.py"), "on"])
-        print(f"How it is: {_shown(PY)} scripts/status.py      To switch it off: {_shown(PY)} scripts/autostart.py off")
-    else:
-        print(f"By hand:   {by_hand}\nBy itself: {_shown(PY)} scripts/autostart.py on   ({service.name(service.BODY)})")
-    print("\nDone. Run this again to change an answer.")
+    print("\nDone. " + ("It is starting." if always or now else f"To start it: {' '.join(map(_shown, map(Path, start)))}\n"
+                        f"      or, by itself whenever you sign in: {_shown(PY)} scripts/autostart.py on   ({service.name(service.BODY)})"))
+    for line in what_next(ask, always):
+        print(f"  {line}")
+    if now:
+        with ThreadPoolExecutor(1) as beside:
+            beside.submit(open_page, ask)
+            return subprocess.call(start)
+    if always:
+        open_page(ask)
     return 0
+
+
+def _page_at() -> str:
+    from body import channels, paths
+    from body.channels.page import PORT
+    return f"http://127.0.0.1:{paths.ruled('AGENT_PAGE_PORT') or PORT}" if "page" in channels.chosen() else ""
+
+
+def what_next(ask: Asker, always: bool) -> list[str]:
+    from body import channels
+    rows = []
+    if at := _page_at():
+        rows += [f"Talk with it      {at}" + (f"   with the passphrase {ask.passphrase}" if ask.passphrase else "")]
+    rows += [f"                  on {channels.label(n)}" if rows else f"Talk with it      on {channels.label(n)}" for n in channels.chosen() if n != "page"]
+    if channels.chosen():
+        rows += ["                  On its first day it writes to you first. Give it a minute or two."]
+    if not set(channels.chosen()) - {"page"}:
+        rows += [f"On your phone     {again()} --set channels={','.join([*channels.chosen(), 'telegram'])}"]
+    rows += [f"How it is         {_shown(PY)} scripts/status.py" + (f", and scripts/autostart.py off to end it" if always else "")]
+    rows += [f"Bring along       {_shown(PY)} scripts/import_memory.py FILE   what ChatGPT, Claude or another agent knows of you"]
+    if ask.taken:
+        rows += [f"Taken as usual    {'; '.join(ask.taken)}", f"                  {again()} --all asks about these too"]
+    return [*rows, f"Change an answer  {again()}"]
+
+
+def open_page(ask: Asker, wait_s: int = 90) -> bool:
+    """Once the body answers there. Where nobody could see a browser, nothing is opened."""
+    import webbrowser
+    import httpx
+    at, until = _page_at(), time.monotonic() + wait_s
+    if not at or ask.auto or not (os.name == "nt" or sys.platform == "darwin" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False
+    while time.monotonic() < until:
+        try:
+            if httpx.get(at, timeout=3).status_code == 200:
+                return webbrowser.open(at)
+        except httpx.HTTPError:
+            time.sleep(1)
+    print(f"Nothing answers at {at} yet. {_shown(PY)} scripts/status.py says how the body is.")
+    return False
 
 
 def _shown(p: Path) -> str:
@@ -701,18 +723,18 @@ def only_the_key(ask: Asker) -> int:
 
 
 def main(argv: list[str]) -> int:
-    given, auto, key, k = {}, False, False, 0
+    given, auto, key, everything, k = {}, False, False, False, 0
     while k < len(argv):
         if argv[k] == "--set" and k + 1 < len(argv) and "=" in argv[k + 1]:
             name, _, value = argv[k + 1].partition("=")
             given[name], k = value, k + 1
-        elif argv[k] in ("--auto", "--key"):
-            auto, key = auto or argv[k] == "--auto", key or argv[k] == "--key"
+        elif argv[k] in ("--auto", "--key", "--all"):
+            auto, key, everything = auto or argv[k] == "--auto", key or argv[k] == "--key", everything or argv[k] == "--all"
         else:
             print(__doc__)
             return 0 if argv[k] in ("-h", "--help") else 2
         k += 1
-    ask = Asker(given, auto)
+    ask = Asker(given, auto, everything)
     sys.path.insert(0, str(RUNTIME))         # some of the body is asked before there is anything but Python itself: that part needs no packages
     try:
         if Path(sys.prefix).resolve() != VENV.resolve():         # not yet the runtime's own Python

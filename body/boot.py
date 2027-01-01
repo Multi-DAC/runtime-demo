@@ -16,7 +16,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
-from body import engines, parts, paths  # noqa: E402
+from body import engines, parts, paths, skills  # noqa: E402
 from body.machine import git  # noqa: E402
 from body.secrets import keyless  # noqa: E402
 from memory_mcp import index  # noqa: E402
@@ -26,6 +26,18 @@ TIMELINE_DAYS = 7
 
 LOOK_FIRST = ("What you know of Operator is in your memory, not in your head. Before you advise them, or plan or decide something for them, call search_memory for "
               "what they have, do, can't do or have settled about it, in two or three wordings. What is usual may not be so for them.")
+
+EASIER = ("What you find out the hard way, find out once. Before work that you may have done before, look whether one of your skills is for it. When one that you opened "
+          "was wrong or left something out, put that right in its file before the breath ends. When something took several tries, or has come back a third time, "
+          "keep how it goes with keep_skill, and let a script beside it do what is the same each time.")
+EASIER_NOW = ("And before this session closes, one look back. Did something in it take several tries, or did you do it for the third time, and will it come back? Then make it easier "
+              "for the one who does it next, while you still know how it goes: a skill (keep_skill) with a script for what is the same each time, a line put right in a skill you have, "
+              "a wake-up that brings it by itself, or a proposal where the body was in the way. One or two things at most; if nothing will come back, nothing.")
+
+FIRST_DAYS = ("## The first days\nYou and Operator don't know each other yet. In the talk, and not as a list of questions, find out what they would like to have from you, what they do, when "
+              "they don't want to hear from you, and what you are not to do without asking. Be of use early: one small real thing done today tells them more than a plan. What you "
+              "learn you lose tonight unless it is written down, so write it down at once: about them with `remember`, a rule of theirs in memory/standing.md, who you are to be in "
+              "identity/. What they want regularly becomes an entry in drives.json or a wake-up that repeats, and not a promise.")
 
 # "Since the handoff": the daily log between the handoff's writing and now, so a session that opens
 # (or compacts) mid-day knows what the handoff can't. The log itself stays whole; this is an extract.
@@ -131,11 +143,15 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
         lines.append(text)
     else:
         lines.append("## Handoff\n(none written yet)")
+        if parts.on("first_talk") and new_here(home, state, now):
+            lines += ["", FIRST_DAYS]
 
     # what Operator wants kept to: after a compaction too, for a summary seldom keeps the words
     standing = home / "memory" / "standing.md"
     if parts.on("look_first"):
         lines += ["", LOOK_FIRST]
+    if parts.on("make_easier"):
+        lines += ["", EASIER]
     if standing.exists() and parts.on("standing"):
         lines.append("")
         lines.append("## What Operator wants you to keep to (memory/standing.md)")
@@ -166,13 +182,13 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
     except Exception:  # noqa: BLE001
         pass
 
-    # skill drafts
-    drafts = home / "tools" / "skill-drafts"
-    if drafts.exists() and parts.on("skill_mining"):
-        n = len([p for p in drafts.iterdir() if p.is_dir() and (p / "SKILL.md").exists()])
-        if n:
-            lines.append("")
-            lines.append(f"Skill drafts mined from your week, awaiting your review: {n} in tools/skill-drafts/.")
+    # what there is to decide about skills
+    if parts.on("skill_mining"):
+        try:
+            if about := skills.orientation(home, now):
+                lines += ["", *about]
+        except OSError:
+            pass
 
     # timeline
     if parts.on("timeline"):
@@ -222,6 +238,18 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
 
 
 CHANGES_SHOWN = 10
+
+
+def new_here(home: Path, state: Path, now: datetime) -> bool:
+    """No session has ended yet, and nothing tells of a day before this one."""
+    memory = home / "memory"
+    return not (state / "sessions.jsonl").exists() and not (memory / "handoff.md").exists() and \
+        not any(p.stem < now.date().isoformat() for p in memory.glob("????-??-??.md"))
+
+
+def last_words(prompt: str) -> str:
+    """The prompt of a session's last breath, with the question what could be easier next time: nobody knows it better than who has just done it."""
+    return f"{prompt}\n\n{EASIER_NOW}" if parts.on("make_easier") else prompt
 
 
 def resurfacing_line(r: dict) -> str:

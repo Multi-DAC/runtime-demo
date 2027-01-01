@@ -20,6 +20,8 @@ log = logging.getLogger("body.session")
 # The minds, named once: set_model, housekeeping and the subagents' default all read these.
 OPUS = "claude-opus-5-6"
 FABLE = "claude-fable-5-2"
+SONNET = "claude-sonnet-5-6"
+HAIKU = "claude-haiku-5-5"
 SPARE = "claude-opus-5-5"    # when Opus 5.6 is overloaded or capped
 
 CHANGELOG_RAW = "https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"
@@ -42,7 +44,7 @@ class ClaudeCode(Engine):
     processes = ("claude",)
     can = Can(checked="daily use since September 2026")
     others_servers = True            # left out below, unless some are let in by name; then the guard keeps out the rest
-    minds = {"opus": OPUS, "fable": FABLE}
+    minds = {"opus": OPUS, "fable": FABLE, "sonnet": SONNET, "haiku": HAIKU}
     default_mind, spare_mind = OPUS, SPARE
 
     # The wording changes between versions, and a cap that is not recognised is an ordinary failure: the fallback mind

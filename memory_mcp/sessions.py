@@ -16,7 +16,7 @@ from pathlib import Path
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from body import daylog, engines, paths  # noqa: E402
+from body import daylog, engines, habits, paths  # noqa: E402
 
 HOME = paths.home()
 TEXT_CAP = 2000
@@ -58,6 +58,7 @@ def entries_for_day(day: date, found: list[tuple[type, Path]] | None = None) -> 
             continue
         out += [(ts, who, text[:THINK_CAP if "thinking" in who else TEXT_CAP])
                 for ts, who, text in engine.read_transcript(f) if ts.date() == day]
+    out += habits.noted(paths.state(), day)
     out.sort(key=lambda e: e[0])
     return out
 

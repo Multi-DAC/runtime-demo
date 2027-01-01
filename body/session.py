@@ -13,7 +13,7 @@ import sqlite3
 import uuid
 from datetime import datetime
 
-from . import engines, orders, parts
+from . import engines, orders, parts, skills
 from .config import Config
 from .engines.base import (BreathError, CapError, Engine, OutageError, Result, SessionInUse, SessionMissing,  # noqa: F401
                            TimeLimit, Turn)
@@ -38,6 +38,10 @@ class Session:
             # One CLI can't resume another's session. The home is the same, so the next orientation carries on from it. This
             # comes before anything looks at the session's age or size: the new mind must not be asked for its handoff.
             self.rotate(f"the engine changed from {was} to {self.engine.name}")
+            try:
+                skills.gather(cfg.home, self.engine)
+            except OSError as e:
+                log.error("the skills could not all be brought over: %s", e)
 
     # ---------------------------------------------------------------- state
     def _load(self) -> dict:

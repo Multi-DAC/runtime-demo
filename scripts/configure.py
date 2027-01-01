@@ -9,7 +9,7 @@ from pathlib import Path
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RUNTIME))
 
-from body import channels, engines, paths  # noqa: E402
+from body import channels, engines, paths, skills  # noqa: E402
 from body.config import load  # noqa: E402
 from body.machine import WINDOWS  # noqa: E402
 from body.secrets import KEYS  # noqa: E402
@@ -26,8 +26,6 @@ def main() -> int:
     bad += e.todo()
     if not cfg.home.is_dir():
         bad.append(f"the home {cfg.home} does not exist: make it, or set AGENT_HOME")
-    elif trouble := e.boot_trouble():
-        bad.append(trouble)
     if not Path(cfg.python_bin).is_file():
         bad.append(f"{cfg.python_bin} is not here: run {'setup.cmd' if WINDOWS else 'sh setup.sh'}")
     for name, have in cfg.channels.items():
@@ -48,6 +46,13 @@ def main() -> int:
         bad.append(f"anyone can read {at}, where the home would be pushed: make it private")
     if cfg.home.is_dir():
         wrote = [] if "--check" in sys.argv else e.install()
+        if "--check" not in sys.argv:
+            came = skills.gather(cfg.home, e)
+            skills.folder(cfg.home, e).mkdir(parents=True, exist_ok=True)        # a folder that is not there when a session opens may not be watched
+            print(f"skills   {len(skills.live(cfg.home))} in {skills.folder(cfg.home, e)}" + (f"; brought over from another engine's: {', '.join(came)}" if came else ""))
+        # only now: the file that this CLI reads may be one of those just written, and point to AGENTS.md
+        if (trouble := e.boot_trouble()) and not ("--check" in sys.argv and cfg.home / e.boot_file in e.files()):
+            bad.append(trouble)
         for p in e.files():
             print(f"{'written ' if str(p) in wrote else 'as it is' if p.is_file() else 'MISSING '} {p}")
     lacks = {"hears": "a message to a running breath waits until it ends", "says_compacted": "a compaction is inferred from the context's size",

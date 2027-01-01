@@ -4,32 +4,46 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent</title>
+<link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="/page.css">
 </head>
 <body>
 <form id="enter" hidden>
-  <h1>Agent</h1>
-  <label for="passphrase">The passphrase from the setup</label>
+  <h1>Your agent</h1>
+  <label for="passphrase">The passphrase that the setup showed you</label>
+  <input id="user" name="username" value="agent-page" autocomplete="username" tabindex="-1" aria-hidden="true" readonly>
   <input id="passphrase" type="password" autocomplete="current-password" required>
   <button>Enter</button>
   <p id="wrong" role="alert"></p>
+  <details><summary>I don't have it any more</summary><p>It is written down nowhere, so it can't be looked up. Run the setup again on that computer and let it change the local page: it makes a new one.</p></details>
 </form>
 <div id="inside" hidden>
   <header>
+    <strong id="name">Agent</strong>
     <nav aria-label="Sections">
       <button data-tab="chat" aria-current="page">Chat</button>
-      <button data-tab="proposals">Proposals <span id="waiting"></span></button>
+      <button data-tab="proposals">Proposals<span id="waiting"></span></button>
       <button data-tab="plan">Plan</button>
       <button data-tab="memory">Memory</button>
+      <button data-tab="skills">Skills</button>
+      <button data-tab="settings">Settings</button>
     </nav>
     <span id="busy" role="status"></span>
     <button id="leave" class="quiet">Sign out</button>
   </header>
   <main>
     <section id="chat">
-      <ol id="rows" aria-live="polite"></ol>
+      <div id="talk">
+        <div id="welcome" hidden>
+          <h1>Nothing has been said yet</h1>
+          <p id="hello">On its first day the agent writes to you first. That can take a minute or two. You don't have to wait for it: write whatever you like.</p>
+          <p>Things to begin with:</p>
+          <div class="row" id="ideas"></div>
+        </div>
+        <ol id="rows" aria-live="polite"></ol>
+      </div>
       <form id="say">
-        <textarea id="words" rows="2" aria-label="Your message" placeholder="Write to the agent. Enter sends, Shift+Enter makes a new line."></textarea>
+        <textarea id="words" rows="2" aria-label="Your message" placeholder="Write a message"></textarea>
         <label class="button quiet" for="file">Attach</label><input id="file" type="file">
         <button>Send</button>
       </form>
@@ -43,6 +57,8 @@
       <p id="done" role="status"></p>
       <div id="found"></div>
     </section>
+    <section id="skills" hidden></section>
+    <section id="settings" hidden></section>
   </main>
 </div>
 <script src="/page.js"></script>

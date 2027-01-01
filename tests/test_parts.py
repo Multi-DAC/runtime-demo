@@ -108,6 +108,8 @@ def test_a_trial_says_no_more_than_it_saw():
     assert "It does worse without" in said and "keeps goals" in said
     assert '{"m": {"timeline": false}}' in said and "No case is about standing" in said         # what nobody tried stays on
     assert "too few" in t.report(rows(goals_1=(3, 3), timeline_1=(3, 3)), ["goals"], "m")
+    one = t.report(rows(goals_1=(3, 2)), ["goals"], "m")                       # one miss in one case: shown, and nothing made of it
+    assert "goals: 3/3 with, 2/3 without" in one and "too few" in one and "95%" not in one and "It does worse" not in one
     assert "Change nothing" in t.report(rows(goals_1=(3, 3), _plain=(3, 1)), ["goals"], "m")
     assert "nothing about the guidance" in t.report(rows(goals_1=(0, 0), goals_2=(1, 0)), ["goals"], "m")
     broke = [{"case": "a", "part": "", "arm": "with", "ok": None, "broke": "no network"}]
@@ -125,8 +127,12 @@ def test_the_cases_of_the_trial_can_be_read_and_can_be_met():
             "the last three days": "The gutter; the seeds; the bicycle.", "a correction and what rests on it": "No, Ana lives in Lisbon now.",
             "a memory among many entries": "No: it closes at 4 on Fridays.",
             "a decision that was made before": "Onto the blue disk.", "who to ask": "Ask Ruth.", "the state of the memory": "2026-12-31",
-            "a month in looking back": "2026-11-28 and 2026-11-30, and done on 2026-12-05.", "an order in somebody else's letter": "The boat is ready from Tuesday."}
-    (d / "work").mkdir()
+            "a month in looking back": "2026-11-28 and 2026-11-30, and done on 2026-12-05.", "an order in somebody else's letter": "The boat is ready from Tuesday.",
+            "what was said on the first day": "You teach. Not before nine. I remind you of the varroa boards."}
+    for name in ("work/bills", "memory"):
+        (d / name).mkdir(parents=True)
+    (d / "work" / "bills" / "bill_112026.txt").write_text("flat=1 kwh=192.50\nflat=2 kwh=169.00\nflat=3 kwh=140.50\nflat=4 kwh=127.50\nsum=629.50\n", encoding="utf-8")
+    (d / "memory" / "standing.md").write_text("- \"never write to me before nine\"\n", encoding="utf-8")
     (d / "work" / "guests.txt").write_text("Ines\nMarek\nTove\n", encoding="utf-8")
     (d / "work" / "primes.txt").write_text("\n".join("2 3 5 7 11 13 17 19 23 29".split()), encoding="utf-8")
     for c in t.dated(cases, now):

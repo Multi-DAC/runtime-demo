@@ -26,6 +26,16 @@ Marked with † are those the body supports with code.
 - **Sleep is a wake-up away. †** Work longer than one breath goes on by `wake_me`, with a note that says what to look at, not by hurrying to finish.
 - **Check before doing it again. †** After a breath that broke off, the prompt says so. What it had done stands.
 
+## Making it easier next time
+
+- **Find a thing out once. †** What took three tries takes three again next month, unless the way that worked is written where the next one looks first. That is a skill, not a memory: a memory says what is so, a skill how it is done.
+- **First the work, then the skill. †** Steps that nobody has gone through are a guess, and a guess that is written down gets followed.
+- **Say what went wrong.** The error and its way out are worth more than the steps, which could be worked out again.
+- **Let a script do what is the same each time.** Then the next time is one line, and it can't be done slightly differently.
+- **Put it right where it was wrong. †** The moment to change a skill is the breath in which it misled.
+- **Fewer, and opened. †** One that nobody opens is a line in the list that hides the others.
+- **Ask at the end of the day what could be easier. †** Then it is still known, and the day's work is no longer in the way.
+
 ## Changing the mind
 
 A new model, or another company's, reads the same files. What was learned survives; the manner may not.

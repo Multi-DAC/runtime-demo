@@ -54,6 +54,7 @@ def worker(k: int, n: int, words: list[str]) -> int:
         try:            # some tests change the environment and don't put it back
             with mock.patch.dict(os.environ), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
                 getattr(importlib.import_module(mod), name)()
+            _left_nothing()
             print(f"PASS {time.monotonic() - t:6.1f}s {mod}.{name}", flush=True)
         except unittest.SkipTest as why:
             print(f"SKIP {mod}.{name}: {why}", flush=True)
@@ -61,6 +62,15 @@ def worker(k: int, n: int, words: list[str]) -> int:
             failed += 1
             print(f"FAIL {time.monotonic() - t:6.1f}s {mod}.{name}\n{said.getvalue()[-3000:]}\n{traceback.format_exc()}", flush=True)
     return failed
+
+
+def _left_nothing() -> None:
+    """A test that saves settings without a .env of its own writes them for all that come after it, and one of those then fails for no reason of its own."""
+    paths = sys.modules.get("body.paths")
+    if paths and paths.ENV_FILE.is_file() and paths.ENV_FILE == Path(os.environ["AGENT_ENV_FILE"]):
+        paths.ENV_FILE.unlink()
+        paths._dotenv.cache_clear()
+        raise AssertionError("it wrote into the settings that all tests share: give it its own with mock.patch.object(paths, 'ENV_FILE', …)")
 
 
 def _nowhere(d: Path) -> dict[str, str]:
