@@ -7,6 +7,9 @@ A drive fires once per day, at or after `at`, within `window_min`. Missed ones a
 A window that runs past midnight stays open after it: the drive still fires, and is recorded, as the
 day it started on. A usage-cap snooze holds every drive that needs a model; `needs_model` defaults to
 false for scripts and true for everything else.
+  "part": "summaries"      it runs only where that part is on for the mind (body/parts.py)
+  "if": "tools/x.py"       a check in the home, run first: exit 0 fires the drive and what it printed goes into the prompt, 1 lets
+                           it pass for today, and anything else fires it with a word that the check is broken
 """
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import paths
+from . import parts, paths
 from .owed import Owed, stamp
 from .state import State
 from .store import Kept, read_json, write_json
@@ -48,6 +51,8 @@ class Drive:
     dom: int | None = None          # day of month, for monthly drives
     needs_model: bool = True        # held by a usage-cap snooze
     day: str | None = None          # set by due(): the day this firing belongs to, which mark() records
+    part: str | None = None         # the switchable part that it belongs to
+    gate: str | None = None         # "if" in the file: a check that says whether there is anything to do
     wake: dict | None = None        # set by _due_wakeups: the wakeups.json entry, so restore() can put it back
 
     @property
@@ -74,7 +79,9 @@ class Drive:
                 (dom and str(dom) not in map(str, range(1, 32)), f'"dom" is {dom!r}, and has to be a day of the month'),
                 (not re.fullmatch(r"[1-9]\d{0,4}", str(d.get("window_min", 90))), f'"window_min" is {d.get("window_min")!r}, and has to be a number of minutes'),
                 (kind == "script" and not isinstance(d.get("script"), str), "it is of the kind script and names none"),
-                (any(not isinstance(d.get(k), str | None) for k in ("prompt", "effort", "script", "task")), '"prompt", "effort", "script" and "task" have to be texts')):
+                (d.get("part") is not None and d["part"] not in parts.NAMES, f'"part" is {d.get("part")!r}, and has to be one of {", ".join(sorted(parts.NAMES))}'),
+                (d.get("if") is not None and kind != "self", '"if" is only for drives of the kind self'),
+                (any(not isinstance(d.get(k), str | None) for k in ("prompt", "effort", "script", "task", "if")), '"prompt", "effort", "script", "task" and "if" have to be texts')):
             if wrong:
                 raise ValueError(why)
         return cls(
@@ -83,7 +90,7 @@ class Drive:
             effort=d.get("effort"), prompt=d.get("prompt") or "", script=d.get("script"),
             task=d.get("task"), rotate_after=bool(d.get("rotate_after", False)),
             dom=int(d["dom"]) if d.get("dom") else None,
-            needs_model=bool(d.get("needs_model", kind != "script")),
+            needs_model=bool(d.get("needs_model", kind != "script")), part=d.get("part"), gate=d.get("if"),
         )
 
 
@@ -186,6 +193,8 @@ class Scheduler:
             rest = db.get("rest_until")
             resting = bool(rest and rest > now.isoformat())   # Agent's own choice: drives hold, wake-ups don't
             for d in self.drives:
+                if d.part and not parts.on(d.part):
+                    continue
                 # yesterday first: its late drives come before today's, and only a window that ran past
                 # midnight is still open (a closed one was recorded as missed yesterday)
                 for day in (today - timedelta(days=1), today):
@@ -271,7 +280,7 @@ class Scheduler:
             every = int(w.get("every_min") or 0)
             loop = (f" This repeats every {every} min (wake id {w.get('id')}; cancel_wake stops it when the task is done)."
                     if every > 0 else "")
-            out.append(Drive(name=f"wake {w.get('id', '?')}", at=w["at"][11:16], window_min=24 * 60, kind="self",
+            out.append(Drive(name=f"wake {w.get('id', '?')}", at=w["at"][11:16], window_min=24 * 60, kind="self", gate=w.get("if"),
                              prompt=f"You asked to be woken at {w['at'][11:16]}.{loop} Your note: {note}",
                              wake=None if every > 0 else dict(w)))   # a loop is already re-armed in keep
         return out
@@ -404,6 +413,14 @@ class Scheduler:
         with State(self.state_dir) as db:
             db.set("snooze_until", until.isoformat(timespec="seconds"))
         log.warning("drives snoozed until %s", until.isoformat(timespec="minutes"))
+
+
+def check_file(name: str, home: Path) -> tuple[Path | None, str]:
+    """(the check that an "if" names, what is wrong with it)."""
+    p = (home / name).resolve()
+    if not p.is_relative_to(home.resolve()) or p.suffix != ".py":
+        return None, f"a check is a .py file in the home, and {name!r} is not"
+    return (p, "") if p.is_file() else (None, f"there is no {name} in the home")
 
 
 def describe_event(on: dict) -> str:

@@ -1042,6 +1042,10 @@ def check(payload: dict) -> str | None:
 
 def main() -> int:
     try:
+        (STATE / "guard_seen").touch()          # the body looks whether it was asked at all (Body.guard_was_there)
+    except OSError:
+        pass
+    try:
         call = wire.read()
     except wire.Unreadable as e:
         return wire.refuse_unread(e)

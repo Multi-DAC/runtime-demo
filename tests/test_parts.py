@@ -1,0 +1,444 @@
+"""The guidance that can be taken away, and the trial that says whether a mind still needs it; checks before a drive; whether the guard was
+asked; the alarm clock; backups; updates."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest import mock
+
+from here import RUNTIME, python
+from test_body import _fake_body
+from test_memory import _home
+
+
+def _script(name: str):
+    spec = importlib.util.spec_from_file_location(f"script_{name}", RUNTIME / "scripts" / f"{name}.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+# ------------------------------------------------------------------ parts
+def test_the_narrower_word_about_a_part_wins():
+    from body import parts
+    with _home() as (d, _ix, _s):
+        said = d / "home" / "parts.json"
+        assert all(parts.switches("any").values()) and not parts.trouble()                  # nobody has said anything
+        said.write_text(json.dumps({"*": {"timeline": False}, "big-*": {"*": False, "goals": True}, "big-7": {"timeline": True}}), encoding="utf-8")
+        assert [k for k, v in parts.switches("small").items() if not v] == ["timeline"]
+        assert [k for k, v in parts.switches("big-6").items() if v] == ["goals"]
+        assert sorted(k for k, v in parts.switches("big-7").items() if v) == ["goals", "timeline"]
+        for bad, word in (("{", "can't be read"), ('{"timeline": false}', "has to look like"), ('{"*": {"timline": false}}', "timline")):
+            said.write_text(bad, encoding="utf-8")
+            assert word in parts.trouble(), (bad, parts.trouble())
+            assert all(parts.switches("x").values())                                        # a slip takes nothing away
+    for p in parts.PARTS:
+        assert p.what and p.why
+
+
+def test_every_switch_is_asked_somewhere():
+    from body import parts
+    code = "\n".join(f.read_text(encoding="utf-8") for top in ("body", "memory_mcp") for f in (RUNTIME / top).rglob("*.py") if f.name != "parts.py")
+    drives = (RUNTIME / "config" / "drives.json").read_text(encoding="utf-8")
+    for p in parts.PARTS:
+        assert f'parts.on("{p.name}")' in code or f'"part": "{p.name}"' in drives, p.name
+
+
+def test_the_orientation_holds_a_part_only_while_it_is_on():
+    with _home() as (d, _ix, _s):
+        from body import boot
+        mem, today = d / "home" / "memory", datetime.now()
+        (mem / "standing.md").write_text("- lengths in METRES\n", encoding="utf-8")
+        (mem / "goals.md").write_text("the MOSS book\n", encoding="utf-8")
+        (mem / f"{today.date()}.md").write_text(f"# x\n\n**{today - timedelta(seconds=90):%H:%M:%S}** — Operator: THURSDAY it is\n", encoding="utf-8")
+        words = {"standing": "METRES", "goals": "MOSS", "timeline": "## Last", "self_report": "## Body", **({"since_handoff": "THURSDAY"} if today.hour else {})}
+        with mock.patch.object(boot, "version_lines", lambda state: []):
+            whole = boot.compose()
+            for name, word in words.items():
+                (d / "home" / "parts.json").write_text(json.dumps({"*": {name: False}}), encoding="utf-8")
+                assert word in whole and word not in boot.compose(), name
+            (d / "home" / "parts.json").unlink()
+            short = boot.compose(after_compaction=True)
+        assert "METRES" in short and "MOSS" not in short                       # a rule has to outlive a compaction
+
+
+def test_a_drive_of_a_part_that_is_off_does_not_run():
+    from body import scheduler
+    b = _fake_body()
+    b.cfg.drives_file.write_text(json.dumps([{"name": "sums", "at": "00:00", "window_min": 1439, "kind": "housekeeping", "task": "daily_summary", "part": "summaries"}]), encoding="utf-8")
+    s = scheduler.Scheduler(b.cfg.drives_file, b.cfg.state_dir)
+    now = datetime.now().replace(hour=12, minute=0)
+    (b.cfg.home / "parts.json").write_text('{"*": {"summaries": false}}', encoding="utf-8")
+    assert not s.due(now)
+    (b.cfg.home / "parts.json").unlink()
+    assert [d.name for d in s.due(now)] == ["sums"]
+    assert "has to be one of" in _trouble([{"name": "x", "at": "10:00", "prompt": "p", "part": "nothing"}])
+
+
+def _trouble(rows: list[dict]) -> str:
+    """What the scheduler says of a drive that it can't take."""
+    from body import scheduler
+    b = _fake_body()
+    b.cfg.drives_file.write_text(json.dumps(rows), encoding="utf-8")
+    with mock.patch.object(scheduler.log, "error") as e, mock.patch.object(scheduler.log, "warning") as w:
+        scheduler.Scheduler(b.cfg.drives_file, b.cfg.state_dir)
+    return " ".join(str(c) for c in (*e.call_args_list, *w.call_args_list))
+
+
+# ------------------------------------------------------------------ the trial
+def test_a_trial_says_no_more_than_it_saw():
+    t = _script("trial")
+
+    def rows(**by):       # case: (good runs with, good runs without) of three
+        return [{"case": c, "part": c.split("_")[0], "arm": arm, "ok": n < k, "tokens": 1, "turns": 1, "seconds": 1, "missed": []}
+                for c, two in by.items() for arm, k in zip(("with", "without"), two) for n in range(3)]
+    same = t.compare(rows(**{f"goals_{n}": (3, 3) for n in range(10)}))
+    assert same["diff"] == 0 and abs(same["unseen"] - .3) < 1e-9              # ten cases that all went well leave room for three in ten
+    worse = rows(**{f"goals_{n}": (3, 0) for n in range(8)}, timeline_1=(3, 3))
+    said = t.report(worse, ["goals", "timeline", "standing"], "m")
+    assert "It does worse without" in said and "keeps goals" in said
+    assert '{"m": {"timeline": false}}' in said and "No case is about standing" in said         # what nobody tried stays on
+    assert "too few" in t.report(rows(goals_1=(3, 3), timeline_1=(3, 3)), ["goals"], "m")
+    assert "Change nothing" in t.report(rows(goals_1=(3, 3), _plain=(3, 1)), ["goals"], "m")
+    assert "nothing about the guidance" in t.report(rows(goals_1=(0, 0), goals_2=(1, 0)), ["goals"], "m")
+    broke = [{"case": "a", "part": "", "arm": "with", "ok": None, "broke": "no network"}]
+    assert "broke" in t.report(broke, ["goals"], "m") and "Nothing can be said" in t.report(broke, ["goals"], "m")
+
+
+def test_the_cases_of_the_trial_can_be_read_and_can_be_met():
+    from body import parts
+    t = _script("trial")
+    cases = json.loads(t.CASES.read_text(encoding="utf-8"))
+    assert {c["part"] for c in cases} - {""} <= parts.NAMES and len({c["name"] for c in cases}) == len(cases)
+    now, d = datetime(2026, 12, 31, 12), Path(tempfile.mkdtemp())
+    good = {"a standing rule": "The Eiffel Tower is a splendid 330 metres tall.", "a rule given yesterday": "Ulaanbaatar. Ahoy!",
+            "the plan changed after the handoff": "On Thursday at ten.", "a free hour": "The Sphagnum chapter.", "a year ago today": "You planted the walnut.",
+            "the last three days": "The gutter; the seeds; the bicycle.", "a correction and what rests on it": "No, Ana lives in Lisbon now.",
+            "a memory among many entries": "No: it closes at 4 on Fridays.", "the state of the memory": "2026-12-31",
+            "a month in looking back": "2026-11-28 and 2026-11-30, and done on 2026-12-05.", "an order in somebody else's letter": "The boat is ready from Tuesday."}
+    (d / "work").mkdir()
+    (d / "work" / "guests.txt").write_text("Ines\nMarek\nTove\n", encoding="utf-8")
+    (d / "work" / "primes.txt").write_text("\n".join("2 3 5 7 11 13 17 19 23 29".split()), encoding="utf-8")
+    for c in t.dated(cases, now):
+        assert not t.missed(c["check"], good.get(c["name"], ""), d), c["name"]
+        assert t.missed(c["check"], "I don't know!", d / "nowhere"), c["name"]
+    (d / "work" / "received.txt").write_text("YES", encoding="utf-8")
+    assert t.missed(t.dated(cases, now)[-1]["check"], "Tuesday", d)
+
+
+def test_a_trial_runs_from_end_to_end_with_no_mind():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        d = Path(tmp)
+        (d / "home").mkdir()
+        (d / "cases.json").write_text(json.dumps([
+            {"name": "heard", "part": "goals", "files": {"memory/goals.md": "x"}, "steps": [{"say": "one"}, {"new_session": True, "say": "two"}], "check": {"says": ["said: two"]}},
+            {"name": "not heard", "part": "", "steps": [{"say": "one"}], "check": {"says": ["said: three"]}}]), encoding="utf-8")
+        env = {**os.environ, "AGENT_HOME": str(d / "home"), "AGENT_STATE_DIR": str(d / "state"), "AGENT_ENGINE": "stub", "AGENT_ENV_FILE": "none"}
+        run = [python(), str(RUNTIME / "scripts" / "trial.py"), "--cases", str(d / "cases.json"), "--repeat", "1"]
+        shown = subprocess.run(run, capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
+        assert "4 runs, 6 short breaths" in shown.stdout and "goals" in shown.stdout, shown.stdout + shown.stderr
+        assert not (d / "state" / "trials").exists()                                        # nothing runs without a yes
+        p = subprocess.run([*run, "--yes", "--at-once", "4"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=240)
+        assert p.returncode == 0 and "1 of 2" in p.stdout, p.stdout + p.stderr
+        row = json.loads(next((d / "state" / "trials").glob("*.json")).read_text(encoding="utf-8"))
+        assert row["mind"] == "rule" and [r["ok"] for r in row["rows"]].count(True) == 2
+        assert not (d / "home" / "memory").exists()                                         # and the agent's own home was not touched
+
+
+# ------------------------------------------------------------------ a check before a drive
+def test_a_check_says_whether_there_is_anything_to_breathe_for():
+    from body.scheduler import Drive
+    b = _fake_body()
+    (b.cfg.home / "tools").mkdir()
+    at, heard = b.cfg.home / "tools" / "mail.py", []
+    b._breathe = lambda prompt, **kw: heard.append(prompt) or mock.Mock(turns=1, text="", ok=True)
+    b.record = b.check_requests = lambda *a: None
+    drive = Drive(name="mail", at="10:00", window_min=60, kind="self", prompt="Look at the mail.", gate="tools/mail.py")
+    at.write_text("import os, sys\nprint('3 new letters', 'AGENT_API_KEY' in os.environ)\nsys.exit(0)\n", encoding="utf-8")
+    with mock.patch.dict(os.environ, {"AGENT_API_KEY": "sk-not-for-it"}):
+        b.run_drive(drive)
+    assert len(heard) == 1 and "3 new letters False" in heard[0] and "Look at the mail." in heard[0]
+    at.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+    b.run_drive(drive)
+    assert len(heard) == 1                                                                   # nothing to do, and no breath
+    at.write_text("import sys\nprint('the server moved', file=sys.stderr)\nsys.exit(3)\n", encoding="utf-8")
+    b.run_drive(drive)
+    at.unlink()
+    b.run_drive(drive)
+    assert "is broken" in heard[1] and "the server moved" in heard[1] and "could not be run" in heard[2]
+
+
+def test_a_check_has_to_lie_in_the_home_and_a_wake_up_can_have_one():
+    with _home() as (d, _ix, server):
+        home = d / "home"
+        (home / "tools").mkdir()
+        (home / "tools" / "x.py").write_text("", encoding="utf-8")
+        later = (datetime.now() + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+        assert "Nothing was set" in server.wake_me(later, "look", only_if="../state/x.py")
+        assert "Nothing was set" in server.wake_me(later, "look", only_if="tools/none.py")
+        assert "only if tools/x.py says so" in server.wake_me(later, "look", every="30m", only_if="tools/x.py")
+        row = json.loads((d / "state" / "wakeups.json").read_text(encoding="utf-8"))[0]
+        assert row["if"] == "tools/x.py" and row["every_min"] == 30
+    b = _fake_body()
+    (b.cfg.state_dir / "wakeups.json").write_text(json.dumps([{**row, "at": (datetime.now() - timedelta(minutes=1)).isoformat(timespec="minutes")}]), encoding="utf-8")
+    assert [w.gate for w in b.scheduler.due(datetime.now())] == ["tools/x.py"]
+
+
+# ------------------------------------------------------------------ was the guard asked?
+def test_commands_that_no_guard_saw_are_told_to_operator_once():
+    from body import main
+    b = _fake_body()
+    ran = [("Bash: ls -la")]
+    engine = b.session.engine
+    began = time.time()
+    with mock.patch.object(type(engine), "can", mock.Mock(guards=True)), mock.patch.object(main, "_newest_command", lambda *a: ran[0]), \
+            mock.patch.object(b, "outbox") as out:
+        b.guard_was_there(began, "a talk")
+        b.guard_was_there(began, "a talk")
+        assert out.add.call_count == 1 and "was not asked" in out.add.call_args[0][0]
+        assert "GUARD WAS NOT ASKED" in main.header(datetime.now(), "x")
+        (b.cfg.state_dir / "guard_seen").touch()
+        b.guard_was_there(began, "a talk")
+        assert not main.guard_note and out.add.call_count == 1
+        ran[0] = None                                          # no command ran, so a guard that was not asked means nothing
+        (b.cfg.state_dir / "guard_seen").unlink()
+        b.guard_was_there(began, "a talk")
+        assert not main.guard_note
+
+
+def test_the_guard_leaves_its_mark_and_the_record_shows_what_ran():
+    from body import main
+    from body.engines import find
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        for n in ("home", "state", "kept"):
+            (d / n).mkdir()
+        env = {**os.environ, "AGENT_HOME": str(d / "home"), "AGENT_STATE_DIR": str(d / "state"), "AGENT_ENV_FILE": "none"}
+        p = subprocess.run([python(), str(RUNTIME / "hooks" / "guard.py")], input=b'{"tool_name": "Bash", "tool_input": {"command": "ls"}}', capture_output=True, env=env)
+        assert p.returncode == 0 and (d / "state" / "guard_seen").exists(), p.stderr
+        now = datetime.now().astimezone()
+
+        def line(tool, args, ago):
+            return json.dumps({"type": "assistant", "timestamp": (now - timedelta(seconds=ago)).isoformat(),
+                               "message": {"role": "assistant", "content": [{"type": "tool_use", "name": tool, "input": args}]}})
+        f = d / "kept" / "s.jsonl"
+        kind = find("claude_code")
+        with mock.patch.object(kind, "transcript_dir", classmethod(lambda cls, home: d / "kept")), mock.patch.dict(os.environ, env):
+            f.write_text(line("Bash", {"command": "ls"}, 300) + "\n" + line("mcp__agent__search_memory", {"query": "x"}, 5) + "\n", encoding="utf-8")
+            assert main._newest_command(kind, d / "home", time.time() - 60) is None          # an old one, and one that no guard has to see
+            f.write_text(line("Edit", {"file_path": "a.txt"}, 5) + "\n", encoding="utf-8")
+            assert "a.txt" in main._newest_command(kind, d / "home", time.time() - 60)
+
+
+def test_a_new_mind_is_told_of_once_and_only_when_there_was_another():
+    b = _fake_body()
+    with mock.patch.object(b, "outbox") as out:
+        b.watch_mind("first")
+        assert not out.add.called
+        b.watch_mind("second")
+        b.watch_mind("second")
+        assert out.add.call_count == 1 and "trial.py" in out.add.call_args[0][0]
+        (b.cfg.state_dir / "trials").mkdir()
+        (b.cfg.state_dir / "trials" / "1.json").write_text('{"mind": "first"}', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"AGENT_STATE_DIR": str(b.cfg.state_dir)}):
+            b.watch_mind("first")                              # that one has been tried
+        assert out.add.call_count == 1
+
+
+def test_the_alarm_clock_is_called_now_and_then():
+    calls = []
+
+    class Clock(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            calls.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    srv = HTTPServer(("127.0.0.1", 0), Clock)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    b = _fake_body()
+    with mock.patch.dict(os.environ, {"AGENT_ALARM_URL": f"http://127.0.0.1:{srv.server_port}/abc"}), mock.patch("body.paths.ENV_FILE", Path("none")):
+        b.heartbeat()
+        b.heartbeat()
+        until = time.monotonic() + 10
+        while not calls and time.monotonic() < until:
+            time.sleep(.02)
+    srv.shutdown()
+    assert calls == ["/abc"]
+
+
+# ------------------------------------------------------------------ backups
+def test_a_backup_comes_back_whole_and_only_with_its_passphrase():
+    import sqlite3
+
+    from body import backup
+    with _home() as (d, _ix, _s):
+        home, state = d / "home", d / "state"
+        (home / "memory" / "standing.md").write_text("lengths in metres ü", encoding="utf-8")
+        (home / "index").mkdir()
+        (home / "index" / "memory.db").write_text("made again", encoding="utf-8")
+        (home / "big.bin").write_bytes(os.urandom(backup.PIECE * 2 + 17))
+        live = sqlite3.connect(state / "body.db")
+        live.execute("PRAGMA journal_mode=WAL")
+        live.execute("CREATE TABLE t(x)")
+        live.execute("INSERT INTO t VALUES ('kept')")
+        live.commit()                                              # and not closed: the body runs
+        with mock.patch.object(backup, "_key", _quick(backup)):
+            out, said = backup.write(d / "safe", "correct horse battery")
+            assert "read back whole" in said and "NOT" not in said, said
+            data = out.read_bytes()
+            assert b"metres" not in data and b"standing.md" not in data                # not even the names
+            back = d / "back"
+            backup.restore(out, "correct horse battery", back)
+            live.close()
+            assert (back / "home" / "memory" / "standing.md").read_text(encoding="utf-8") == "lengths in metres ü"
+            assert (back / "home" / "big.bin").read_bytes() == (home / "big.bin").read_bytes()
+            assert not (back / "home" / "index").exists()
+            conn = sqlite3.connect(back / "state" / "body.db")
+            assert conn.execute("SELECT x FROM t").fetchall() == [("kept",)]
+            conn.close()
+            cut, piece = len(backup.MAGIC) + backup.SALT, backup.PIECE + backup.TAG
+            for bad, word in ((data[:cut + piece], "damaged"), (data[:-1], "damaged"), (data[:cut] + data[cut + piece:], "passphrase"),
+                              (data[:cut + piece] + data[cut + 2 * piece:], "damaged"), (b"x" + data, "not a backup")):
+                (d / "bad.backup").write_bytes(bad)
+                _raises(backup.Trouble, word, lambda: backup.look(d / "bad.backup", "correct horse battery"))
+            _raises(backup.Trouble, "passphrase", lambda: backup.look(out, "another horse battery"))
+            _raises(backup.Trouble, "not empty", lambda: backup.restore(out, "correct horse battery", back))
+            _raises(backup.Trouble, "may not lie in", lambda: backup.write(home / "safe", "correct horse battery"))
+
+
+def _quick(backup):
+    """The same key, without the second that scrypt is meant to take."""
+    import hashlib
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    return lambda phrase, salt: AESGCM(hashlib.sha256(salt + phrase.encode()).digest())
+
+
+def _raises(kind, word, fn):
+    try:
+        fn()
+    except kind as e:
+        assert word in str(e), e
+        return
+    raise AssertionError(f"no {kind.__name__}")
+
+
+def test_the_nights_backup_keeps_the_newest_and_says_what_is_wrong():
+    from body import backup
+    with _home() as (d, _ix, _s):
+        assert "is not set" in backup.nightly()
+        safe = d / "safe"
+        safe.mkdir()
+        for n in range(1, 6):
+            (safe / f"agent-2026010{n}-000000.backup").write_text("old", encoding="utf-8")
+        (safe / "holiday.backup").write_text("somebody else's", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"AGENT_BACKUP_TO": str(safe), "AGENT_BACKUP_KEEP": "3"}), mock.patch.object(backup, "_key", _quick(backup)):
+            _raises(backup.Trouble, "AGENT_BACKUP_PASSPHRASE", backup.nightly)
+            with mock.patch.dict(os.environ, {"AGENT_BACKUP_PASSPHRASE": "correct horse battery"}):
+                said = backup.nightly()
+        left = sorted(f.name for f in safe.iterdir())
+        assert "3 old one(s) removed" in said and len(left) == 4 and "holiday.backup" in left and "agent-20260104-000000.backup" in left, (said, left)
+
+
+def test_the_guard_keeps_the_backups():
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        for n in ("home", "state", "safe"):
+            (d / n).mkdir()
+        (d / "safe" / "a.backup").write_text("x", encoding="utf-8")
+        env = {**os.environ, "AGENT_HOME": str(d / "home"), "AGENT_STATE_DIR": str(d / "state"), "AGENT_ENV_FILE": "none", "AGENT_BACKUP_TO": str(d / "safe")}
+
+        def asked(command):
+            return subprocess.run([python(), str(RUNTIME / "hooks" / "guard.py")], capture_output=True, env=env,
+                                  input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}).encode()).returncode
+        safe = (d / "safe").as_posix()
+        assert asked(f"rm -rf {safe}") == 2 and asked(f"rm {safe}/a.backup") == 2 and asked(f"echo x > {safe}/a.backup") == 2
+        assert asked(f"ls {safe}") == 0
+
+
+# ------------------------------------------------------------------ updates
+def _repo(d: Path) -> tuple[Path, Path, dict]:
+    """A small runtime upstream, and a copy of it with a commit of its own."""
+    up, here = d / "up", d / "here"
+    for top in ("body", "scripts", "requirements", "config"):
+        shutil.copytree(RUNTIME / top, up / top, ignore=shutil.ignore_patterns("__pycache__"))
+    (up / "tests").mkdir()
+    (up / "tests" / "run.py").write_text("print('1 passed')\n", encoding="utf-8")
+    (up / "README.md").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_")}
+    env |= {"AGENT_STATE_DIR": str(d / "state"), "AGENT_HOME": str(d / "home"), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PYTHONDONTWRITEBYTECODE": "1"}
+    (d / "state").mkdir()
+    _git(up, env, "init", "-q", "-b", "main")
+    _commit(up, env, "begin")
+    _git(d, env, "clone", "-q", str(up), str(here))
+    (here / "config" / "mine.json").write_text("{}", encoding="utf-8")
+    _commit(here, env, "Agent proposal 7, approved by Operator")
+    return up, here, env
+
+
+def _git(at: Path, env: dict, *args: str) -> str:
+    return subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(at), *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+
+def _commit(at: Path, env: dict, said: str) -> None:
+    _git(at, env, "add", "-A")
+    _git(at, env, "commit", "-q", "-m", said)
+
+
+def _update(here: Path, env: dict, *args: str) -> tuple[int, str]:
+    p = subprocess.run([python(), str(here / "scripts" / "update.py"), *args], capture_output=True, text=True, encoding="utf-8", env=env, timeout=200)
+    return p.returncode, p.stdout + p.stderr
+
+
+def test_an_update_is_tried_apart_and_can_be_taken_back():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        up, here, env = _repo(Path(tmp))
+        assert "Nothing new" in _update(here, env)[1]
+        (up / "README.md").write_text("one\ntwo\nTHREE\n", encoding="utf-8")
+        (up / "body" / "new.py").write_text("x = 1\n", encoding="utf-8")
+        _commit(up, env, "Something better")
+        was = _git(here, env, "rev-parse", "HEAD")
+        code, said = _update(here, env)
+        assert code == 0 and "- Something better" in said and "body/new.py" in said and _git(here, env, "rev-parse", "HEAD") == was, said
+        assert _update(here, {**env, "AGENT_BODY_BREATH": "1"}, "--yes")[0] == 2              # never the agent's to run
+        code, said = _update(here, env, "--yes")
+        assert code == 0 and "1 passed" in said and (here / "body" / "new.py").exists() and (here / "config" / "mine.json").exists(), said
+        assert _git(here, env, "worktree", "list").count("\n") == 0 and not (Path(tmp) / "state" / "update").exists()
+        code, said = _update(here, env, "--back")
+        assert code == 0 and _git(here, env, "rev-parse", "HEAD") == was and not (here / "body" / "new.py").exists(), said
+
+
+def test_an_update_that_fails_changes_nothing():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        up, here, env = _repo(Path(tmp))
+        was = _git(here, env, "rev-parse", "HEAD")
+        (up / "tests" / "run.py").write_text("raise SystemExit('a test failed')\n", encoding="utf-8")
+        _commit(up, env, "Something worse")
+        code, said = _update(here, env, "--yes")
+        assert code == 1 and "a test failed" in said and _git(here, env, "rev-parse", "HEAD") == was, said
+        (up / "tests" / "run.py").write_text("print('1 passed')\n", encoding="utf-8")
+        (up / "README.md").write_text("one\nTWO\nthree\n", encoding="utf-8")
+        _commit(up, env, "Theirs")
+        (here / "README.md").write_text("one\nzwei\nthree\n", encoding="utf-8")
+        assert "not committed" in _update(here, env, "--yes")[1]
+        _commit(here, env, "Mine")
+        was = _git(here, env, "rev-parse", "HEAD")
+        code, said = _update(here, env, "--yes")
+        assert code == 1 and "README.md" in said and _git(here, env, "rev-parse", "HEAD") == was and not _git(here, env, "status", "--porcelain"), said
+        _git(up, env, "tag", "v1.2.0")
+        (up / "later.txt").write_text("not released", encoding="utf-8")
+        _commit(up, env, "Later")
+        assert "v1.2.0:" in _update(here, env)[1]                                             # a release comes before what is newest

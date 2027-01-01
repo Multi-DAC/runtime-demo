@@ -33,6 +33,8 @@ MODEL = "qwen3"
 MAX_SEQ = 512
 RERANKER = "Qwen/Qwen3-Reranker-0.6B"
 RERANK_SEQ = 640
+# What was looked at and measured, and nothing newer: a model is a download like any package
+REVISIONS = {"Qwen/Qwen3-Embedding-0.6B": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3", RERANKER: "e61197ed45024b0ed8a2d74b80b4d909f1255473"}
 FRESH = 128              # texts since the build that one search may embed, newest first; on a processor a quarter of it
 
 
@@ -61,12 +63,21 @@ def text_key(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()
 
 
+def fetch(log=print) -> None:
+    """For the setup: the models into the local cache, since no breath ever asks for one. HF_HUB_OFFLINE=0 has to be set before this file is read."""
+    import torch
+    from huggingface_hub import snapshot_download
+    for name in (MODELS[MODEL][0], *([RERANKER] if reranks("cuda" if torch.cuda.is_available() else "cpu") else [])):
+        log(f"fetching {name}, about 1.2 GB unless it is here already …", flush=True)
+        snapshot_download(name, revision=REVISIONS[name], allow_patterns=["*.json", "*.jinja", "*.txt", "*.safetensors"])
+
+
 def load_model(model: str = MODEL, device: str | None = None):
     import torch
     from sentence_transformers import SentenceTransformer
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     kw = {"model_kwargs": {"torch_dtype": torch.float16}} if device == "cuda" else {}
-    m = SentenceTransformer(MODELS[model][0], device=device, **kw)
+    m = SentenceTransformer(MODELS[model][0], device=device, revision=REVISIONS[MODELS[model][0]], **kw)
     m.max_seq_length = MAX_SEQ
     return _reads_once(m)
 
@@ -202,7 +213,7 @@ class Dense:
             import torch
             from sentence_transformers import CrossEncoder
             kw = {"model_kwargs": {"torch_dtype": torch.float16}} if self.device == "cuda" else {}
-            self.judge = _reads_once(CrossEncoder(RERANKER, device=self.device, max_length=RERANK_SEQ, **kw))
+            self.judge = _reads_once(CrossEncoder(RERANKER, device=self.device, max_length=RERANK_SEQ, revision=REVISIONS[RERANKER], **kw))
         return [float(s) for s in self.judge.predict([(query, t) for t in texts], batch_size=32, show_progress_bar=False)]
 
     def encode(self, query: str):

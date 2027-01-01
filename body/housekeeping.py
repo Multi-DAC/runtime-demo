@@ -9,7 +9,7 @@ from pathlib import Path
 from . import engines
 from .config import Config
 from .machine import BASH, QUIET, WINDOWS
-from .secrets import keyless
+from .secrets import KEYS, keyless
 from .session import housekeeping as run_model
 
 log = logging.getLogger("body.housekeeping")
@@ -74,6 +74,30 @@ def run_script(cfg: Config, script: str, timeout: int = 1800) -> str:
     out = (proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace")).strip()
     log.info("script %s exit %s: %s", path.name, proc.returncode, out[-300:].replace("\n", " | "))
     return f"exit {proc.returncode}: {out[-500:]}"
+
+
+CHECK_S, CHECK_SAYS = 60, 4000
+
+
+def check(cfg: Config, name: str, env: dict[str, str]) -> tuple[bool, str]:
+    """A check of the agent's own, run before a drive or a wake-up that names it (its "if"): whether to breathe, and what it
+    printed. It gets what the agent's commands get in a breath and nothing more. One that is broken must not silence what it
+    guards, so then the breath is drawn and says so."""
+    from .machine import venv_python
+    from .scheduler import check_file
+    path, wrong = check_file(name, cfg.home)
+    if wrong:
+        return True, f"(Your check could not be run: {wrong}.)"
+    own = venv_python(cfg.home)
+    try:
+        p = subprocess.run([str(own if own.is_file() else cfg.python_bin), str(path)], capture_output=True, timeout=CHECK_S, cwd=str(cfg.home),
+                           stdin=subprocess.DEVNULL, env={k: v for k, v in env.items() if k not in KEYS}, **QUIET)
+    except (OSError, subprocess.SubprocessError) as e:
+        return True, f"(Your check {name} is broken: {str(e)[:300]})"
+    said = p.stdout.decode("utf-8", "replace").strip()[:CHECK_SAYS]
+    if p.returncode in (0, 1):
+        return p.returncode == 0, f"Your check {name} printed:\n{said}" if said else ""
+    return True, f"(Your check {name} is broken: exit code {p.returncode}. {p.stderr.decode('utf-8', 'replace').strip()[-600:]})"
 
 
 def nightly_sync(cfg: Config) -> str:
@@ -188,6 +212,11 @@ def skill_mining(cfg: Config) -> str:
     return f"{len(new)} draft(s): {', '.join(new)}" if new else f"no new drafts ({res.text[:80]})"
 
 
-TASKS = {"daily_summary": daily_summary, "nightly_sync": nightly_sync, "prune_cap_transcripts": prune_cap_transcripts,
+def backup(cfg: Config) -> str:
+    from .backup import nightly
+    return nightly()
+
+
+TASKS = {"backup": backup, "daily_summary": daily_summary, "nightly_sync": nightly_sync, "prune_cap_transcripts": prune_cap_transcripts,
          "weekly_summary": weekly_summary, "monthly_summary": monthly_summary,
          "proposals_digest": proposals_digest, "skill_mining": skill_mining}

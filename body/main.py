@@ -31,7 +31,7 @@ _BODY = Path(__file__).resolve().parent
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != _BODY]
 sys.path.insert(0, str(RUNTIME))
 
-from body import approvals, channels, daylog, housekeeping, paths, procs, proposals, store, sync  # noqa: E402
+from body import approvals, channels, daylog, housekeeping, parts, paths, procs, proposals, store, sync  # noqa: E402
 from body.channels import Channel, Channels, Heard  # noqa: E402
 from body.config import Config, load  # noqa: E402
 from body.machine import only_mine  # noqa: E402
@@ -58,6 +58,7 @@ BROKE_OFF = ("\n\n(A breath for this broke off a moment ago. Whatever it had don
              "again.)")
 STUCK_S = 3600            # between breaths, no step takes this long: the heartbeat stops, and the pilot light starts a new body
 INBOX_SETTLE_S = 3        # a message that the sender's app split, or a burst, lands within this; read it whole
+ALARM_EVERY_S = 240
 TYPING_S = 4.5            # how often "is typing" is said again while an answer is being written; Telegram shows it for five seconds
 
 
@@ -90,6 +91,7 @@ def take_lock(state_dir: Path) -> Path | None:
 SYNC_FAILED = ("ADD FAILED", "commit failed", "PUSH FAILED", "sync error")
 sync_note = ""         # set by Body.note_sync while the self sync is failing; every header carries it
 postbox_note = ""      # set by Body.note_postbox while a file in the post box has not been in a breath's header
+guard_note = ""        # set by Body.guard_was_there while commands ran in the last breath that the guard did not see
 tools_note = ""        # set by Body.tools_were_there while the breath before had none of the body's own tools
 memory_note = ""       # set by Body.watch_memory while one process holds more memory than the alarm allows
 
@@ -98,7 +100,7 @@ def header(now: datetime, source: str) -> str:
     post = f" · {postbox_note}" if postbox_note else ""
     warn = f" · {sync_note}" if sync_note else ""
     mem = f" · {memory_note}" if memory_note else ""
-    tools = f" · {tools_note}" if tools_note else ""
+    tools = "".join(f" · {note}" for note in (tools_note, guard_note) if note)
     return f"[{now.strftime('%Y-%m-%d %a %H:%M')} · Day {index.day_number(now.date())} · {source}{post}{warn}{mem}{tools}]"
 
 
@@ -186,6 +188,7 @@ class Body:
         self.read_unanswered: set[int] = set()       # read by a breath that ended without answering them
         self.last_exchange_at: datetime | None = None
         self.msg_hold_until: datetime | None = None
+        self.called = -ALARM_EVERY_S
         self.heavy_told: dict[tuple[int, int | None], int] = {}   # (pid, created) -> bytes when last reported
 
     def _heartbeat_loop(self) -> None:
@@ -289,6 +292,10 @@ class Body:
                     raise
             self.last_good = stamp(datetime.now())
             self.tools_were_there(began, label)
+            with may_fail("the look at the guard"):
+                self.guard_was_there(began, label)
+            with may_fail("the look at the mind"):
+                self.watch_mind(model)
             with may_fail("noting that the mind is back"):
                 self.owed.mind_is_back()
                 self.scheduler.awake()
@@ -349,6 +356,55 @@ class Body:
                 daylog.append("body", "the body's own tools are back")
         tools_note = "" if there else "YOUR OWN TOOLS DID NOT START last time: what you did with them did not happen; try one before you rely on it"
 
+    def guard_was_there(self, began: float, label: str) -> None:
+        """A CLI may stop calling its hooks: an update does it, a setting, a flag of its own. Nothing else would show it, for what
+        a guard lets through looks like what no guard has seen. So the record of the breath is held against the guard's own mark."""
+        global guard_note
+        engine = self.session.engine
+        if not engine.can.guards or (row := _newest_command(engine, self.cfg.home, began)) is None:
+            return
+        try:
+            there = (self.cfg.state_dir / "guard_seen").stat().st_mtime >= began - 2
+        except OSError:
+            there = False
+        if not there and not guard_note:
+            daylog.append("body", f"THE GUARD WAS NOT ASKED in {label}, though commands ran ({row[:80]})")
+            self.outbox.add(f"[body] The guard was not asked in the last breath, though commands ran in it: {engine.cli} does not call its hooks any more, "
+                            f"after an update perhaps. Until it does, nothing keeps the agent from changing its own body. scripts/check_engine.py "
+                            f"{engine.name} tells more.", datetime.now(), notice=True)
+        elif there and guard_note:
+            daylog.append("body", "the guard is asked again")
+        guard_note = "" if there else "THE GUARD WAS NOT ASKED last time: Operator knows; do nothing that it would refuse"
+
+    def watch_mind(self, model: str) -> None:
+        """Said once for each new mind: which of the body's parts it needs is not known yet."""
+        with State(self.cfg.state_dir) as db:
+            was = db.get("mind")
+            if not model or was == model:
+                return
+            db.set("mind", model)
+        if was:
+            log.info("the mind changed from %s to %s", was, model)
+            daylog.append("body", f"the mind changed from {was} to {model}")
+            if not parts.tried(model):
+                self.outbox.add(f"[body] The mind is now {model}; it was {was}. Much of what the body tells it was written for earlier ones. "
+                                f"scripts/trial.py finds out what it does as well without.", datetime.now(), notice=True)
+
+    def sound_alarm_clock(self) -> None:
+        """Every few minutes the body calls an address of Operator's (AGENT_ALARM_URL) at a service that raises the alarm when the
+        calls stop. Nothing that runs here could tell them that this computer is off."""
+        if time.monotonic() - self.called < ALARM_EVERY_S or not (url := paths.ruled("AGENT_ALARM_URL")):
+            return
+        self.called = time.monotonic()
+
+        def call() -> None:
+            import httpx
+            try:
+                httpx.get(url, timeout=20).raise_for_status()
+            except Exception as e:  # noqa: BLE001
+                log.warning("the alarm clock could not be called: %s", type(e).__name__)
+        threading.Thread(target=call, name="alarm", daemon=True).start()
+
     def heartbeat(self) -> None:
         """A breath may take as long as it likes. Between breaths the main loop must get somewhere within STUCK_S; if it
         hangs there (a send, a sync), a beating heart would hide that for good."""
@@ -361,6 +417,7 @@ class Body:
                 "last_breath": self.session.state.get("last_label"), "busy": self.busy[1] if self.busy else ""}), encoding="utf-8")
         except OSError:
             pass
+        self.sound_alarm_clock()
 
     def check_requests(self) -> None:
         """Between breaths only: honour rotate/restart flags written by Agent's tools, then apply any
@@ -658,10 +715,21 @@ class Body:
                     self.clerical, self.moved = False, time.monotonic()
                 self.scheduler.mark(d, now, "ok", detail)
                 return
+            found = ""
+            if d.gate:
+                self.clerical = True
+                try:
+                    go, found = housekeeping.check(self.cfg, d.gate, self.session.engine.env())
+                finally:
+                    self.clerical, self.moved = False, time.monotonic()
+                if not go:
+                    log.info("%s: its check finds nothing to do", d.name)
+                    self.scheduler.mark(d, now, "ok", "its check found nothing to do")
+                    return
             if d.name == "handoff":
                 self.archive_handoff(now)
             self.note_postbox()
-            prompt = f"{header(now, 'drive: ' + d.name)}\n\n{d.prompt.strip()}"
+            prompt = f"{header(now, 'drive: ' + d.name)}\n\n{d.prompt.strip()}" + (f"\n\n{found}" if found else "")
             daylog.append(f"drive {d.name}", d.prompt.strip()[:400])
             self.owed.start([d.key], now)
             res = self._breathe(prompt, kind="drive", label=d.name, effort=d.effort)
@@ -697,6 +765,8 @@ class Body:
             return
         if d.wake or d.day:
             self.say_given_up(d.name, why, d.wake)
+            if d.kind != "self":            # the agent had no part in it, and a backup that is not made should not wait to be missed
+                self.outbox.add(f"[body] {d.name} failed every time and was given up: {why[:300]}", datetime.now(), notice=True)
         else:
             tries = self.owed.get(d.key).get("tries", 0) + 1
             self.owed.broke(d.key, datetime.now(), why, began, tries=tries)
@@ -1140,6 +1210,23 @@ class Body:
         until = time.monotonic() + seconds
         while (left := until - time.monotonic()) > 0 and not self.wake.wait(timeout=min(left, 1)):
             pass
+
+
+def _newest_command(engine, home: Path, since: float) -> str | None:
+    """A command or a file tool that ran since then, from the CLI's own record. None when there was none, or no record is kept."""
+    from memory_mcp import sessions
+    hooks = str(paths.runtime() / "hooks")
+    if hooks not in sys.path:
+        sys.path.append(hooks)
+    import wire
+    acts = set(wire.SHELLS) | wire.WRITERS
+    for writer, f in sessions.transcripts(home):
+        if writer.name != engine.name or f.stat().st_mtime < since - 2:
+            continue
+        for at, who, text in writer.read_transcript(f):
+            if who == "tool" and at.timestamp() >= since and re.split(r"\W", text.strip(), maxsplit=1)[0] in acts:
+                return text
+    return None
 
 
 def _flag_reason(path: Path) -> str:

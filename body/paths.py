@@ -12,7 +12,7 @@ from pathlib import Path
 RUNTIME = Path(__file__).resolve().parent.parent
 ENV_FILE = Path(os.environ.get("AGENT_ENV_FILE") or RUNTIME / ".env")      # the tests name one that isn't there
 # All that the file with the keys may set: each channel's (body/channels/), and the one for a model's API
-KEYS = {"AGENT_API_KEY", "TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN", "SLACK_BOT_TOKEN", "MATRIX_TOKEN", "EMAIL_PASSWORD", "AGENT_PAGE_SECRET", "AGENT_PAGE_KEY"}
+KEYS = {"AGENT_API_KEY", "TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN", "SLACK_BOT_TOKEN", "MATRIX_TOKEN", "EMAIL_PASSWORD", "AGENT_PAGE_SECRET", "AGENT_PAGE_KEY", "AGENT_BACKUP_PASSPHRASE"}
 _LINE = re.compile(r"""\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(?:(["'])(.*?)\2\s*(?:\#.*)?|(.*?)(?:\s+\#.*)?|\#.*)\s*""")
 
 
