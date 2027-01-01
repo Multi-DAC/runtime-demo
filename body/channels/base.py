@@ -372,6 +372,9 @@ def free(p: Path) -> Path:
     return out
 
 
+SENT = re.compile(r"\(after (\d+) chunk\(s\)\)")           # how a message that stopped halfway says how far it got
+
+
 def chunks(text: str, cap: int) -> list[str]:
     if len(text) <= cap:
         return [text]

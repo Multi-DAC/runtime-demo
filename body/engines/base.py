@@ -280,6 +280,8 @@ class Engine:
         # them from the file themselves; one that is only in the user's environment has to stay, or those two would be without.
         for name in {*env.get("AGENT_FROM_ENV_FILE", "").split(","), *(k for k, v in paths.from_file().items() if v)} & BODYS_KEYS:
             env.pop(name, None)
+        if paths.from_file().get("AGENT_KEYS_FILE") and paths.ENV_FILE.is_file():          # the same with where they lie: the guard and the tool server read it there
+            env.pop("AGENT_KEYS_FILE", None)
         # Agent's own python first (on Windows the Store's alias would otherwise shadow it), then git and gh
         env["PATH"] = machine.search_path([str(machine.venv_python(self.cfg.home).parent)], env.get("PATH", ""))
         return env

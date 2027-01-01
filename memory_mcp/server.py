@@ -730,7 +730,8 @@ def body_status() -> str:
     else:
         lines.append(f"effort: body defaults (conversation {cfg.effort_conversation}, drives {cfg.effort_drive}); set_effort to change")
     st = index.stats()
-    lines.append("index: " + (", ".join(f"{k}={v}" for k, v in st.items()) if st.get("built") else "NOT BUILT"))
+    lines.append("index: " + (", ".join(f"{k}={v}" for k, v in st.items() if k != "unread") if st.get("built") else "NOT BUILT")
+                 + (f"; {left}" if (left := index.left_out(st)) else ""))
     lines.append(f"channels to Operator: {', '.join(cfg.channels) or 'none'}")
     from body import orders, settings
     quiet, most = settings.quiet_hours((cfg.quiet_start, cfg.quiet_end)), orders.limit()

@@ -200,7 +200,7 @@ def test_the_pilot_light_starts_what_is_dead_and_ends_what_hangs():
 
     def looks(now):
         s = _Service(now)
-        return look(d, said.append, service=s, end=ended.append, wait_s=0), s.started
+        return look(d, said.append, service=s, end=ended.append, wait_s=0, again_s=0), s.started
     for now in ("missing", "off", "unknown"):
         assert looks(now) == ("", 0)                                   # somebody wants it so
     assert looks("on") == ("started", 1) and looks("running") == ("", 0)
@@ -214,6 +214,22 @@ def test_the_pilot_light_starts_what_is_dead_and_ends_what_hangs():
     assert looks("on") == ("ended", 1) and ended == [os.getpid()]
     assert looks("running") == ("ended", 0)                            # its supervisor starts it again
     assert "HUNG" in said[-1]
+
+
+def test_the_pilot_light_lets_a_body_be_that_has_slept_with_the_computer():
+    import pilot_light
+    d, ended = Path(tempfile.mkdtemp()), []
+    procs.write_lock(d / "body.lock")
+    beat = d / "heartbeat.json"
+    beat.write_text("{}")
+    old = time.time() - 8 * 3600
+    os.utime(beat, (old, old))
+
+    def beats(s):                                                      # what the body does in the time that it is given
+        assert s > 2 * 30                                              # it beats every 30 s (Body._heartbeat_loop)
+        os.utime(beat)
+    with mock.patch.object(pilot_light.time, "sleep", beats):
+        assert pilot_light.look(d, print, service=_Service("running"), end=ended.append) == "" and ended == []
 
 
 def test_status_can_be_read_with_nothing_there_and_with_a_body():

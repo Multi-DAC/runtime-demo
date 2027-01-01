@@ -12,13 +12,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .store import Kept
-from .channels.base import chunks
+from .channels.base import SENT, chunks
 
 log = logging.getLogger("body.outbox")
 WAITS = (1, 2, 5, 10)      # minutes between tries; the last repeats
 REFUSALS = 3               # the service answered and said no this many times: it will not change its mind
 _REFUSED = re.compile(r"^refused:")
-_SENT = re.compile(r"\(after (\d+) chunk\(s\)\)")
 
 
 class Outbox:
@@ -53,8 +52,10 @@ class Outbox:
                 ok, detail, refused = False, repr(e), True
             it["tries"] += 1
             if not ok:
-                m = _SENT.search(detail)
-                if m and int(m.group(1)):          # a long reply goes in pieces, and the first ones arrived
+                m = SENT.search(detail)
+                if hasattr(detail, "rest"):        # it broke off on the channel that stood in, whose pieces may be shorter
+                    it["text"] = detail.rest
+                elif m and int(m.group(1)):        # a long reply goes in pieces, and the first ones arrived
                     it["text"] = "\n\n".join(chunks(text, channels.limit(it.get("to", "")))[int(m.group(1)):])
                 it["refused"] += int(refused)
                 it["why"] = detail

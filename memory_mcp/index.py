@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import sys
 import time
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -45,6 +47,7 @@ FADED_EXPANSION = "faded expansion"
 EXPANSION_KINDS = (EXPANSION, FADED_EXPANSION)
 HIDDEN_KINDS = ("faded", FADED_EXPANSION)      # left out of default search
 DOC_MAX_BYTES = 2_000_000   # a markdown file bigger than this is a generated register, not prose
+WAITS_S = 30                # a write waits this long for another to end, the nightly build among them
 ITEM_ID = re.compile(r"[\w.-]{1,80}")
 EPOCH = date.fromisoformat(paths.get("AGENT_DAY_ZERO", "2026-01-31"))    # the agent's first day; days are counted from it
 
@@ -87,47 +90,55 @@ def _h(*parts: str) -> str:
 
 def connect(path: Path = DB) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+    conn = sqlite3.connect(str(path), timeout=WAITS_S)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='docs'").fetchone():
-        _schema(conn)          # a new home: everything works on an index with nothing in it, until the first night builds it
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='docs'").fetchone():
+            _schema(conn)      # a new home: everything works on an index with nothing in it, until the first night builds it
+    except BaseException:
+        conn.close()           # a file that is broken has to be free, to be made anew
+        raise
     return conn
 
 
+SCHEMA = """
+    CREATE TABLE IF NOT EXISTS docs(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        date TEXT,
+        time TEXT,
+        kind TEXT,
+        text TEXT NOT NULL,
+        hash TEXT UNIQUE
+    );
+    CREATE INDEX IF NOT EXISTS docs_date ON docs(date, time);
+    CREATE INDEX IF NOT EXISTS docs_source ON docs(source, date);
+    CREATE INDEX IF NOT EXISTS docs_ref ON docs(ref);
+    CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
+        text, kind, content='docs', content_rowid='id',
+        tokenize='porter unicode61'
+    );
+    CREATE TABLE IF NOT EXISTS days(
+        date TEXT PRIMARY KEY,
+        n_daily INTEGER, n_telegram INTEGER,
+        first_time TEXT, last_time TEXT,
+        summary TEXT
+    );
+    CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS supersessions(
+        new_ref TEXT NOT NULL, old_ref TEXT NOT NULL, at TEXT,
+        PRIMARY KEY(new_ref, old_ref)
+    );
+"""
+TABLES = ("fts", "docs", "days", "meta", "supersessions")
+
+
 def _schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS docs(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source TEXT NOT NULL,
-            ref TEXT NOT NULL,
-            date TEXT,
-            time TEXT,
-            kind TEXT,
-            text TEXT NOT NULL,
-            hash TEXT UNIQUE
-        );
-        CREATE INDEX IF NOT EXISTS docs_date ON docs(date, time);
-        CREATE INDEX IF NOT EXISTS docs_source ON docs(source, date);
-        CREATE INDEX IF NOT EXISTS docs_ref ON docs(ref);
-        CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
-            text, kind, content='docs', content_rowid='id',
-            tokenize='porter unicode61'
-        );
-        CREATE TABLE IF NOT EXISTS days(
-            date TEXT PRIMARY KEY,
-            n_daily INTEGER, n_telegram INTEGER,
-            first_time TEXT, last_time TEXT,
-            summary TEXT
-        );
-        CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
-        CREATE TABLE IF NOT EXISTS supersessions(
-            new_ref TEXT NOT NULL, old_ref TEXT NOT NULL, at TEXT,
-            PRIMARY KEY(new_ref, old_ref)
-        );
-        """
-    )
+    for one in SCHEMA.split(";"):           # not executescript, which would end the transaction that a build is in
+        if one.strip():
+            conn.execute(one)
 
 
 def _insert(conn, source, ref, d, t, kind, text, ref_in_hash: bool = False) -> bool:
@@ -150,45 +161,54 @@ def _read(path: Path) -> str:
 
 
 # ---------------------------------------------------------------- sources
+UNREAD: dict[str, str] = {}         # what this build could not read, and why
+
+
+@contextmanager
+def _or_without(path: Path):
+    """What can't be read, or makes no sense, costs itself and nothing else: the build goes on and names it."""
+    try:
+        yield
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError, sqlite3.InterfaceError, sqlite3.ProgrammingError) as e:
+        name = path.relative_to(HOME).as_posix() if path.is_relative_to(HOME) else str(path)
+        UNREAD.setdefault(name, f"{type(e).__name__}: {e}"[:160])
+
 
 def ingest_store(conn) -> int:
     path = HOME / "memory" / "store_export" / "memory.jsonl"
     if not path.exists():
         return 0
     n = 0
-    with path.open(encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            try:
+    with _or_without(path), path.open(encoding="utf-8", errors="replace") as fh:
+        for line in filter(str.strip, fh):
+            with _or_without(path):
                 row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            d = (row.get("valid_from") or "")[:10] or None
-            t = (row.get("valid_from") or "")[11:19] or None
-            n += _insert(conn, "store", str(row.get("memory_id")), d, t,
-                         row.get("partition") or "memory", row.get("content"))
+                d = (row.get("valid_from") or "")[:10] or None
+                t = (row.get("valid_from") or "")[11:19] or None
+                n += _insert(conn, "store", str(row.get("memory_id")), d, t,
+                             row.get("partition") or "memory", row.get("content"))
     return n
 
 
 def ingest_items(conn) -> int:
     n = 0
     for p in sorted((HOME / "memory" / "items").glob("*.json")):
-        try:
-            row = json.loads(_read(p))
-        except json.JSONDecodeError:
-            continue
-        created = row.get("created") or ""
-        text = item_text(row)
-        item_id = row.get("id") or p.stem
-        kind = "faded" if row.get("faded") else (row.get("type") or "item")
-        added = _insert(conn, "item", item_id, created[:10] or None, created[11:19] or None, kind, text)
-        n += added
-        if added:
-            _insert(conn, "item", item_id, created[:10] or None, created[11:19] or None,
-                    FADED_EXPANSION if row.get("faded") else EXPANSION, questions_text(item_id), ref_in_hash=True)
-        for old in row.get("supersedes") or []:
-            conn.execute("INSERT OR IGNORE INTO supersessions(new_ref, old_ref, at) VALUES (?,?,?)",
-                         (item_id, str(old), created[:10] or None))
+        with _or_without(p):
+            n += _ingest_item(conn, p)
     return n
+
+
+def _ingest_item(conn, p: Path) -> bool:
+    row = json.loads(_read(p))
+    created = row["created"] if isinstance(row.get("created"), str) else ""        # a memory without a date that makes sense is still one
+    item_id = row.get("id") or p.stem
+    d, t = created[:10] or None, created[11:19] or None
+    added = _insert(conn, "item", item_id, d, t, "faded" if row.get("faded") else (row.get("type") or "item"), item_text(row))
+    if added:
+        _insert(conn, "item", item_id, d, t, FADED_EXPANSION if row.get("faded") else EXPANSION, questions_text(item_id), ref_in_hash=True)
+    for old in row.get("supersedes") or []:
+        conn.execute("INSERT OR IGNORE INTO supersessions(new_ref, old_ref, at) VALUES (?,?,?)", (item_id, str(old), d))
+    return added
 
 
 def item_text(row: dict) -> str:
@@ -271,7 +291,11 @@ def _parse_entries(text: str) -> list[tuple[str, str, str]]:
 
 
 def _ingest_entry_files(conn, files, source: str, rel_prefix: str) -> int:
-    return sum(_ingest_entries(conn, _read(p), p.stem, source, f"{rel_prefix}/{p.name}") for p in files)
+    n = 0
+    for p in files:
+        with _or_without(p):
+            n += _ingest_entries(conn, _read(p), p.stem, source, f"{rel_prefix}/{p.name}")
+    return n
 
 
 def _ingest_entries(conn, log_text: str, d: str, source: str, name: str) -> int:
@@ -299,15 +323,13 @@ def ingest_voice(conn) -> int:
     if not path.exists():
         return 0
     n = 0
-    with path.open(encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            try:
+    with _or_without(path), path.open(encoding="utf-8", errors="replace") as fh:
+        for line in filter(str.strip, fh):
+            with _or_without(path):
                 row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if row.get("text"):
-                n += _insert(conn, "telegram", f"voice:{row.get('file')}", row.get("date"), row.get("time"),
-                             "voice note", row["text"])
+                if row.get("text"):
+                    n += _insert(conn, "telegram", f"voice:{row.get('file')}", row.get("date"), row.get("time"),
+                                 "voice note", row["text"])
     return n
 
 
@@ -339,22 +361,22 @@ def ingest_telegram(conn) -> int:
     for p in paths:
         if not p.exists():
             continue
-        try:
-            obj = json.loads(_read(p))
-        except json.JSONDecodeError:
-            continue
-        for m in _tg_messages(obj):
-            if m.get("type") not in (None, "message"):
-                continue
-            text = _tg_text(m.get("text")).strip()
-            if not text:
-                continue   # media without words: voice notes arrive via their transcripts, not as placeholders
-            when = str(m.get("date") or "")
-            d, t = when[:10], when[11:19]
-            who = m.get("from") or m.get("actor") or "?"
-            # dedupe across overlapping exports on (date, time, speaker, text)
-            n += _insert(conn, "telegram", f"tg:{m.get('id')}", d, t, who, text)
+        with _or_without(p):
+            for m in _tg_messages(json.loads(_read(p))):
+                with _or_without(p):
+                    n += _ingest_message(conn, m)
     return n
+
+
+def _ingest_message(conn, m: dict) -> bool:
+    if m.get("type") not in (None, "message"):
+        return False
+    text = _tg_text(m.get("text")).strip()
+    if not text:
+        return False   # media without words: voice notes arrive via their transcripts, not as placeholders
+    when = str(m.get("date") or "")
+    # dedupe across overlapping exports on (date, time, speaker, text)
+    return _insert(conn, "telegram", f"tg:{m.get('id')}", when[:10], when[11:19], m.get("from") or m.get("actor") or "?", text)
 
 
 def _chunks_md(text: str) -> list[str]:
@@ -397,15 +419,13 @@ def ingest_docs(conn) -> int:
             parts = p.relative_to(base).parts
             if any(s.startswith(".") or s in SKIP_DIRS for s in parts[:-1]):
                 continue
-            try:
-                if p.stat().st_size > DOC_MAX_BYTES:
+            with _or_without(p):
+                if p.is_dir() or p.stat().st_size > DOC_MAX_BYTES:        # a folder may be called site.md
                     continue
-            except OSError:
-                continue
-            d = _doc_date(p)
-            rel = p.relative_to(base).as_posix()
-            for i, chunk in enumerate(_chunks_md(_read(p))):
-                n += _insert(conn, source, f"{rel}#{i}", d, None, kind, chunk)
+                d = _doc_date(p)
+                rel = p.relative_to(base).as_posix()
+                for i, chunk in enumerate(_chunks_md(_read(p))):
+                    n += _insert(conn, source, f"{rel}#{i}", d, None, kind, chunk)
     return n
 
 
@@ -426,9 +446,10 @@ def build_days(conn) -> int:
         sdir = HOME / "memory" / "daily-summaries"
         sp = next((p for p in (sdir / f"{r['date']}-summary.md", sdir / f"{r['date']}.md") if p.exists()), None)
         if sp:
-            body = re.sub(r"^#.*\n", "", _read(sp), count=1).strip()
-            summary = re.sub(r"\s+", " ", body)[:400]
-        else:
+            with _or_without(sp):
+                body = re.sub(r"^#.*\n", "", _read(sp), count=1).strip()
+                summary = re.sub(r"\s+", " ", body)[:400]
+        if summary is None:
             first = conn.execute(
                 "SELECT text FROM docs WHERE date=? AND source IN ('telegram','daily') "
                 "AND kind='Operator' ORDER BY time LIMIT 1", (r["date"],)
@@ -443,20 +464,42 @@ def build_days(conn) -> int:
     return len(rows)
 
 
-def build(full: bool = True) -> dict:
+def build() -> dict:
+    """The whole index anew, in one transaction: who searches meanwhile finds what the last night found, and so does everyone if this comes to nothing."""
     t0 = time.time()
-    if full and DB.exists():
+    UNREAD.clear()
+    try:
+        conn = _cleared()
+    except sqlite3.OperationalError:       # somebody is writing in it
+        raise
+    except sqlite3.DatabaseError as e:     # the file itself is broken. It holds nothing that the other files don't
+        print(f"the index is broken ({e}) and is made anew", file=sys.stderr)
         for suffix in ("", "-wal", "-shm"):
-            for left in range(20, -1, -1):
-                try:
-                    Path(str(DB) + suffix).unlink(missing_ok=True)
-                    break
-                except PermissionError:        # a search has it open; it is done in a second or two
-                    if not left:
-                        raise
-                    time.sleep(0.5)
+            Path(str(DB) + suffix).unlink(missing_ok=True)
+        conn = _cleared()
+    try:
+        counts = _fill(conn)
+    finally:
+        conn.close()                       # what was not committed is undone
+    return {**counts, "seconds": round(time.time() - t0, 1)}
+
+
+def _cleared() -> sqlite3.Connection:
+    """A connection in a transaction of its own, in which the tables are there and hold nothing."""
     conn = connect()
-    _schema(conn)
+    try:
+        conn.execute("PRAGMA secure_delete=ON")           # what was taken out of a file is not to lie on in here
+        conn.execute("BEGIN IMMEDIATE")
+        for t in TABLES:
+            conn.execute(f"DROP TABLE IF EXISTS {t}")
+        _schema(conn)
+        return conn
+    except BaseException:
+        conn.close()
+        raise
+
+
+def _fill(conn) -> dict:
     counts = {}
     with conn:
         counts["store"] = ingest_store(conn)
@@ -469,13 +512,12 @@ def build(full: bool = True) -> dict:
         counts["voice"] = ingest_voice(conn)
         counts["docs"] = ingest_docs(conn)
         counts["days"] = build_days(conn)
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('built_at', ?)", (datetime.now().isoformat(timespec="seconds"),))
+        for key, value in (("built_at", datetime.now().isoformat(timespec="seconds")), ("unread", json.dumps(UNREAD, ensure_ascii=False))):
+            conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
     conn.execute("INSERT INTO fts(fts) VALUES ('optimize')")
     conn.commit()
     counts["total_docs"] = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
-    counts["seconds"] = round(time.time() - t0, 1)
-    conn.close()
-    return counts
+    return {**counts, **({"unread": dict(UNREAD)} if UNREAD else {})}
 
 
 def catch_up(now: datetime | None = None) -> int:
@@ -502,8 +544,20 @@ def catch_up(now: datetime | None = None) -> int:
                     n += _ingest_entries(conn, sessions.digest_lines(said), day.isoformat(), "session",
                                          f"memory/sessions/{day}.md (written tonight)")
                 day += timedelta(days=1)
+            n += _late_items(conn, built["value"] if built else "")
     finally:
         conn.close()
+    return n
+
+
+def _late_items(conn, built: str) -> int:
+    """Memories whose files were written when the index was in use (see remember)."""
+    since, n = datetime.fromisoformat(built).timestamp() - 3600 if built else 0, 0
+    items = HOME / "memory" / "items"
+    for f in os.scandir(items) if items.is_dir() else ():
+        with _or_without(p := Path(f.path)):
+            if p.suffix == ".json" and f.stat().st_mtime > since and not conn.execute("SELECT 1 FROM docs WHERE source='item' AND ref=?", (p.stem,)).fetchone():
+                n += _ingest_item(conn, p)
     return n
 
 
@@ -891,19 +945,26 @@ def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(row, ensure_ascii=False, indent=2), encoding="utf-8")
     qs = write_questions(item_id, questions or [], "remember")
-    conn = connect()
+    try:
+        _index_new(row, kind, qs, now)
+    except sqlite3.OperationalError as e:       # the memory is its file, and that is written: to say it had failed would have it written twice
+        print(f"{item_id} is kept; the index is in use ({e}), and takes it in at the next search", file=sys.stderr)
+    return item_id
+
+
+def _index_new(row: dict, kind: str, qs: list[str], now: datetime) -> None:
+    item_id, conn = row["id"], connect()
     try:
         _schema(conn)
         with conn:
             d, t = now.date().isoformat(), now.strftime("%H:%M:%S")
             if _insert(conn, "item", item_id, d, t, kind, item_text(row)) and qs:
                 _insert(conn, "item", item_id, d, t, EXPANSION, "\n".join(qs), ref_in_hash=True)
-            for old in supersedes or []:
+            for old in row["supersedes"]:
                 conn.execute("INSERT OR IGNORE INTO supersessions(new_ref, old_ref, at) VALUES (?,?,?)",
                              (item_id, old, now.date().isoformat()))
     finally:
         conn.close()
-    return item_id
 
 
 def forget(item_id: str, reason: str = "") -> bool:
@@ -1024,6 +1085,12 @@ def resurface(today: date | None = None, conn: sqlite3.Connection | None = None)
             conn.close()
 
 
+def left_out(st: dict) -> str:
+    """What the last build could not read, in a few words, for whoever can put it right."""
+    bad = st.get("unread") or {}
+    return f"{len(bad)} file(s) could not be read and are not searched: " + "; ".join(f"{f} ({why})" for f, why in list(bad.items())[:5]) + (" …" if len(bad) > 5 else "") if bad else ""
+
+
 def stats() -> dict:
     if not DB.exists():
         return {"built": False}
@@ -1039,6 +1106,8 @@ def stats() -> dict:
         m = conn.execute("SELECT value FROM meta WHERE key='built_at'").fetchone()
         out["built_at"] = m[0] if m else None
         out["built"] = bool(m)
+        m = conn.execute("SELECT value FROM meta WHERE key='unread'").fetchone()
+        out["unread"] = json.loads(m[0]) if m else {}
         return out
     finally:
         conn.close()

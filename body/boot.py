@@ -219,8 +219,8 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
     st = index.stats()
     if st.get("built"):
         lines.append(f"Memory index built {st.get('built_at', '?')[:16]}: "
-                     + ", ".join(f"{k} {v}" for k, v in st.items() if k not in ("built", "built_at", "last_day"))
-                     + f"; last day indexed {st.get('last_day')}.")
+                     + ", ".join(f"{k} {v}" for k, v in st.items() if k not in ("built", "built_at", "last_day", "unread"))
+                     + f"; last day indexed {st.get('last_day')}." + (f" {left}." if (left := index.left_out(st)) else ""))
     else:
         lines.append("Memory index not built yet: it holds what was remembered since. The night builds it from the files, or scripts/reindex.py now.")
     try:

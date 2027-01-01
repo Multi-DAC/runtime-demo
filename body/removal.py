@@ -474,18 +474,46 @@ def python_calls(code: str, file: str | None = None) -> list[tuple[str, str]]:
     return out
 
 
-def python_writes(code: str) -> list[str]:
-    """The files that Python source writes to, replaces or takes away, where their names are written in it."""
+def _nodes(code: str) -> tuple[list, dict[str, str]]:
+    """Every part of Python source, and the names in it that are given one text, once."""
     try:
         mod = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError):
-        return []
+        return [], {}
     nodes = list(ast.walk(mod))
     given = [n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
-    names, out = {}, []
+    names = {}
     for n in sorted((n for n in nodes if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)), key=lambda a: a.lineno):
         if (val := _fold(n.value, names)) is not None and given.count(n.targets[0].id) == 1:
             names[n.targets[0].id] = val
+    return nodes, names
+
+
+def python_paths(code: str) -> list[str]:
+    """What Python source spells out that could be a place, whatever it does with it."""
+    nodes, names = _nodes(code)
+    found = (_fold(n, names) for n in nodes if isinstance(n, (ast.Constant, ast.BinOp, ast.Call, ast.JoinedStr)))
+    return list(dict.fromkeys(t for t in found if t and len(t) < 500 and re.search(r"[\\/]|^\.|^~", t) and not re.search(r"[\0\n]", t)))
+
+
+def python_imports(code: str) -> set[str]:
+    """The modules that Python source takes in, by their whole names."""
+    out = set()
+    for n in _nodes(code)[0]:
+        if isinstance(n, ast.Import):
+            out |= {a.name for a in n.names}
+        elif isinstance(n, ast.ImportFrom) and n.module:
+            out |= {n.module} | {f"{n.module}.{a.name}" for a in n.names}
+        elif isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str) \
+                and (n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")) in ("__import__", "import_module"):
+            out.add(n.args[0].value)
+    return out
+
+
+def python_writes(code: str) -> list[str]:
+    """The files that Python source writes to, replaces or takes away, where their names are written in it."""
+    nodes, names = _nodes(code)
+    out = []
     for n in nodes:
         if not isinstance(n, ast.Call):
             continue

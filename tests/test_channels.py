@@ -130,6 +130,23 @@ def test_it_is_said_where_operator_wrote_last_and_elsewhere_when_that_is_down():
     assert [tuple(r) for r in rows] == [("telegram", "one"), ("discord", "two"), ("telegram", "three"), ("telegram", "five")]      # the page keeps its own
 
 
+def test_what_broke_off_on_the_channel_that_stood_in_is_not_said_twice():
+    from body.outbox import Outbox
+    tmp, now = _tmp(), datetime.now()
+    talk = _three(tmp, "telegram", "discord")
+    tg, dc = talk
+    tg.up, tg.limit, dc.limit, got = False, 4000, 1000, []
+    dc._say = lambda piece, mark, answers: got.append(piece) or len(got) if len(got) < 3 else (_ for _ in ()).throw(base.Trouble("gone"))
+    text = "\n\n".join(f"@{n}@ " + "word " * 150 for n in range(12))
+    box = Outbox(tmp)
+    box.add(text, now)
+    assert [how for how, _ in box.flush(talk, now)] == ["kept"] and len(got) == 3
+    tg.up = True
+    assert [how for how, _ in Outbox(tmp).flush(talk, now, at_once=True)] == ["sent"]
+    words = "".join(got) + "".join(piece for piece, _ in tg.gone)
+    assert [words.count(f"@{n}@") for n in range(12)] == [1] * 12 and words.count("word") == 1800
+
+
 def test_half_a_message_is_not_finished_on_another_channel():
     talk = _three(_tmp(), "telegram", "discord")
     tg, dc = talk
@@ -185,6 +202,12 @@ def test_a_yes_counts_where_the_files_were_named_and_after_that():
 
 
 def test_what_comes_once_outlives_a_body():
+    clock = iter(range(10 ** 18, 10 ** 19, 10 ** 9))             # the real one may stand still from one file to the next: on Windows it moves in steps
+    with mock.patch.object(base.time, "time_ns", lambda: next(clock)):
+        _what_comes_once()
+
+
+def _what_comes_once():
     d = _tmp()
     s = base.Spool(d / "s.json")
     s.add(["a", "b"]); s.add([]); s.add(["c"])
@@ -609,6 +632,16 @@ def test_the_page_answers_only_under_its_own_name():
         assert web.post("/api/say", json={"text": "x" * page_module.MAX_WORDS}, headers=me).status_code == 413
         assert web.get("/../page.py").status_code in (401, 404) and web.get("/page_files/index.html").status_code == 401
         assert c.server.server_address[0] == "127.0.0.1"
+
+
+def test_an_answer_within_the_second_stands_under_what_it_answers():
+    with _page() as (c, web, home), State(c.state_dir) as db:
+        for n in range(3):
+            db.enqueue("page", f"p{n}", "Operator", f"question {n}")
+            time.sleep(0.02)                                          # the clock of Windows moves in steps of up to 16 ms
+            db.said("page", f"answer {n}")
+            time.sleep(0.02)
+        assert [r["text"] for r in c.conversation(None, None)["rows"]] == [f"{what} {n}" for n in range(3) for what in ("question", "answer")]
 
 
 def test_the_key_for_programs_writes_and_calls_but_approves_nothing():

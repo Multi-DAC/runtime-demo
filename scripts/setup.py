@@ -12,6 +12,7 @@ Keys are typed, and not shown, or come from the environment (AGENT_API_KEY, TELE
 the command line, which other programs can read."""
 from __future__ import annotations
 
+import difflib
 import getpass
 import hashlib
 import os
@@ -42,6 +43,37 @@ class Stop(Exception):
 
 
 # ------------------------------------------------------------------ asking
+NAMES = {"understood", "voice", "recall", "engine", "install", "signin", "provider", "url", "day", "newkey", "mind", "spare", "clerk",
+         "home", "agent", "operator", "channels", "programs", "webhook", "chat", "spoken", "check", "autostart", "start"}
+
+
+def unknown(given: dict[str, str]) -> str:
+    """What is wrong with the answers that were given beforehand, before anything is done. A channel's own are looked at once it can be asked."""
+    from body import engines
+    there = {f.stem for f in (RUNTIME / "body" / "channels").glob("[a-z]*.py")} - {"base"}              # the channels; to import them takes packages
+    for name in given:
+        if name.isupper() and re.search(r"TOKEN|PASSWORD|PASSPHRASE|SECRET|_KEY", name):
+            return f"{name} is not taken from the command line, where others can read it: set it in the environment"
+        if name not in NAMES | there and not name.isupper():
+            near = difflib.get_close_matches(name.lower(), NAMES | there, 1)
+            return f"there is no question called {name}{f'; is it {near[0]}?' if near else ''}. There are: {', '.join(sorted(NAMES))}"
+    if (e := given.get("engine")) and e.strip().lower().replace("-", "_") not in engines.NAMES:
+        return f"there is no engine called {e}; there are {', '.join(engines.NAMES)}. A model of Ollama, LM Studio or llama.cpp is engine=direct"
+    return ""
+
+
+def unknown_settings(given: dict[str, str]) -> str:
+    """The same for the settings in capitals: those of the channels that are chosen, and no others."""
+    from body import channels
+    names = [n for n in re.split(r"[\s,]+", given.get("channels", "").lower()) if n in channels.NAMES] or channels.chosen() or \
+        ["telegram" if os.environ.get("TELEGRAM_BOT_TOKEN") else "page"]
+    has = {k for kind in map(channels.find, names) for k in (*kind.optional, *kind.asks, *(kind.settings if kind.label != "Telegram" else ()))}        # its one is the question "chat"
+    if wrong := [n for n in given if n.isupper() and n not in has]:
+        return (f"{wrong[0]} is not a setting of {', '.join(names)}" + (f"; there are {', '.join(sorted(has))}" if has else "")
+                + ". Everything else is changed in .env, or on the page")
+    return ""
+
+
 class Asker:
     """`seldom`, in any of these: few want another answer than the usual one. It is taken, and told at the end, unless --all was said."""
 
@@ -435,8 +467,9 @@ def the_channels(ask: Asker, wait_s: int = 300) -> None:
         kind = channels.find(name)
         head(kind.label)
         new = {}
-        if kind.missing(channels.settings(name)) or ask.yes(name, f"{kind.label} is set up. Change it?"):
+        if kind.missing(channels.settings(name)) or any(k in ask.given for k in kind.settings) or ask.yes(name, f"{kind.label} is set up. Change it?"):
             new = {"telegram": telegram, "page": the_page}.get(name, lambda ask, wait_s: a_channel(ask, name, wait_s))(ask, wait_s)
+        new |= {k: ask.given[k] for k in kind.optional if k in ask.given}
         done.append(name)
         save(new | {"AGENT_CHANNELS": ",".join(done)})           # each at once: the next may come to nothing
     if not names:
@@ -518,7 +551,7 @@ def the_page(ask: Asker, wait_s: int = 0) -> dict[str, str]:
                                                        seldom="a key for programs that write to the agent"):
         new["AGENT_PAGE_KEY"] = secrets.token_urlsafe(32)
         print("Their key is AGENT_PAGE_KEY, in the file with the keys. docs/CHANNELS.md shows its use. No yes that comes with it approves anything.")
-    print(f"Once the body runs: http://127.0.0.1:{paths.ruled('AGENT_PAGE_PORT') or PORT} or {_shown(PY)} scripts/talk.py")
+    print(f"Once the body runs: http://127.0.0.1:{ask.given.get('AGENT_PAGE_PORT') or paths.ruled('AGENT_PAGE_PORT') or PORT} or {_shown(PY)} scripts/talk.py")
     return new
 
 
@@ -578,6 +611,8 @@ def _bot(tg, method: str, **params):
 def steps(ask: Asker) -> int:
     from body import engines, paths, service
     paths.load_env()
+    if wrong := unknown_settings(ask.given):
+        raise Stop(wrong)
     print("""
 This sets up a program that keeps an AI agent running on this computer, day and night.
 
@@ -591,8 +626,9 @@ The safest place for it is a computer, a virtual machine or at least a user acco
         raise Stop("nothing was changed")
 
     head("The mind")
-    rows = [(n, how_it_stands(n)[0]) for n in engines.NAMES if n != "stub"] + [("stub", "no mind at all: it answers by rule, to see the body move")]
-    engine = ask.pick("engine", "What runs the agent's mind?", rows + [("why", "which programs are not here, and why")], _likely())
+    told = ask.given.get("engine")             # then none of the programs is looked for, which takes seconds
+    rows = [] if told else [(n, how_it_stands(n)[0]) for n in engines.NAMES if n != "stub"] + [("stub", "no mind at all: it answers by rule, to see the body move")]
+    engine = ask.pick("engine", "What runs the agent's mind?", rows + [("why", "which programs are not here, and why")], told or _likely())
     while engine == "why":
         print(NOT_SUPPORTED)
         engine = ask.pick("engine", "What runs the agent's mind?", rows, _likely())
@@ -658,12 +694,14 @@ def _page_at() -> str:
 
 
 def what_next(ask: Asker, always: bool) -> list[str]:
-    from body import channels
+    from body import channels, paths
     rows = []
     if at := _page_at():
         rows += [f"Talk with it      {at}" + (f"   with the passphrase {ask.passphrase}" if ask.passphrase else "")]
     rows += [f"                  on {channels.label(n)}" if rows else f"Talk with it      on {channels.label(n)}" for n in channels.chosen() if n != "page"]
-    if channels.chosen():
+    if paths.get("AGENT_ENGINE") == "stub":
+        rows += [f"                  It has no mind yet and answers by rule. To give it one: {again()}"]
+    elif channels.chosen():
         rows += ["                  On its first day it writes to you first. Give it a minute or two."]
     if not set(channels.chosen()) - {"page"}:
         rows += [f"On your phone     {again()} --set channels={','.join([*channels.chosen(), 'telegram'])}"]
@@ -737,6 +775,8 @@ def main(argv: list[str]) -> int:
     ask = Asker(given, auto, everything)
     sys.path.insert(0, str(RUNTIME))         # some of the body is asked before there is anything but Python itself: that part needs no packages
     try:
+        if wrong := unknown(given):
+            raise Stop(wrong)
         if Path(sys.prefix).resolve() != VENV.resolve():         # not yet the runtime's own Python
             packages(ask)
             return subprocess.call([str(PY), str(Path(__file__).resolve()), *argv])

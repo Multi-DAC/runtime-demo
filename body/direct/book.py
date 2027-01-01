@@ -27,7 +27,7 @@ class Book:
         if raw and not raw.endswith(b"\n"):                  # the machine went down in the middle of a line
             with self.path.open("ab") as fh:
                 fh.write(b"\n")
-        for ln in raw.decode("utf-8", "replace").splitlines():
+        for ln in raw.decode("utf-8", "replace").split("\n"):    # not splitlines: U+2028 and its like stand in what tools print, and end no row here
             try:
                 self._take(json.loads(ln))
             except (ValueError, KeyError, TypeError, AttributeError):

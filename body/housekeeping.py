@@ -29,19 +29,33 @@ SUMMARY_SYSTEM = (
 SUMMARY_LOOKBACK_DAYS = 14
 
 
+class CameToNothing(RuntimeError):
+    """A clerical task ran and did not do what it is for. It is tried again inside its window, and then Operator is told."""
+
+
 def daily_summary(cfg: Config, day: date | None = None) -> str:
     """One day's summary if `day` is given; otherwise every finished day in the last
-    SUMMARY_LOOKBACK_DAYS that has a log and no summary, so a skipped night is caught up."""
+    SUMMARY_LOOKBACK_DAYS that has a log and no summary, so a skipped night is caught up. Only yesterday's is worth a
+    word to Operator when it can't be written: an older one has had its night, and would be news again each evening."""
     if day is not None:
         return _summarise_day(cfg, day)
-    today = date.today()
-    results = []
-    for n in range(SUMMARY_LOOKBACK_DAYS, 0, -1):
-        d = today - timedelta(days=n)
-        result = _summarise_day(cfg, d)
-        if not (result.startswith("no log") or result.startswith("summary for")):
+    yesterday = date.today() - timedelta(days=1)
+    return _summarise(cfg, [yesterday - timedelta(days=n) for n in range(SUMMARY_LOOKBACK_DAYS - 1, -1, -1)], must=yesterday) or "nothing to summarise"
+
+
+def _summarise(cfg: Config, days: list[date], must: date | None = None) -> str:
+    """What was written for those of these days that have a log and no summary. One that fails doesn't cost the others theirs."""
+    results, failed = [], None
+    for d in days:
+        try:
+            result = _summarise_day(cfg, d)
+        except CameToNothing as e:
+            result, failed = str(e), e if d == must else failed
+        if not result.startswith(("no log", "summary for")):
             results.append(f"{d}: {result}")
-    return "; ".join(results) or "nothing to summarise"
+    if failed:
+        raise CameToNothing("; ".join(results))
+    return "; ".join(results)
 
 
 def _summarise_day(cfg: Config, day: date) -> str:
@@ -59,7 +73,7 @@ def _summarise_day(cfg: Config, day: date) -> str:
     if out_path.exists():
         log.info("daily summary written for %s (%s turns)", day, res.turns)
         return f"written {out_path.name}"
-    return f"model finished but no file written: {res.text[:200]}"
+    raise CameToNothing(f"no file written: {res.text[:200]}")
 
 
 def run_script(cfg: Config, script: str, timeout: int = 1800) -> str:
@@ -75,7 +89,9 @@ def run_script(cfg: Config, script: str, timeout: int = 1800) -> str:
     code, said, wrong = _ran(args, cfg.runtime, keyless(), timeout)
     out = (said + wrong).strip()
     log.info("script %s exit %s: %s", path.name, code, out[-300:].replace("\n", " | "))
-    return f"exit {code}: {out[-500:]}"
+    if code:
+        raise CameToNothing(f"{path.name} ended with exit code {code}: {out[-500:]}")
+    return f"exit 0: {out[-500:]}"
 
 
 def _ran(args: list[str], cwd: Path, env: dict[str, str], limit: int) -> tuple[int, str, str]:
@@ -144,7 +160,8 @@ def weekly_summary(cfg: Config, week_start: date | None = None) -> str:
     if out_path.exists():
         return f"weekly {y}-W{w:02d} exists"
     sdir = cfg.home / "memory" / "daily-summaries"
-    inputs = [p for d in days for p in (sdir / f"{d.isoformat()}-summary.md", sdir / f"{d.isoformat()}.md") if p.exists()]
+    _summarise(cfg, [d for d in days if d < today])          # it runs in the night after the Sunday, whose own summary would be written in the next
+    inputs = _dailies(sdir, days)
     if len(inputs) < 3:
         return f"weekly {y}-W{w:02d}: only {len(inputs)} daily summaries; skipped"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -152,11 +169,22 @@ def weekly_summary(cfg: Config, week_start: date | None = None) -> str:
               f"first line '# Week {y}-W{w:02d} ({days[0]} to {days[-1]}) — summary (generated)' followed by "
               f"the summary, 1,500 to 3,000 characters.")
     res = run_model(cfg, prompt, ROLLUP_SYSTEM, allowed_tools="Read,Write", max_turns=30)
-    return f"written {out_path.name}" if out_path.exists() else f"no file written: {res.text[:200]}"
+    return _written(out_path, res)
+
+
+def _dailies(sdir: Path, days: list[date]) -> list[Path]:
+    return [p for d in days for p in (sdir / f"{d.isoformat()}-summary.md", sdir / f"{d.isoformat()}.md") if p.exists()]
+
+
+def _written(out_path: Path, res) -> str:
+    if not out_path.exists():
+        raise CameToNothing(f"no file written for {out_path.stem}: {res.text[:200]}")
+    return f"written {out_path.name}"
 
 
 def monthly_summary(cfg: Config, month: date | None = None) -> str:
-    """The previous calendar month from its weekly summaries (falling back to daily ones)."""
+    """The previous calendar month from its weekly summaries, and from the daily ones of the days that no week covers: its
+    last week is not over yet when this runs."""
     today = date.today()
     first_this = today.replace(day=1)
     m = month or (first_this - timedelta(days=1)).replace(day=1)
@@ -165,7 +193,7 @@ def monthly_summary(cfg: Config, month: date | None = None) -> str:
     if out_path.exists():
         return f"monthly {m.strftime('%Y-%m')} exists"
     wdir = cfg.home / "memory" / "weekly-summaries"
-    inputs = []
+    inputs, days = [], [m + timedelta(days=n) for n in range((next_m - m).days)]
     for p in sorted(wdir.glob("*.md")) if wdir.exists() else []:
         try:
             y, w = p.stem.split("-W")
@@ -174,16 +202,17 @@ def monthly_summary(cfg: Config, month: date | None = None) -> str:
             continue
         if m <= monday < next_m or m <= monday + timedelta(days=6) < next_m:
             inputs.append(p)
-    if not inputs:
-        sdir = cfg.home / "memory" / "daily-summaries"
-        inputs = [p for p in sorted(sdir.glob(f"{m.strftime('%Y-%m')}-*.md"))] if sdir.exists() else []
+            days = [d for d in days if not monday <= d < monday + timedelta(days=7)]
+    _summarise(cfg, [d for d in days if today - timedelta(days=SUMMARY_LOOKBACK_DAYS) <= d < today])
+    inputs += _dailies(cfg.home / "memory" / "daily-summaries", days)
     if not inputs:
         return f"monthly {m.strftime('%Y-%m')}: nothing to summarise"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     prompt = (f"Read these summaries: {', '.join(str(p) for p in inputs)}. Then write {out_path} with the first "
-              f"line '# {m.strftime('%B %Y')} — summary (generated)' followed by the summary, 2,000 to 4,000 characters.")
+              f"line '# {m.strftime('%B %Y')} — summary (generated)' followed by the summary, 2,000 to 4,000 characters. "
+              f"A week at either end may have days of another month in it: leave those out.")
     res = run_model(cfg, prompt, ROLLUP_SYSTEM, allowed_tools="Read,Write", max_turns=40)
-    return f"written {out_path.name}" if out_path.exists() else f"no file written: {res.text[:200]}"
+    return _written(out_path, res)
 
 
 def proposals_digest(cfg: Config) -> str:
@@ -194,7 +223,9 @@ def proposals_digest(cfg: Config) -> str:
     if not text:
         return "nothing waiting on Operator"
     ok, detail = Channels(cfg).send(text)
-    return f"digest sent ({detail})" if ok else f"digest NOT sent: {detail}"
+    if not ok:
+        raise CameToNothing(f"the list of waiting proposals was not sent: {detail}")
+    return f"digest sent ({detail})"
 
 
 MINING_SYSTEM = (

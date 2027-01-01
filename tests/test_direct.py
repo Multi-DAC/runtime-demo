@@ -223,6 +223,17 @@ def test_each_failure_is_told_as_what_it_is():
                 s.state_dir / "direct-sessions" / f"{s.id}.jsonl").read_text(encoding="utf-8"), "a prompt nobody read was written down"
 
 
+def test_what_a_tool_printed_ends_no_row_of_the_session():
+    from body.direct.book import Book
+    at = Path(tempfile.mkdtemp()) / "s.jsonl"
+    b = Book(at, "s")
+    b.begin("who you are", [])
+    b.add("assistant", [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}])
+    b.add("user", [{"type": "tool_result", "tool_use_id": "t1", "content": "one\u2028two\u2029three\x85four\x0cfive\x1csix"}])
+    again = Book(at, "s")
+    assert again.open() and again.rows == b.rows and len(again.rows) == 2
+
+
 def test_a_session_that_is_gone_is_told_from_any_other_failure():
     with _body({"text": "x"}) as s:
         try:

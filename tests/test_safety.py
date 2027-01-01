@@ -121,6 +121,19 @@ def test_a_yes_to_all_does_not_reach_a_proposal_that_was_never_sent():
         assert got == [(pid, "approved")] and [r[0] for r in go()] == [pid] and not (cfg.runtime / "x.py").exists(), yes
 
 
+def test_a_yes_is_not_lost_to_another_proposal_that_is_recorded_at_the_same_time():
+    import threading
+    state, go = Path(tempfile.mkdtemp()), threading.Barrier(2)
+
+    def note(pid, what):
+        go.wait()
+        for n in range(40):
+            approvals._change(state, pid, **{what: n})
+    both = [threading.Thread(target=note, args=a) for a in (("4", "approved"), ("5", "told"))]
+    [t.start() for t in both], [t.join() for t in both]
+    assert approvals._of(state, "4") == {"approved": 39} and approvals._of(state, "5") == {"told": 39}
+
+
 def test_words_about_something_else_approve_nothing():
     cfg, pid, md, f, said, go = _proposed()
     for name in ("please", "cool", "thanks", "great"):       # names that the agent could give a proposal

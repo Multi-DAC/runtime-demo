@@ -24,4 +24,13 @@ What is new for whoever runs a copy. Releases are tags (`v1.0.0`); until there i
 
 **Looked after.** Locked backups, updates that are tested apart first, a call to an alarm clock of yours, and a check after each breath that the guard was really asked. Drives and wake-ups can name a check that says whether there is anything to do.
 
+**Repaired after a review by two who did not know the code.**
+
+- *Memory.* The search index is built anew in one step: a night that breaks off, or a file that can't be read, no longer leaves it empty. What had to be left out is named. A memory is kept while the index is in use.
+- *Nights.* Clerical work that came to nothing counts as failed, is tried again and is then told to you; it used to count as done. The summary of a week has its Sunday in it, and that of a month its last days.
+- *Messages.* One that broke off halfway goes on with the rest on the channel that stands in, neither twice nor with a gap. Answers stand under what they answer.
+- *The body.* It is no longer ended when the computer wakes from sleep. Two approvals at the same moment are both kept. A clock that is set back holds up no drive, and a number in `.env` that is none no longer keeps the body from starting.
+- *The guard.* It refuses your own keys and sign-ins as well as the body's (SECURITY.md), the keys' place by its variable, writing to the body's state through a database or a program, and what hides in `trap`, `watch`, `parallel`, `Start-Process` or `ssh localhost`. It no longer refuses to list files by name.
+- *The setup.* `--set` with a name or an engine that doesn't exist is refused before anything is done, and an engine that is given keeps the others from being looked for. An update no longer takes another kind of line end for new packages.
+
 **Changed.** The setting `TELEGRAM_BOT_TOKEN` and other keys move from `.env` to a file of their own; the setup does it. `body/telegram.py` is now `body/channels/telegram.py`.

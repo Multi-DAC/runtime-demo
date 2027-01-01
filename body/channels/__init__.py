@@ -12,7 +12,7 @@ from importlib import import_module
 from pathlib import Path
 
 from .. import paths
-from .base import Channel, Heard
+from .base import SENT, Channel, Heard, chunks
 
 log = logging.getLogger("body.channels")
 NAMES = {"telegram": "Telegram", "discord": "Discord", "slack": "Slack", "matrix": "Matrix", "signal": "Signal", "email": "Email",
@@ -49,6 +49,15 @@ def settings(name: str) -> dict[str, str]:
     """What the .env says for this channel. Whose word counts is among it, so nothing else may say it (paths.ruled)."""
     c = find(name)
     return {**{k: paths.get(k).strip() for k in (*c.keys, *c.spare)}, **{k: paths.ruled(k).strip() for k in (*c.settings, *c.optional)}}
+
+
+class Broke(str):
+    """Why a message stopped halfway, and what of it has not arrived."""
+
+    def __new__(cls, why: str, rest: str):
+        self = super().__new__(cls, why)
+        self.rest = rest
+        return self
 
 
 class Channels:
@@ -98,7 +107,9 @@ class Channels:
                 return True, f"{detail} on {c.label}" + (f", since {why}" if n else "")
             if not n:
                 why, said = f"{detail}", f"({c.label} didn't take this.)\n\n"
-            if "(after 0 chunk(s))" not in detail:
+            if (m := SENT.search(detail)) and int(m[1]):          # part of it is there. The outbox goes on with the rest
+                return False, Broke(f"{detail} on {c.label}", "\n\n".join(chunks((said + text).strip(), c.limit)[int(m[1]):]))
+            if not m:
                 break
         return False, why
 

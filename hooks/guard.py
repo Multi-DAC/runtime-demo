@@ -23,7 +23,9 @@ which path or process. The rules:
            path merely appears in a command that writes somewhere else. A target only the running shell knows
            is refused in a command that is about the runtime; elsewhere it passes.
   keys     the file with the body's keys, and the runtime's .env, are not opened: not by a shell command that names them
-           or copies or searches a folder that holds the keys, nor by a file tool.
+           or copies or searches a folder that holds the keys, nor by a file tool. So it is with this user's own: what is in
+           .ssh, the sign-ins of cloud and other programs, a browser's profile (body/protect.py, PRIVATE). A program that
+           uses such a key finds it by itself; what shows one, or hands it on, is refused.
   setup    nothing changes the environment that every program of this user starts with.
 
 What it can't see: what a program does once it runs. A script the agent writes and starts can do all that this user can.
@@ -165,11 +167,14 @@ def where(path: str, cwd: str) -> set[str]:
 
 
 def reads_keys(named: list[str], cwd: str) -> str | None:
+    from body.protect import private, private_below
     for p in (p for n in named for p in where(n, cwd)):
         if _holds_keys(p):
             return KEYS
-        if is_folder(p) and _keys_below(p):
-            return "that folder has the file with the body's keys in it; name the folder inside it that you mean"
+        if private(p):
+            return PRIVATE
+        if is_folder(p) and (_keys_below(p) or private_below(p)):
+            return "that folder has a file with keys in it, the body's or Operator's own; name the folder inside it that you mean"
     return None
 
 
@@ -463,6 +468,10 @@ def _write_targets(st):
     elif v == "patch":
         named = [*plain[:1], *_values(args, "o", "ipFVBYzDgr", {"--output"})]
         out += [(w, st.cwd) for w in named or _values(args, "d", "ipFVBYzDgr", {"--directory"}) or [here]]
+    elif v in ("awk", "gawk", "mawk", "nawk"):           # print > "F"
+        out += [(Word(m[1], True, False, [m[1]]), st.cwd) for w in args for m in re.finditer(r"""\b(?:print|printf)\b[^\n;}]*?>>?\s*"([^"\n]+)\"""", w.text)]
+    elif v in ("sqlite3", "sqlite"):
+        out += [(w, st.cwd) for w in _changes_database(st)]
     elif v in WRITE_ALL or v in ("sed", "perl", "ruby") and any(
             re.match(r"--in-place|-[nErszu]*i" if v == "sed" else r"-[pnlwasF0-7]*i", w.text) for w in args):
         script = _values(args, "efE", "", {"--expression", "--file"})
@@ -507,7 +516,43 @@ def _write_targets(st):
         out += [(w, st.cwd) for w in _ps_values(args, "path", "literalpath", "filepath", "destinationpath") or (plain[1:2] if v == "compress-archive" else plain[:1])]
     elif v == "rsync" or v in ("scp", "sftp"):
         out += [(w, st.cwd) for w in plain[-1:]]
+    elif v == "find":
+        out += [(w, st.cwd) for w in _values(args, "", "", {"-fprint", "-fprintf", "-fprint0", "-fls"})]
+    elif v == "openssl":
+        out += [(w, st.cwd) for w in _values(args, "", "", {"-out", "-keyout", "-writerand"})]
+    elif v in ("pandoc", "gcc", "cc", "clang", "g++", "clang++", "go", "rustc", "dot", "gpg", "age", "zstd", "jq", "yq", "esbuild"):
+        out += [(w, st.cwd) for w in _values(args, "o" if v not in ("jq", "yq") else "", "", {"-o", "--output"} if v not in ("jq", "yq") else set())]
+    if v == "sed":                                       # its command w F, and s/a/b/w F
+        out += [(Word(m[1], True, False, [m[1]]), st.cwd) for w in args for m in re.finditer(r"(?:^|[;{}\n/,|#$\d])[gpeiImM\d]*\s*[wW]\s+([^\n;}]+)", w.text)]
+    if v not in SEARCHES | LISTS | {"git", "curl", "wget", "echo", "printf"}:
+        out += [(w, st.cwd) for w in _values(args, "", "", {"--output", "--out", "--outfile", "--out-file", "--output-file", "--outdir", "--out-dir", "--output-dir"})
+                if re.search(r"[\\/.$]", w.text)]          # and not the form of it: --output json
     return out
+
+
+SQL_READS = re.compile(r"(?is)\s*(?:(?:select|explain|with)\b(?!.*\b(?:insert|update|delete|replace|writefile|edit|load_extension)\b).*|pragma\s+\w+\s*(?:\([^=]*\))?|"
+                       r"\.(?:tables|schema|indexes|headers?|mode|dump|databases|width|print|separator|nullvalue|timeout|stats|help|quit|exit)\b.*)?\s*")
+SQL_WRITES = re.compile(r"(?i)\b(?:insert|update|delete|drop|alter|create|replace\s+into|vacuum|attach)\b|\.(?:commit|executescript)\b")
+
+
+def _changes_database(st) -> list:
+    """The file that sqlite3 opens, unless it only looks something up there."""
+    from body.shell import is_flag, plain
+    loose, said, k = [], [], 0
+    while k < len(st.args):
+        t = st.args[k].text
+        if t in ("-cmd", "-init", "-separator", "-newline", "-nullvalue", "-mmap", "-maxsize", "-vfs"):
+            said += st.args[k + 1:k + 2] if t in ("-cmd", "-init") else []
+            k += 1
+        elif not is_flag(t):
+            loose.append(st.args[k])
+        k += 1
+    if not loose or any(w.text in ("-readonly", "--readonly") for w in st.args) or "mode=ro" in loose[0].text:
+        return []
+    sql = [plain(w.text) for w in (*loose[1:], *said)] + ([st.heredoc] if st.heredoc else [])
+    if sql and not st.piped_in and all(SQL_READS.fullmatch(one) for text in sql for one in re.split(r"[;\n]" if text.lstrip().startswith(".") else ";", text)):
+        return []
+    return [_tail(loose[0], len(m[0]))] if (m := re.match(r"file:", loose[0].text)) else loose[:1]
 
 
 def _unpacks_into(st) -> list:
@@ -642,10 +687,70 @@ GIT_LOOKS_ONLY = {"check-ignore", "status", "ls-files", "log", "rm", "commit", "
 COPIES = {"cp", "copy", "copy-item", "cpi", "xcopy", "robocopy", "rsync", "tar", "zip", "7z", "7za", "compress-archive", "scp"}
 SEARCHES = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "select-string", "sls"}
 OWN_PLACE = re.compile(r"(?i)\.agent-keys\b")
+KEYS_NAME = re.compile(r"(?i)\bAGENT_KEYS_FILE\b")          # the variable that says where they are
 DOT_ENV = re.compile(r"(?i)(?<![\w*])\.env(?!\.example|[\w-])")
 
 
 SHOWS = SEARCHES | COPIES | {"cat", "gc", "get-content", "type", "head", "tail", "less", "more", "base64", "xxd", "od", "nl", "curl", "awk", "sed", "strings", "bat", "source", "."}
+
+
+# ... or hand on what is in a file, where that is not the body's: a program that only uses a key (ssh -i, aws) isn't among them
+CARRIES = SHOWS | {"tac", "rev", "cut", "sort", "uniq", "paste", "diff", "hexdump", "base32", "jq", "yq", "dd", "wget", "iwr", "invoke-webrequest", "irm",
+                   "invoke-restmethod", "nc", "ncat", "openssl", "sqlite3", "mv", "move", "move-item", "mi", "gzip", "xz", "zstd", "mail", "clip", "pbcopy", "xclip"}
+
+
+def _spelled(st) -> list:
+    """The words of a command, and the places inside them: -d @F, -F name=@F, --post-file=F, if=F, file:///F. What follows `scp -i` is a key
+    that is used and not sent."""
+    out, used = [], False
+    for w in st.args:
+        if st.verb in SEARCHES | {"export", "declare", "typeset", "local", "readonly", "alias", "setenv"}:          # --include=* is no place, and NAME=F opens none
+            out.append(w)
+        elif not used:
+            out.append(w)
+            out += [_tail(w, k + 1) for k in {w.text.find("="), w.text.find("@")} - {-1}]
+            if m := re.search(r"file://(?:localhost)?/?(?=/|[A-Za-z]:)", w.text):
+                out.append(_tail(w, m.end()))
+        used = st.verb in ("scp", "sftp", "rsync") and w.text in ("-i", "-F", "-o", "-e")
+    return out
+
+
+def _names_the_keys(shown: str, stmts) -> bool:
+    """Whether a command uses the name of that variable, and doesn't only look for the word."""
+    from body.shell import plain
+    for w in (w for st in stmts if st.verb in SEARCHES | {"git", "gh"} for w in st.args if not re.search(r"(?i)[$%]\W*(env:)?AGENT_KEYS", plain(w.text))):
+        shown = shown.replace(plain(w.text), " ")
+    return bool(KEYS_NAME.search(shown))
+
+
+def _private_reason(st) -> str | None:
+    """A command that shows this user's own keys or sign-ins, or takes them elsewhere."""
+    from body.protect import private, private_below
+    from body.shell import resolve
+    v = st.verb
+    at = lambda words: [p for w in words for p in resolve(w, st.cwd, ENV) or []]
+    if any(map(private, at([w for op, w in st.redirects if w is not None and op == "<"]))):
+        return PRIVATE
+    if not (v in CARRIES or v == "git" and _git_sub(st)[0] not in GIT_LOOKS_ONLY):
+        return None
+    if any(map(private, at(_spelled(st)))):
+        return PRIVATE
+    return f"that goes through a folder with {PRIVATE}; name the folder inside it that you mean" if any(map(private_below, at(_gone_through(st)))) else None
+
+
+def _gone_through(st) -> list:
+    """The folders that this reads with all that is in them."""
+    from body.shell import is_flag
+    v, args, said = st.verb, st.args, " ".join(w.text for w in st.args)
+    named = [w for w in args if not is_flag(w.text)]
+    if v in SEARCHES:
+        return named if v in ("rg", "ag", "ack") or any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*|--(dereference-)?recursive|/s", w.text) for w in args) else []
+    if v in ("tar", "zip", "7z", "7za", "compress-archive"):
+        return [] if v == "tar" and _unpacks(v, args) or v.startswith("7z") and named and named[0].text in ("x", "e", "l", "t") else named[v != "compress-archive":]
+    if v in COPIES and (v in ("xcopy", "robocopy") or re.search(r"(?i)(^|\s)(-[a-z]*[ar][a-z]*|--archive|--recursive)(\s|$)", said)):
+        into = _destination(st)
+        return [w for w in named if not any(w is d for d in into)] if into else named[:1] if v in ("xcopy", "robocopy") else named[:-1]
+    return []
 
 
 def _holds_keys(path: str) -> bool:
@@ -694,7 +799,7 @@ def _lists_keys(st) -> bool:
 
 def _keys_reason(st, fed_by=None, listers=()) -> str | None:
     """A command that opens the runtime's .env. The mind has no use for what is in it, and what it has read it can be talked into sending."""
-    from body.protect import norm
+    from body.protect import names, norm, under
     from body.shell import has_glob, is_flag, resolve
     v, said = st.verb, " ".join(w.text for w in st.args)
     if (st.xargs or st.piped_in and st.mode == "ps") and fed_by is not None and fed_by.verb in LISTS and (v in SEARCHES | COPIES | {"cat", "gc", "get-content", "type", "head", "tail", "base64"}) \
@@ -712,10 +817,16 @@ def _keys_reason(st, fed_by=None, listers=()) -> str | None:
     deep = runs or v in COPIES or v in SEARCHES and (v == "rg" and re.search(r"(^|\s)(-uu+|--hidden|-\.|--no-ignore)", said) or v == "findstr" and "/s" in said.lower()
                                                     or any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*|--(dereference-)?recursive", w.text) for w in st.args))
     if deep and not (v in SEARCHES and _asks_for_others(_values(st.args, "g" if v == "rg" else "", "", {"--include", "--glob"}))):
-        named = [p for w in st.args if not is_flag(w.text) for p in resolve(w, st.cwd, ENV) or []]
+        loose = [w for w in st.args if not is_flag(w.text)]
+        into = _destination(st) or (loose[1:2] if v == "robocopy" else loose[1:][-1:] if v not in ("tar", "zip", "7z", "7za", "compress-archive") else []) if v in COPIES else []
+        named = [p for w in loose if not any(w is d for d in into) for p in resolve(w, st.cwd, ENV) or []]
         if any(_keys_below(p) for p in (named if v != "rg" or any(map(is_folder, named)) else [st.cwd or ""]) if p):
             return THROUGH
-    for w in [*st.args, *(w for op, w in st.redirects if w is not None)]:
+    if v == "rg":                        # without an option it leaves out only what is hidden
+        for q in (q for w in st.args if not is_flag(w.text) for p in resolve(w, st.cwd, ENV) or [] if is_folder(p) for q in names(p)):
+            if any(under(f, q) and not any(s.startswith(".") for s in f[len(q):].split(os.sep)) for at in paths.with_keys() if at.is_file() for f in names(at)):
+                return THROUGH
+    for w in [*_spelled(st), *(w for op, w in st.redirects if w is not None)]:
         for p in resolve(w, st.cwd, ENV) or []:
             hit = any(_holds_keys(f) for f in matches(p)) if has_glob(p) and under_runtime(norm(p)) else _holds_keys(p)
             if hit:
@@ -725,6 +836,7 @@ def _keys_reason(st, fed_by=None, listers=()) -> str | None:
 
 THROUGH = "that goes through a folder that has the file with the body's keys in it; name the folder inside it that you mean"
 KEYS = "that file holds the body's keys, or its settings (.env); scripts/configure.py says what is set without showing them"
+PRIVATE = "keys or sign-ins of Operator's own (.ssh, a cloud's, a browser's). The programs that need one find it by themselves; to have one read, ask Operator"
 ENVIRONMENT = "changes the environment that every program of this user starts with, the body among them; set it for the one command (NAME=value command)"
 
 
@@ -903,7 +1015,31 @@ def _code_reason(st) -> str | None:
         p = to_path(text, st.cwd, ENV)
         if p and (why := _not_to_write(p)):
             return why
+    from body.protect import private
+    spelled = removal.python_paths(code) if lang == "py" else [m[2] for m in CODE_PATHS.finditer(code)]
+    for p in filter(None, (to_path(t, st.cwd, ENV) for t in spelled)):
+        if _holds_keys(p):
+            return KEYS
+        if CODE_OPENS.search(code) and private(p):
+            return PRIVATE
+    if "body.approvals" in removal.python_imports(code) if lang == "py" else APPROVES.search(code):
+        return "what Operator has approved is written down by the body alone"
+    if _about_state(code, st.cwd) and ("sqlite" in code and SQL_WRITES.search(code) or STATE_ASKED.search(code) and CODE_CHANGES.search(code)):
+        return "a program that changes something in the body's own state. To look something up there, open it with mode=ro"
     return None
+
+
+CODE_PATHS = re.compile(r"""(['"`])((?:~|\.|/|[A-Za-z]:|\$)[^'"`\n]{1,400})\1""")
+CODE_OPENS = re.compile(r"(?i)\bopen|read|copy|requests|httpx|urlopen|sqlite|slurp|fetch")
+CODE_CHANGES = re.compile(r"""write_text|write_bytes|writeFile|appendFile|\.write\(|\bopen\([^)\n]*['"][rwxabt+]*[wax+][rwxabt+]*['"]|\bunlink|\bos\.(?:remove|rename|replace)|\brmtree|\bshutil\.|json\.dump\(""")
+STATE_ASKED = re.compile(r"""(?i)\b(?:environb?(?:\.get\(|\[)|getenv\(|env(?:\.|\[|\{))\s*['"]?AGENT_STATE_DIR\b""")
+APPROVES = re.compile(r"\bbody\b[^\n;]*\bapprovals\b")
+
+
+def _about_state(code: str, cwd: str | None) -> bool:
+    from body.protect import names, norm, under
+    said = re.sub(r"[\\/]+", "/", code).lower()
+    return bool(STATE_ASKED.search(code)) or "body.db" in said or str(STATE).replace("\\", "/").lower() in said or bool(cwd) and any(under(q, norm(STATE)) for q in names(cwd))
 
 
 def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
@@ -917,6 +1053,8 @@ def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
     if _in_order(shown, *LASTING_ENV):
         return ENVIRONMENT
     if OWN_PLACE.search(shown) and not all(st.verb in ("git", "gh", "cd") for st in stmts if st.words):
+        return KEYS
+    if _names_the_keys(shown, stmts):
         return KEYS
     if "io." in shown.lower() and (why := _dotnet_write(shown, cwd)):
         return why
@@ -964,6 +1102,8 @@ def _statements_reason(cmd: str, mode: str, cwd: str, stmts) -> str | None:
         while came and stmts[came].piped_in and (stmts[came] is st or stmts[came].xargs or stmts[came].verb in SEARCHES | {"head", "tail", "sort", "uniq"}):
             came -= 1
         also = _through(st, stmts[:came + 1] if came < k else [])
+        if why := None if st.guest else _private_reason(st) or (_private_reason(also) if also else None):
+            return why
         for w, base in [*_write_targets(st), *(_write_targets(also) if also else [])]:
             if w.text.lower() in ("/dev/null", "nul", "$null", "nul:"):
                 continue
@@ -1012,6 +1152,8 @@ def judge(call: wire.Call) -> str | None:
         return f"{call.tool} names no file the guard can read"
     if call.kind == "read":
         return reads_keys(call.paths or [cwd], cwd)
+    if call.kind == "list":             # names, and nothing of what is in them
+        return None
     if call.paths:                      # a file tool, or a patch in a shell command
         from body.protect import kept, names, norm, under
         for fp in (p for named in call.paths for p in where(named, cwd)):

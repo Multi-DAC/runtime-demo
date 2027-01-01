@@ -457,6 +457,9 @@ def test_an_update_is_tried_apart_and_can_be_taken_back():
         (up / "body" / "new.py").write_text("x = 1\n", encoding="utf-8")
         _commit(up, env, "Something better")
         was = _git(here, env, "rev-parse", "HEAD")
+        for f in (here / "requirements").glob("*.txt"):                     # git may have written them with the other kind of line end
+            f.write_bytes(f.read_bytes().replace(b"\n", b"\r\n"))
+        _git(here, env, "update-index", "--assume-unchanged", *(f"requirements/{f.name}" for f in (here / "requirements").glob("*.txt")))
         code, said = _update(here, env)
         assert code == 0 and "- Something better" in said and "body/new.py" in said and _git(here, env, "rev-parse", "HEAD") == was, said
         assert _update(here, {**env, "AGENT_BODY_BREATH": "1"}, "--yes")[0] == 2              # never the agent's to run
