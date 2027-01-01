@@ -31,7 +31,7 @@ _BODY = Path(__file__).resolve().parent
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != _BODY]
 sys.path.insert(0, str(RUNTIME))
 
-from body import approvals, channels, daylog, housekeeping, parts, paths, procs, proposals, store, sync  # noqa: E402
+from body import approvals, channels, daylog, housekeeping, orders, parts, paths, procs, proposals, store, sync  # noqa: E402
 from body.channels import Channel, Channels, Heard  # noqa: E402
 from body.config import Config, load  # noqa: E402
 from body.machine import only_mine  # noqa: E402
@@ -158,6 +158,10 @@ def in_quiet_hours(cfg: Config, now: datetime) -> bool:
     return h >= cfg.quiet_start or h < cfg.quiet_end
 
 
+class Halted(BreathError):
+    """Operator said /stop. It is not tried again."""
+
+
 class Body:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -182,6 +186,10 @@ class Body:
         self.exit_code = 0
         self.busy: tuple[str, str] | None = None      # (kind, label) while a breath runs
         self.busy_notified = False
+        self.halted: tuple[str, str] | None = None    # the breath that Operator has stopped, as it stood in `busy`
+        self.halted_to = 0                            # the last message in the inbox at that moment
+        self.stopped_note = ""                        # for the next breath, which reads on in the same session
+        self.limit_told = ""                          # the day on which Operator heard that the limit is reached
         self.clerical = False                         # a script or a clerk runs; each has a time limit of its own
         self.moved = time.monotonic()                # when the main loop last got somewhere
         self.mail: Mail | None = None                # Operator's messages for the breath that is running
@@ -274,6 +282,8 @@ class Body:
         self.busy_notified = False
         self.heartbeat()
         began = time.time()
+        if self.stopped_note:
+            prompt, self.stopped_note = f"({self.stopped_note})\n\n{prompt}", ""
         try:
             try:
                 res = self.session.breathe(prompt, kind=kind, label=label, effort=effort, model=model, **kw)
@@ -301,6 +311,10 @@ class Body:
                 self.scheduler.awake()
                 self.outage_over()
             return res
+        except Exception as e:
+            if self.halted is self.busy:        # however a program that was killed looks to its engine
+                raise Halted("stopped by Operator") from e
+            raise
         finally:
             self.busy, self.moved = None, time.monotonic()
             self.heartbeat()
@@ -508,6 +522,11 @@ class Body:
 
     def _take_in_one(self, ch: Channel, h: Heard, text: str) -> None:
         here = (ch.name, h.ref)
+        if h.own and (order := orders.read(h.text)):
+            if self.settled[0] != here:
+                self.settled = (here, [], True)
+                self.obey(order, ch, h.proven)
+            return
         if h.own and self.settled[0] != here:
             self.settled = (here, [], False)
             with may_fail("settling a proposal"):
@@ -545,6 +564,81 @@ class Body:
                 mail.arrived.set()
             with may_fail("the line that Agent is busy"):
                 self._maybe_busy_notice(new)
+
+    def obey(self, order: str, ch: Channel, proven: bool) -> None:
+        """One of Operator's words to the body (body/orders.py). Whoever can't prove that they are Operator can hold things up, and not set them going."""
+        now = datetime.now()
+        daylog.append("Operator", f"/{order}")
+        with State(self.cfg.state_dir) as db:
+            db.set("last_channel", ch.name)
+            if order in ("stop", "pause"):
+                orders.pause(db, now)
+            said = ("" if order != "go" else orders.go(db, now) if proven else
+                    f"{ch.label} can't prove that this is you, so what is held stays held. Say it on another channel, or to scripts/talk.py.")
+        if order == "status":
+            said = orders.status(self.cfg.state_dir, self.cfg.home, " ".join(self.busy) if self.busy else "a script or a clerk" if self.clerical else "",
+                                 f"{self._model_pref() or self.cfg.self_model or 'its own choice'} on {self.session.engine.cli}", self.coming(now), now)
+        if order == "stop":
+            threading.Thread(target=self.halt, args=(ch.name,), name="stop", daemon=True).start()
+            return
+        if order == "pause":
+            said = f"Paused. {'The agent finishes ' + self.busy[1] + ' first. ' if self.busy else ''}Nothing starts by itself until /go; messages are answered. /stop ends what runs."
+        daylog.append("body", said.splitlines()[0])
+        self.channels.send(f"[body] {said}", ch.name)
+        self.wake.set()
+
+    def halt(self, to: str) -> None:
+        """End the program that runs now and all it has started, and what Operator had written before with it. In a thread of its own: it may
+        take some seconds, and the channel must go on hearing."""
+        busy, clerk, done = self.busy, self.clerical, "Nothing was running."
+        if busy or clerk:
+            with State(self.cfg.state_dir) as db:
+                self.halted_to = max((r["id"] for r in db.unanswered()), default=0)
+            self.halted = busy
+            until = time.monotonic() + 60
+            while time.monotonic() < until and (self.busy is busy if busy else self.clerical):
+                if pid := procs.recorded():           # not there yet while it starts, or between two tries
+                    log.warning("Operator said /stop: ending %s (pid %s)", busy or "a clerk", pid)
+                    procs.end_tree(pid)
+                time.sleep(0.5)
+            over = self.busy is not busy if busy else not self.clerical
+            done = (f"Stopped: {busy[1] if busy else 'a clerk, whose work is done again later'}." if over else
+                    f"{busy[1] if busy else 'A script'} could not be stopped; it is still running.")
+        with may_fail("noting the stop"):
+            daylog.append("body", f"{done} Nothing starts by itself until /go.")
+        self.channels.send(f"[body] {done} Nothing starts by itself until /go. What you write from now on is answered"
+                           + ("; what you wrote before is not." if busy else "."), to)
+        self.wake.set()
+
+    def on_halted(self, what: str) -> None:
+        """The breath is gone at Operator's word. What they had written before the word goes with it: they write again what still matters."""
+        ids = [m["id"] for m in self._pending() if m["id"] <= self.halted_to]
+        self.close(ids, "stopped by Operator")
+        self.read_unanswered -= set(ids)
+        self.stopped_note = (f"Operator stopped your last breath ({what}) with /stop. Some of its work may be done and some not: look before you go on with "
+                             f"it, and go on only if they say so.")
+
+    def holds(self) -> str:
+        """Why nothing may start by itself, if so; and the one line to Operator when it is the day's limit."""
+        now = datetime.now()
+        with State(self.cfg.state_dir) as db:
+            why = orders.held(db, now)
+            told = why and not db.get("paused") and self.limit_told != (day := now.date().isoformat()) and db.get("limit_told") != day
+            if told:
+                db.set("limit_told", day)
+                self.limit_told = day
+        if told:
+            daylog.append("body", f"nothing starts by itself: {why}")
+            self.outbox.add(f"[body] Nothing starts by itself any more today: {why}. You are still answered. /go lifts the limit until midnight; "
+                            f"AGENT_DAY_TOKENS in .env sets it.", now, notice=True)
+        return why
+
+    def coming(self, now: datetime, most: int = 3) -> list[str]:
+        """The next things that start by themselves today or were asked for."""
+        rows = [(f"{now.date()}T{d.at}", d.name) for d in self.scheduler.drives
+                if now.weekday() in d.days and (not d.dom or d.dom == now.day) and d.at > f"{now:%H:%M}"]
+        rows += [(str(w.get("at", "")), f"wake-up: {' '.join(str(w.get('note', '')).split())[:60]}") for w in self.scheduler.all_wakes()]
+        return [f"{at[11:16] if at[:10] == str(now.date()) else at[5:16].replace('T', ' ')} {what}" for at, what in sorted(rows)[:most]]
 
     def _maybe_busy_notice(self, number: int | None = None) -> None:
         """One short line to Operator when his message lands mid-drive. Never while a reply to him is in progress.
@@ -601,6 +695,9 @@ class Body:
         try:
             with self.typing(self._channel_of(ids)):
                 res = self._breathe(prompt, kind="conversation", label=label, in_hand=ids)
+        except Halted:
+            self.on_halted(f"to answer {label}")
+            return
         except Exception as e:  # noqa: BLE001 — a CLI that is missing for a moment, say, while it updates
             whose = self.whose_fault(keys, e)
             if whose == "own":
@@ -733,6 +830,11 @@ class Body:
             daylog.append(f"drive {d.name}", d.prompt.strip()[:400])
             self.owed.start([d.key], now)
             res = self._breathe(prompt, kind="drive", label=d.name, effort=d.effort)
+        except Halted:
+            self.on_halted(f"drive {d.name}")
+            self.owed.over([d.key])
+            self.scheduler.mark(d, now, "stopped", "by Operator")
+            return
         except Exception as e:  # noqa: BLE001
             began_at, now, why = now, datetime.now(), str(e) or repr(e)
             if d.kind != "self" and isinstance(e, CapError):
@@ -1077,6 +1179,9 @@ class Body:
                 daylog.append(f"drive {label}", f"{why}; writing the handoff before it closes")
                 res = self._breathe(prompt, kind="drive", label=label, effort="medium")
                 self.record(res, "drive", label)
+            except Halted:
+                self.on_halted(label)          # the session stays open: its handoff is written after /go
+                return
             except Exception as e:  # noqa: BLE001
                 whose = self.whose_fault(["late handoff"], e)
                 if whose != "own":       # the session waits for the mind rather than close without a word
@@ -1139,20 +1244,21 @@ class Body:
         self.heartbeat()
         with may_fail("catching up with what could not be read or written"):
             self.catch_up()
-        if not self.asleep():
+        held = self.holds()
+        if not self.asleep() and not held:
             self.maybe_rotate_for_new_day(now)
         with may_fail("sending what is unsent"):
             self.flush_unsent()
         with may_fail("the look at the sign-in"):
             self.watch_signin(now)
         self.answer_inbox()
-        if not self.asleep() and not self._ready():      # Operator's answer comes before a handoff
+        if not self.asleep() and not held and not self._ready():      # Operator's answer comes before a handoff
             self.maybe_rotate_when_full(now)
         self.apply_proposals()
         if self.stop.is_set():
             return 0
         ran = 0
-        todo = list(self.scheduler.due(now, held=self.unreachable()))
+        todo = list(self.scheduler.due(now, held=self.unreachable() or bool(self.holds())))
         if missed := self.scheduler.missed + [f"whatever {name} holds, which could not be understood" for name in store.ASIDE]:
             self.scheduler.missed = []
             store.ASIDE.clear()
@@ -1163,8 +1269,8 @@ class Body:
                 self.conversation_grace()
                 if self.stop.is_set():
                     break
-                if todo[0].needs_model and self.asleep():      # an earlier one in this pass met a cap or an outage
-                    self.scheduler.restore([todo.pop(0)], "the mind can't be reached")
+                if todo[0].needs_model and (self.asleep() or self.holds()):      # an earlier one in this pass met a cap, an outage or the limit
+                    self.scheduler.restore([todo.pop(0)], self.holds() or "the mind can't be reached")
                     continue
                 self.run_drive(todo.pop(0))      # from here on it is run_drive's to put back
                 ran += 1

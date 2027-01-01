@@ -35,6 +35,9 @@ Free text, kept short, written by the agent as a session closes, for the one tha
   "content": "The harbour office closes at four on Fridays.",
   "keywords": ["harbour"],
   "learned_from": "Operator, Telegram 10-14 13:03",
+  "said": {"words": "they close at four on fridays", "at": "2026-10-14T13:03:22"},
+  "outside": true,
+  "holds_until": "2027-06-30",
   "created": "2026-10-14T13:05:10.120000",
   "supersedes": ["itm_0469ed"],
   "feeling": null
@@ -44,9 +47,30 @@ Free text, kept short, written by the agent as a session closes, for the one tha
 These are the fields that are read; the tool writes a few more for older readers.
 
 - `learned_from` is required: who or what it came from, naming the nearest source too.
+- `said` is there when it rests on words of Operator's: the words, and the message they were found in. Only the body writes it, after it has looked them up.
+- `outside` marks what came from where a stranger could have put it. It is shown with the memory, and such a memory never comes back by itself as a reminder.
+- `holds_until` is the last day on which it is expected to be true.
 - `supersedes` lists what it corrects. The old item stays, labelled, and a search `as_of` an earlier day still finds it as it was then.
-- A memory that is let go gets `faded`, `faded_at` and `faded_reason`. Default search leaves it out. Nothing is deleted.
+- A memory that is let go gets `faded`, `faded_at` and `faded_reason`. Default search leaves it out. Nothing is deleted; only Operator can have words erased (`scripts/erase.py`, or the page).
 - `memory/item-questions/<id>.json` may hold questions the item answers. They are searched as part of it and never shown.
+
+## What Operator wants kept to: `memory/standing.md`
+
+Free text, one rule to a line, in Operator's own words and with the day. The agent keeps it. A new session's orientation quotes it whole, and again after a compaction, because a summary seldom keeps the words.
+
+`memory/goals.md` is quoted in the same way at the start of a session, if the agent keeps one.
+
+## Which reminders a mind gets: `parts.json`
+
+```json
+{"*": {"resurfacing": false}, "claude-opus-*": {"timeline": false}}
+```
+
+[PARTS.md](PARTS.md) says what there is.
+
+## What was brought along: `memory/imported/<name>/`
+
+Markdown, one file for each conversation or note of another assistant, dated. Search finds it as imported. None of it is the agent's own memory until the agent writes it down as one.
 
 ## Records the body makes
 
@@ -65,13 +89,15 @@ These are the fields that are read; the tool writes a few more for older readers
 
 A thing done at a time of day. If the body was not running then, it is done later within `window_min`, or reported as missed. `days` counts from Monday as 0, `dom` is a day of the month, `rotate_after` closes the session afterwards. The kind is `self` (the agent, the default), `housekeeping` with a `task`, or `script` with a `script`. Scripts are only for `config/drives.json`, or for a script that is in the runtime's own `scripts/`: the body runs them itself, where no guard looks. For one of its own, the agent takes the kind `self` and a prompt that says what to run.
 
+`"if": "tools/new_mail.py"` names a check in the home, which the body runs first, for a minute at most and with none of the body's keys. Exit code 0 fires the drive, and what the check printed stands in the prompt; 1 lets it pass; anything else fires it with a word that the check is broken. A watch every ten minutes then costs a breath only when there is something. `part` ties a drive to a switch in `parts.json`.
+
 ## A wake-up: `state/wakeups.json`
 
 ```json
 {"id": "141502", "at": "2026-10-14T16:00", "note": "see whether the long run has finished", "every_min": 30}
 ```
 
-The agent makes these with its own tools. `on` may name an event instead (a process that ends, a file that appears), with `at` as the latest time.
+The agent makes these with its own tools. `on` may name an event instead (a process that ends, a file that appears), with `at` as the latest time. `if` is a check as above.
 
 ## A proposal: `proposals/runtime/<id>.md`
 

@@ -19,7 +19,7 @@ Not on the list: OpenCode, where only a plugin in JavaScript can refuse a tool c
 
 ## Without a program
 
-`direct` is the body's own loop, about a thousand lines in `body/direct/`: it sends the conversation to a model, does what the model asks for with a small set of tools (two shells, files, search, one page of the web, the skills in the home, and the tool servers in `config/mcp.json`), and asks the same guard before each call. It has no subagents, no search of the web and no pictures. What it doesn't need is a program that somebody else updates, and any model that can call tools will do.
+`direct` is the body's own loop, about a thousand lines in `body/direct/`: it sends the conversation to a model, does what the model asks for with a small set of tools (two shells, files and pictures, search in files, one page of the web, the skills in the home, and the tool servers in `config/mcp.json`), and asks the same guard before each call. `Helper` puts a question to the same model in an empty conversation that can look and not act, and gives back only the answer: for long files, and for pages of strangers. It has no search of the web; a tool server can add one. What it doesn't need is a program that somebody else updates, and any model that can call tools will do.
 
 | In `.env` | |
 |---|---|

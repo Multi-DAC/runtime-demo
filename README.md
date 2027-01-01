@@ -2,11 +2,13 @@
 
 The runtime for a persistent autonomous agent. It keeps one agent running day after day on your own computer: it receives messages, runs scheduled work, keeps long-term memory, and recovers by itself after a crash or reboot. It runs on Windows, Linux and macOS.
 
-The model behind the agent can be changed. The runtime drives the command-line program of a coding agent (Claude Code, Google's Antigravity CLI and others), and everything it knows about such a program is in one file. It can also do without one, and talk to a model's API or to a model on your own computer.
+You talk to it where you already are: Telegram, Discord, Slack, Matrix, Signal, e-mail, or a page on your own computer. All of them are one conversation ([docs/CHANNELS.md](docs/CHANNELS.md)).
+
+The model behind the agent can be changed. The runtime drives the command-line program of a coding agent (Claude Code, Google's Antigravity CLI and others), and everything it knows about such a program is in one file. It can also do without one, and talk to a model's API or to a model on your own computer. Whatever the runtime adds to help a model along can be switched off for a model that no longer needs it, and a trial says which that is ([docs/PARTS.md](docs/PARTS.md)).
 
 It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. It is published for reference. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
 
-About 16,700 lines of Python in 77 files, and 353 unit tests.
+About 20,500 lines of Python in 94 files, and 424 unit tests.
 
 ## Setting it up
 
@@ -19,7 +21,7 @@ setup.cmd          Windows (in PowerShell: .\setup.cmd)
 sh setup.sh        Linux and macOS
 ```
 
-It asks one question at a time: which program or model is to run the mind, where the agent's folder should be, and whether you want to talk to it over Telegram. It finds out what is there already, and offers to install the program you chose and to start its sign-in. Nothing is installed, signed in to or started without a yes to that very thing. At the end it can try the engine for real, and have the system start the agent whenever you sign in. Run it again to change an answer.
+It asks one question at a time: which program or model is to run the mind, where the agent's folder should be, and where you want to talk to it. It finds out what is there already, and offers to install the program you chose and to start its sign-in. Nothing is installed, signed in to or started without a yes to that very thing. At the end it can try the engine for real, and have the system start the agent whenever you sign in. Run it again to change an answer.
 
 To see the runtime move with no account and no model at all:
 
@@ -36,6 +38,12 @@ Afterwards, `python` standing for `.venv\Scripts\python.exe` or `.venv/bin/pytho
 | `python scripts/start.py` | runs the agent in this window |
 | `python scripts/autostart.py on` (`off`, `remove`) | lets the system start it, and look after it |
 | `python scripts/status.py` | how it is |
+| `python scripts/talk.py` | a talk with it in a terminal |
+| `python scripts/trial.py` | what the runtime tells the model at each start, what that costs, and whether this model needs it |
+| `python scripts/backup.py` | everything in one locked file, and back again with `--restore` |
+| `python scripts/update.py` | what is new; `--yes` takes it, after a test apart from the running copy |
+| `python scripts/import_memory.py` | brings in what another assistant knows of you: an export from ChatGPT or Claude, a folder of notes |
+| `python scripts/erase.py "words"` | takes words out of everything that is kept here, the history of the files included |
 
 Who the agent is stands in `AGENTS.md` in its own folder. The setup writes a short one to begin with; the rest is up to you.
 
@@ -45,7 +53,7 @@ Who the agent is stands in `AGENTS.md` in its own folder. The setup writes a sho
 |---|---|---|
 | `claude_code` | Claude Code | The original; passes the live check |
 | `agy` | Google's Antigravity CLI (Gemini) | Passes the live check |
-| `direct` | A model's API, or a model on this computer (Ollama, LM Studio, llama.cpp), with no program between | Tested against a stand-in server, **not yet with a real model** |
+| `direct` | A model's API, or a model on this computer (Ollama, LM Studio, llama.cpp), with no program between. Shells, files, web pages, pictures, skills, tool servers, a read-only helper | Tested against a stand-in server, **not yet with a real model** |
 | `codex` | OpenAI's Codex CLI | Written from its documentation, **never run** |
 | `grok` | xAI's Grok Build | Written from its documentation and source, **never run** |
 | `copilot` | GitHub's Copilot CLI | Written from its documentation, **never run** |
@@ -74,7 +82,7 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 
 | Path | What it does |
 |---|---|
-| `body/main.py` | Main loop: Telegram poller thread, inbox, due drives, one breath at a time |
+| `body/main.py` | Main loop: what the channels hear, due drives, one breath at a time |
 | `body/session.py` | The session's story: one per day, resumed for every breath; when it closes, and why |
 | `body/engines/` | One file per command-line program: how to run a turn, how it words its errors, what it can't do |
 | `body/midbreath.py` | Hands a message to a breath that is already running, where the program can take one |
@@ -83,8 +91,11 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `body/direct/` | The loop, the tools and the providers for when there is no program: about a thousand lines |
 | `body/machine.py`, `procs.py`, `service.py` | All that differs between Windows, Linux and macOS: shells, processes, starting by itself |
 | `body/scheduler.py` | Scheduled drives, plus wake-ups the agent sets for itself (at a time, or when a process exits or a file appears) |
-| `body/telegram.py`, `voice.py`, `transcribe.py` | Messaging: long-poll in, text out, text-to-speech out, local speech-to-text in |
-| `body/boot.py` | Composes the short orientation that opens each session, measured at call time |
+| `body/channels/` | One file per service where the two of you write to each other, and the page |
+| `body/voice.py`, `transcribe.py` | Text-to-speech out, local speech-to-text in |
+| `body/boot.py`, `parts.py` | The short orientation that opens each session, measured at call time, and which parts of it a model gets |
+| `body/backup.py` | The locked copy of everything |
+| `body/orders.py` | `/stop`, `/pause`, `/go` and `/status`, and the limit for a day |
 | `body/proposals.py`, `approvals.py`, `apply.py`, `workshop.py` | Change control (below) |
 | `body/secrets.py` | Keeps credentials out of commits and pushes: looks through what is staged, and through every commit that is about to leave |
 | `body/sync.py` | Commits and pushes the agent's files after every breath; clears stale locks; leaves oversized files out |
@@ -98,7 +109,8 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `scripts/start.py` | Supervisor: restarts on crash with capped backoff |
 | `scripts/pilot_light.py` | Watchdog, started by the system every five minutes: restarts a dead or hung process |
 | `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
-| `tests/` | 353 unit tests that need no model and no network |
+| `scripts/trial.py`, `config/trials.json` | Tries a model with and without what the runtime adds |
+| `tests/` | 424 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
 
 ## Design points
 
@@ -108,11 +120,17 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 
 **One resumed session per day.** An earlier runtime started a fresh process for every invocation, 35 to 79 times a day, each reloading 25,000 to 35,000 tokens of context. This one holds a single session per day and resumes it, so context carries across the day at cached cost.
 
-**Files are the memory; the index is disposable.** Memory is plain files under git. The search index is derived from them, rebuilt nightly, and can be deleted at any time. Search is lexical (BM25) fused with dense retrieval by reciprocal rank, and falls back to lexical alone if the vectors are unavailable.
+**Files are the memory; the index is disposable.** Memory is plain files under git. The search index is derived from them, rebuilt nightly, and can be deleted at any time. Search is lexical (BM25) fused with dense retrieval by reciprocal rank; then a small model reads the best sixty together with the question and puts them in order. Without the models it falls back to words alone, and says so.
+
+**A memory says what it rests on.** Who or what it came from is required. When it rests on something the operator wrote, their own words are looked up in the messages that arrived and kept with it; words that they never wrote are refused. What came from a stranger's page or mail carries that mark wherever it shows up. A correction replaces and never deletes, except when the operator has words erased for good.
+
+**What the model is told is on trial, what keeps it in bounds is not.** Reminders, overviews and summaries have names, reasons and switches, for all models or for one. Permissions, keys, limits, the record and everything that outlives a crash have none.
 
 **The agent proposes changes to its runtime; it does not make them.** The guard refuses writes into this tree. To change it, the agent edits its own clone, runs the tests there, and submits a proposal with the changed files and the test result. The operator is told every file by name, and answers `ok`, `no` or `later` with the proposal's id. On `ok`, the runtime copies in exactly those files, runs the tests, commits them, and restarts; on failure, or after a crash in between, it restores the originals. The yes holds for one attempt, and for nothing that was changed after it was asked for.
 
 **Commands are read, not pattern-matched.** The guard parses shell commands into statements and resolved paths, including commands nested inside `bash -c`, `powershell -Command` and `cmd /c`, and judges deletes and kills by their actual targets. It refuses what it can't read. It is a seatbelt, not a wall: it catches mistakes, and a script that is written to a file and then run goes past it. So the runtime also compares itself with what was committed, before every breath, and tells the operator of any difference.
+
+**One word stops it.** `/stop` from any chat ends what the agent is doing and everything it started for it, and holds whatever would start by itself until `/go`. The runtime sees to that without asking the model. A limit for the day's tokens does the same by itself.
 
 **Nothing waits on a human.** Git runs with prompts disabled and a timeout that ends the whole process tree. A supervisor, a lock file, a heartbeat and a separate watchdog cover crash, hang and reboot.
 
@@ -128,7 +146,7 @@ About a minute; `-j 8` makes it use more of the computer. It sees nothing of a r
 
 ## Searching memory by meaning
 
-Without anything more, memory is searched by words. The setup offers to add search by meaning, which takes 1 to 5 GB more (PyTorch) and wants a graphics card; on a processor alone it works, slowly. On Windows, the usual PyTorch has no support for graphics cards. For an NVIDIA card, put in the build that has it, by hand:
+Without anything more, memory is searched by words. The setup offers to add search by meaning, which takes 1 to 5 GB more (PyTorch) and wants a graphics card; on a processor alone it works, slowly. The setup fetches the two models it uses, at the exact versions that were measured (about 2.4 GB); nothing is fetched afterwards. On Windows, the usual PyTorch has no support for graphics cards. For an NVIDIA card, put in the build that has it, by hand:
 
 ```
 .venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu130

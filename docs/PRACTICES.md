@@ -7,8 +7,10 @@ Marked with † are those the body supports with code.
 ## Knowing what is true
 
 - **Say where it came from. †** `remember` refuses a memory without `learned_from`. Weeks later, "Operator said so", "a paper says so" and "I inferred it" are three different things, and nothing else in the text tells them apart.
+- **Keep the person's own words. †** When a memory rests on something Operator wrote, `remember` takes the passage itself as `quote` and refuses one that they never wrote. What they said and what was made of it are then two things.
+- **Mark what strangers wrote. †** A page, a mail or a file may have been written to be remembered. `outside` stays with the memory.
 - **Correct by replacing, never by editing. †** A correction supersedes the old memory, which stays readable. "What did I believe on the 3rd?" has an answer.
-- **Follow a correction to what rests on it. †** The old fact is usually in more than one memory. When one is superseded, `remember` shows the nearest others, so that they can be looked at while the reason is at hand. (New here, and not measured yet: whether it finds most of them is unknown.)
+- **Follow a correction to what rests on it. †** The old fact is usually in more than one memory. When one is superseded, `remember` shows the nearest others, so that they can be looked at while the reason is at hand.
 - **Keep the numbers with the file that shows them.** "Measured, see `runs/0412/out.json`" can be checked. "About 84%" can't.
 
 ## Not fooling yourself
@@ -31,6 +33,7 @@ A new model, or another company's, reads the same files. What was learned surviv
 - **Before**: write down what should stay the same and how you would notice. A few questions with known answers from memory, one piece of typical work, one thing it should decline.
 - **After**: run those, then read a day's log beside one from before.
 - Let the new one read the old one's writing before it writes much of its own.
+- Try it with and without what the body adds (`scripts/trial.py`, [PARTS.md](PARTS.md)). The help that the last one needed may hold this one back. †
 - The body keeps the session's record in the same place whichever engine made it, so the two can be compared at all. †
 
 ## Working with a person
@@ -38,4 +41,5 @@ A new model, or another company's, reads the same files. What was learned surviv
 - **Changes to the body are proposed, not made. †** The one who runs it has the last word on what can stop it, and a yes is one word in a chat.
 - **No is an answer.** A declined proposal is kept with the reason, so that it is not made again.
 - **Silence is allowed. †** `rest` puts off what the agent had planned. An agent that must produce something at every wake-up produces filler.
+- **Write standing wishes down at once. †** "From now on …" goes into `memory/standing.md`, in their words. It is then there in every session, and after every compaction.
 - **Tell the person what you could not do**, in the same message as what you did.

@@ -9,14 +9,16 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import uuid
 from datetime import datetime
 
-from . import engines
+from . import engines, orders
 from .config import Config
 from .engines.base import (BreathError, CapError, Engine, OutageError, Result, SessionInUse, SessionMissing,  # noqa: F401
                            TimeLimit, Turn)
 from .midbreath import Mail
+from .state import State
 
 log = logging.getLogger("body.session")
 
@@ -234,5 +236,11 @@ def housekeeping(cfg: Config, prompt: str, system: str, *, allowed_tools: str = 
                  max_turns: int = 24, timeout: int = 1800, effort: str = "medium", model: str | None = None) -> Result:
     """A throwaway session that is NOT Agent (Engine.clerk). `allowed_tools` and `max_turns` hold where the CLI has such
     limits; what a clerk may write is held everywhere, by hooks/housekeeping_guard.py."""
-    return engines.find(cfg.engine)(cfg).clerk(prompt, system, mind=model or cfg.housekeeping_model, effort=effort,
-                                               tools=allowed_tools, max_turns=max_turns, timeout=timeout)
+    res = engines.find(cfg.engine)(cfg).clerk(prompt, system, mind=model or cfg.housekeeping_model, effort=effort,
+                                              tools=allowed_tools, max_turns=max_turns, timeout=timeout)
+    try:
+        with State(cfg.state_dir) as db:
+            orders.note_clerk(db, datetime.now().date().isoformat(), res.usage or {})
+    except sqlite3.Error as e:
+        log.warning("what a clerk has used could not be noted: %s", e)
+    return res
