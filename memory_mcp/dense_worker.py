@@ -10,6 +10,7 @@ usage: dense_worker.py INDEX_DIR DB [LOG]. JSON lines:
   out, once:  {"ready": true, "load_s": ..., "device": ...}   or  {"ready": false, "error": ...}
   in:         {"id": n, "stamp": s, "query": q, "depth": d, "allowed": [...] | null, "exclude": [...] | null}
   out:        {"id": n, "ids": [...]}  |  {"id": n, "ids": null, "why": ...}  |  {"id": n, "error": ...}
+  in:         {"id": n, "rerank": q, "texts": [...]}   out: {"id": n, "scores": [...] | null}   null: this computer doesn't
 EOF on stdin (the server exited) ends the process. LOG gets one timestamped line per event, from this pid.
 """
 from __future__ import annotations
@@ -59,6 +60,17 @@ def current_stamp(db: Path) -> str | None:
         return None
 
 
+def fresh(d, db: Path) -> None:
+    try:
+        c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            d.fresh(c)
+        finally:
+            c.close()
+    except Exception as e:  # noqa: BLE001 — words still find them
+        log(f"what was written since the build has no vectors yet: {e!r}")
+
+
 def main() -> int:
     index_dir, db = Path(sys.argv[1]), Path(sys.argv[2])
     t0 = time.time()
@@ -93,6 +105,14 @@ def main() -> int:
         except ValueError:
             continue
         rid = req.get("id")
+        if "rerank" in req:
+            try:
+                scores = judge.rerank(req["rerank"], req["texts"]) if (judge := embed.any_dense()) else None
+            except Exception as e:  # noqa: BLE001 — the search stands without it
+                log(f"reranking failed, and is left: {e!r}")
+                scores = None
+            send({"id": rid, "scores": scores})
+            continue
         try:
             d = embed.get(index_dir, req.get("stamp"))
             if d is None:
@@ -101,6 +121,7 @@ def main() -> int:
                 send({"id": rid, "ids": None, "why": why})
                 continue
             if last is None or last[0] != req["query"] or last[1] != d.stamp:
+                fresh(d, db)
                 last = (req["query"], d.stamp, d.encode(req["query"]))
             allowed = set(req["allowed"]) if req.get("allowed") is not None else None
             exclude = set(req["exclude"]) if req.get("exclude") else None

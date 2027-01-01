@@ -649,6 +649,34 @@ def test_the_page_shows_the_plan():
         assert ("walk", "ok") in [(d["name"], d["status"]) for d in got["drives"]] and got["wakes"][0]["note"] == "look at the oven" and got["busy"] == "walk" and got["breaths"] == []
 
 
+def test_the_memory_can_be_read_and_mended_on_the_page():
+    import importlib
+    import memory_mcp.index as ix
+    with _page(AGENT_PAGE_KEY="k" * 24) as (c, web, home):
+        importlib.reload(ix)
+        try:
+            me = _sign_in(web)
+            do = lambda **what: web.post("/api/memory", json=what, headers=me)
+            assert web.get("/api/memory", headers=me).json() == []
+            assert do(do="keep", text="The cat is called Miso").status_code == 200
+            [cat] = web.get("/api/memory", params={"q": "cat"}, headers=me).json()
+            assert cat["own"] and cat["text"] == "The cat is called Miso" and "Operator's own words" in cat["origin"]
+            assert do(do="correct", ref=cat["ref"], text="The cat is called Mochi").status_code == 200
+            rows = {r["text"]: r for r in web.get("/api/memory", params={"q": "cat called"}, headers=me).json()}
+            new = rows["The cat is called Mochi"]["ref"]
+            assert rows["The cat is called Miso"]["later"] == new and cat["ref"] in web.get("/api/entry", params={"ref": new}, headers=me).json()["text"]
+            assert do(do="fade", ref=new).status_code == 200 and "Mochi" not in str(web.get("/api/memory", params={"q": "cat"}, headers=me).json())
+            assert do(do="erase", ref=cat["ref"]).status_code == 200 and web.get("/api/memory", headers=me).json() == []
+            for wrong in ({"do": "erase", "ref": "itm_none"}, {"do": "erase", "ref": "../../x"}, {"do": "dance", "ref": new}, {"do": "keep", "text": " "}):
+                assert do(**wrong).status_code == 404, wrong
+            log = next((home / "memory").glob("????-??-??.md")).read_text(encoding="utf-8")
+            assert f"{cat['ref']} erased" in log and "Miso" not in log                  # what is erased must not go on in the log
+            for path in ("/api/memory", "/api/entry?ref=x"):
+                assert web.get(path, headers={"Authorization": "Bearer " + "k" * 24}).status_code == 403
+        finally:
+            importlib.reload(ix)
+
+
 def test_the_terminal_talks_with_the_page():
     sys.path.insert(0, str(RUNTIME / "scripts"))
     import talk

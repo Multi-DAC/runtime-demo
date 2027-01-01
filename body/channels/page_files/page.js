@@ -129,7 +129,34 @@ async function plan() {
       [(b.ended || "").slice(5, 16).replace("T", " "), b.kind, b.label, b.model, b.turns, b.output_tokens])));
 }
 
-const open = { proposals, plan, memory: async () => $("query").focus(), chat: async () => $("words").focus() };
+async function memory() {
+  const rows = await call(`/api/memory?q=${encodeURIComponent($("query").value)}`);
+  $("found").replaceChildren(...(rows.length ? rows.map(entry) : [el("p", "Nothing was found.")]));
+}
+
+async function mend(what, ref, text) {
+  try { $("done").textContent = (await call("/api/memory", { do: what, ref, text })).done; await memory(); }
+  catch (e) { $("done").textContent = e.message; }
+}
+
+function entry(r) {
+  const box = el("div", undefined, "item"), acts = el("div", undefined, "row");
+  const act = (name, run, cls = "quiet") => { const b = el("button", name, cls); b.onclick = run; acts.append(b); return b; };
+  box.append(el("small", [r.at, r.kind, r.ref, r.origin, r.later && `superseded by ${r.later}`].filter(Boolean).join(" · ")), el("div", r.text), acts);
+  act("In its place", async () => {
+    try { acts.replaceWith(el("pre", (await call(`/api/entry?ref=${encodeURIComponent(r.ref)}`)).text)); } catch (e) { $("done").textContent = e.message; }
+  });
+  if (!r.own) return box;
+  act("Correct", () => {
+    const t = el("textarea", r.text); t.rows = 3; t.setAttribute("aria-label", "As it should be");
+    acts.replaceChildren(); act("Save", () => mend("correct", r.ref, t.value), ""); act("Leave it", memory); box.insertBefore(t, acts); t.focus();
+  });
+  act("Let it fade", () => mend("fade", r.ref));
+  const gone = act("Erase", () => { gone.textContent = "Erase for good"; gone.className = ""; gone.onclick = () => mend("erase", r.ref); });
+  return box;
+}
+
+const open = { proposals, plan, memory: async () => { $("query").focus(); await memory(); }, chat: async () => $("words").focus() };
 for (const b of document.querySelectorAll("nav button")) b.onclick = async () => {
   for (const o of document.querySelectorAll("nav button")) { o.toggleAttribute("aria-current", o === b); $(o.dataset.tab).hidden = o !== b; }
   try { await open[b.dataset.tab](); } catch (e) { $(b.dataset.tab).append(el("p", e.message, "note")); }
@@ -141,6 +168,8 @@ $("enter").onsubmit = async (ev) => {
   catch (e) { $("wrong").textContent = e.message; }
 };
 $("leave").onclick = async () => { try { await call("/api/leave", {}); } finally { outside(); } };
+$("look").onsubmit = async (ev) => { ev.preventDefault(); $("done").textContent = ""; try { await memory(); } catch (e) { $("done").textContent = e.message; } };
+$("keep").onsubmit = async (ev) => { ev.preventDefault(); const t = $("new").value; if (t.trim()) { $("new").value = ""; await mend("keep", "", t); } };
 $("say").onsubmit = async (ev) => {
   ev.preventDefault();
   const text = $("words").value;
