@@ -166,7 +166,7 @@ Without anything more, memory is searched by words. The setup offers to add sear
 
 Not released yet. What has been run for real, and what has only been tested against stand-ins, is said at each engine and each channel above and in [docs/CHANNELS.md](docs/CHANNELS.md).
 
-If you miss something, such as a channel that isn't there, ask for it in an issue. Pull requests are not accepted for now.
+If you miss something, such as a channel that isn't there, ask for it in an issue. Pull requests are welcome too; [CONTRIBUTING.md](CONTRIBUTING.md) says what makes one easy to take.
 
 ## Licence
 
