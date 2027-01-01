@@ -668,7 +668,7 @@ def test_no_name_is_used_that_is_nowhere_defined():
         tables = [top]
         for table in tables:
             tables += table.get_children()
-        known = {*dir(builtins), "__file__", "__name__", "__doc__"}
+        known = {*dir(builtins), "__file__", "__name__", "__doc__", "__conditional_annotations__"}     # the last is Python 3.14's own
         known |= {s.get_name() for s in top.get_symbols() if s.is_assigned() or s.is_imported() or s.is_namespace()}
         known |= {s.get_name() for table in tables for s in table.get_symbols() if s.is_declared_global() and s.is_assigned()}
         missing += [f"{f.relative_to(RUNTIME)}, {table.get_name()}: {s.get_name()}" for table in tables for s in table.get_symbols()

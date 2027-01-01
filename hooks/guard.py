@@ -583,7 +583,7 @@ UNPACKS = {"tar", "unzip", "expand-archive"}
 
 def _landing_reason(st) -> str | None:
     """A copy or a move names the folder it goes into; what it writes is in there, under the names of its sources."""
-    from body.protect import kept, kept_inside, norm, real, under
+    from body.protect import kept, kept_inside, names, norm, under
     from body.shell import Word, has_glob, is_flag, resolve
     v, args, home = st.verb, st.args, str(HOME)
 
@@ -591,7 +591,7 @@ def _landing_reason(st) -> str | None:
         return resolve(w, st.cwd, ENV) or []
 
     def refuse(p: str, source: str | None) -> str | None:
-        for q in {norm(p), norm(real(p, False))}:
+        for q in names(p):
             if under(q, norm(RUNTIME)) or under(q, norm(STATE)):
                 return f"shell write into the runtime tree ({p})"
             why = kept(q, home) or kept_inside(q, home, source)
@@ -604,8 +604,7 @@ def _landing_reason(st) -> str | None:
             return None                 # it packs, or lists
         for w in _unpacks_into(st) if v == "expand-archive" else _values(args, "Cd" if v == "tar" else "d", "", {"--directory"}) or [Word(".")]:
             for p in where(w):
-                why = kept_inside(norm(p), home)
-                if why:
+                if why := next(filter(None, (kept_inside(q, home) for q in names(p))), None):
                     return f"unpacking into {p}, which holds {why}; unpack into a folder of its own, then copy what you need"
         return None
     if v not in WRITE_DEST | MOVES or _only_shows(st):
@@ -651,12 +650,12 @@ SHOWS = SEARCHES | COPIES | {"cat", "gc", "get-content", "type", "head", "tail",
 
 def _holds_keys(path: str) -> bool:
     """Whether this is a file with keys. It may be a pattern."""
-    from body.protect import norm, real
+    from body.protect import names, norm
     if OWN_PLACE.search(path):
         return True
-    p, q = norm(path), norm(real(path, True))
-    for f in map(norm, paths.with_keys()):
-        if f in (p, q):
+    p, asked = norm(path), names(path)
+    for f in (q for held in paths.with_keys() for q in names(held)):
+        if f in asked:
             return True
         a, b = p.split(os.sep), f.split(os.sep)
         if glob.has_magic(p) and len(a) == len(b) and all(map(fnmatch.fnmatchcase, b, a)):
@@ -666,10 +665,10 @@ def _holds_keys(path: str) -> bool:
 
 def _keys_below(path: str) -> bool:
     """Whether a folder that is gone through has a file with keys somewhere in it."""
-    from body.protect import norm, real, under
-    from body.secrets import KEYS as names
-    held = [f for f in paths.with_keys() if f != paths.ENV_FILE and f.exists() or names & {k for k, v in paths._read(f).items() if v}]
-    return any(under(norm(f), q) for f in held for q in (norm(path), norm(real(path, True))))
+    from body.protect import names, under
+    from body.secrets import KEYS
+    held = [f for f in paths.with_keys() if f != paths.ENV_FILE and f.exists() or KEYS & {k for k, v in paths._read(f).items() if v}]
+    return any(under(f, q) for at in held for f in names(at) for q in names(path))
 
 
 LISTS = {"find", "fd", "ls", "dir", "gci", "get-childitem"}
@@ -731,21 +730,21 @@ ENVIRONMENT = "changes the environment that every program of this user starts wi
 
 def _about_runtime(text: str, cwd: str | None) -> bool:
     """Whether a command is about the runtime: it names it, or runs in it."""
-    from body.protect import norm, under
+    from body.protect import names, norm, under
     t = re.sub(r"[^\s'\"]*\.venv/(scripts|bin)/python[\w.]*", "", text.replace("\\", "/").lower())            # its python is used for other things too
     return any(name in t for name in ("agent_runtime", "agent_state_dir", RUNTIME.name.lower() + "/", f"/{RUNTIME.name.lower()}")) or \
-        RUNTIME.name.lower() in re.split(r"[\s'\"=;]+", t) or bool(cwd) and (under(norm(cwd), norm(RUNTIME)) or under(norm(cwd), norm(STATE)))
+        RUNTIME.name.lower() in re.split(r"[\s'\"=;]+", t) or bool(cwd) and any(under(q, norm(r)) for q in names(cwd) for r in (RUNTIME, STATE))
 
 
 def _may_reach_the_runtime(w, base: str | None) -> bool:
     """For a target that only the running shell knows: whether the part that can be read leaves room for the runtime."""
-    from body.protect import norm, under
+    from body.protect import names, norm, under
     from body.shell import Word, resolve
     known = re.split(r"\$|`|\(…|%", w.text.replace("\\", "/"))[0].rpartition("/")
     if not known[1]:
         return True
     at = resolve(Word(known[0] + "/", w.quoted, False, [known[0] + "/"]), base, ENV)
-    return not at or any(under(norm(r), norm(p)) or under(norm(p), norm(r)) for p in at for r in (RUNTIME, STATE))
+    return not at or any(under(norm(r), q) or under(q, norm(r)) for p in at for q in names(p) for r in (RUNTIME, STATE))
 
 
 def _dotnet_write(shown: str, cwd: str) -> str | None:
@@ -767,8 +766,8 @@ def _dotnet_write(shown: str, cwd: str) -> str | None:
 
 
 def _not_to_write(p: str) -> str | None:
-    from body.protect import kept, norm, real, under
-    for q in (norm(p), norm(real(p, False)), norm(real(p, True))):
+    from body.protect import kept, names, norm, under
+    for q in names(p):
         if under(q, norm(RUNTIME)) or under(q, norm(STATE)):
             return f"shell write into the runtime tree ({p})"
         if why := kept(q, str(HOME)):
@@ -778,33 +777,33 @@ def _not_to_write(p: str) -> str | None:
 
 def _link_reason(st) -> str | None:
     """A second name for the runtime, under which a later write would not be known for one."""
-    from body.protect import kept, kept_inside, norm, under
+    from body.protect import kept, kept_inside, names, norm, under
     from body.shell import is_flag, resolve
     if st.verb not in LINKS or st.verb in ("new-item", "ni") and not re.search(r"(?i)junction|symboliclink|hardlink", " ".join(w.text for w in st.args)):
         return None
     named = [w for w in st.args if not is_flag(w.text) and not re.fullmatch(r"/[a-zA-Z]", w.text)]
     named += [_tail(w, w.text.index(":") + 1) for w in st.args if re.match(r"-[a-zA-Z]+:.", w.text)]
     for p in (p for w in named for p in resolve(w, st.cwd, ENV) or []):
-        q = norm(p)
-        if under(q, norm(RUNTIME)) or under(q, norm(STATE)) or under(norm(RUNTIME), q) or kept(q, str(HOME)) or _holds_keys(p) \
-                or q != norm(HOME) and kept_inside(q, str(HOME)):
+        asked = names(p)
+        if _holds_keys(p) or any(under(q, norm(RUNTIME)) or under(q, norm(STATE)) or under(norm(RUNTIME), q) or kept(q, str(HOME)) for q in asked) \
+                or norm(HOME) not in asked and any(kept_inside(q, str(HOME)) for q in asked):
             return f"makes a link to {p}, which is or holds part of the body; name the place itself where you need it"
     return None
 
 
 def under_runtime(p: str) -> bool:
-    from body.protect import norm, under
-    return under(p, norm(paths.ENV_FILE.parent))
+    from body.protect import names, norm, under
+    return any(under(q, norm(paths.ENV_FILE.parent)) for q in names(p))
 
 
 def _git_write_reason(st) -> str | None:
-    from body.protect import norm, under
+    from body.protect import names, norm, under
     if st.verb != "git":
         return None
     sub, args, repo = _git_sub(st)
     if any(re.match(r"(?i)(?:-c)?alias\.[^=]*=\s*!|(?:-c)?core\.(?:hookspath|fsmonitor|editor|pager|sshcommand)=(?!/dev/null$|NUL$|false$|cat$|true$|$)", w.text) for w in st.args):
         return "git -c with a command in it, which the guard can't follow; run the command itself"
-    if not repo or not under(norm(repo), norm(RUNTIME)):
+    if not repo or not any(under(q, norm(RUNTIME)) for q in names(repo)):
         return None
     first = args[0].text if args else ""
     if sub in GIT_READS or sub in GIT_READ_FORMS and first in GIT_READ_FORMS[sub]:
@@ -1014,9 +1013,9 @@ def judge(call: wire.Call) -> str | None:
     if call.kind == "read":
         return reads_keys(call.paths or [cwd], cwd)
     if call.paths:                      # a file tool, or a patch in a shell command
-        from body.protect import kept, norm, real, under
+        from body.protect import kept, names, norm, under
         for fp in (p for named in call.paths for p in where(named, cwd)):
-            for q in (norm(fp), norm(real(fp, True))):
+            for q in names(fp):
                 if under(q, norm(RUNTIME)) or under(q, norm(STATE)):
                     return f"writing into the runtime tree ({fp})"
                 if why := kept(q, str(HOME)):

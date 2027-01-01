@@ -7,6 +7,7 @@ import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from unittest import SkipTest
 
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(RUNTIME), str(RUNTIME / "tests")]
@@ -967,7 +968,10 @@ def test_hybrid_search_fuses_filters_and_refuses_a_stale_matrix():
 
 
 def test_embedding_cache_survives_a_rebuild_and_the_matrix_is_stamped():
-    import numpy as np
+    try:                                        # comes with the search by meaning, and a body without that tests itself too
+        import numpy as np
+    except ModuleNotFoundError as e:
+        raise SkipTest("search by meaning is not installed") from e
     from memory_mcp import embed
     try:
         home, ix = _dense_home()
@@ -2008,8 +2012,10 @@ def test_guard_deletes_are_judged_by_their_targets():
         ("Bash", "find . -name x; rm -r $UNKNOWN/x"),
         ("Bash", "rm -rf C:/Users/user/old-runtime/Architecture"),
     ]
-    assert [(c, _judge(t, c)) for t, c in cases(allowed) if _judge(t, c)] == []
-    assert [c for t, c in cases(refused) if _judge(t, c) is None] == []
+    held = [(c, why) for t, c in cases(allowed) if (why := _judge(t, c))]
+    assert not held, held
+    through = [c for t, c in cases(refused) if _judge(t, c) is None]
+    assert not through, through
 
 
 def test_protect_judges_a_path_through_its_junctions():
