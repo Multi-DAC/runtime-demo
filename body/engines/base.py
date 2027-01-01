@@ -23,6 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import machine, paths
+from ..habits import tool_line  # noqa: F401 (the engines take it from here)
 from ..paths import RUNTIME
 from ..secrets import KEYS as BODYS_KEYS, keyless
 
@@ -339,8 +340,13 @@ class Engine:
 
     @classmethod
     def read_transcript(cls, path: Path) -> Iterator[tuple[datetime, str, str]]:
-        """(when, "Agent" or "tool", text) for what the mind said and did. Nothing, where the form is not known."""
+        """(when, "Agent", "tool" or "tool (failed)", text) for what the mind said and did. Nothing, where the form is not known."""
         return iter(())
+
+    @classmethod
+    def record_is_read(cls) -> bool:
+        """Whether read_transcript can read what this CLI keeps. Where it can't, the guard writes down the calls that it sees."""
+        return cls.read_transcript.__func__ is not Engine.read_transcript.__func__
 
     @classmethod
     def memory_dir(cls, home: Path) -> Path | None:
@@ -411,20 +417,6 @@ def local(ts: str) -> datetime | None:
         return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone()
     except (ValueError, AttributeError):
         return None
-
-
-def tool_line(name: str, args: dict) -> str:
-    """One line for a tool call in the session record."""
-    if not isinstance(args, dict):
-        return name
-    for key in ("command", "CommandLine", "file_path", "Path", "TargetFile", "notebook_path", "query", "url", "pattern", "prompt",
-                "text", "reason", "repo"):
-        if isinstance(args.get(key), str):
-            return f"{name}: {args[key][:200]}".replace("\n", " ")
-    try:
-        return f"{name}: {json.dumps(args, ensure_ascii=False)[:200]}"
-    except (TypeError, ValueError):
-        return name
 
 
 # ------------------------------------------------------------------ one run of a CLI

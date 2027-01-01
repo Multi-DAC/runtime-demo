@@ -41,9 +41,20 @@ at between two breaths, so one that is running is not cut off. The setup asks fo
 
 ## The page
 
-`http://127.0.0.1:8377`, or `python scripts/talk.py` in a terminal. It shows the whole conversation from every channel, each
-proposal with every line that it would change, the day's plan, the last breaths, and what the agent remembers, which can be
-corrected and erased there.
+`http://127.0.0.1:8377`, or `python scripts/talk.py` in a terminal. It needs no account, so it is where a new agent is usually met first.
+
+| | |
+|---|---|
+| Chat | The whole conversation from every channel. On its first day the agent writes first |
+| Proposals | Each with every line that it would change, and the button that approves it |
+| Plan | The day's drives, what it wants to be woken for, the last breaths; pause and stop |
+| Memory | What it remembers, to be looked through, corrected and erased |
+| Skills | What it has learnt to do, how often each is opened; drafts to take, and what lies aside ([SKILLS.md](SKILLS.md)) |
+| Settings | How it is and what went wrong lately; which model, how much it thinks, the limit for a day, which reminders it gets |
+
+Keys, channels and whose word counts can't be set there, only with the setup. What you do set is noted in the day's log, where the agent sees it.
+
+What the agent writes is shown with its emphasis, lists, tables and links, and nothing in it is taken as a part of the page. Beside a link stands the address that it really leads to.
 
 It answers on this computer's own address only. That shuts out the network, and not the programs that run here; the agent's own
 commands are among them. What keeps them out is the passphrase, of which the body keeps only a scrypt digest. You are signed in

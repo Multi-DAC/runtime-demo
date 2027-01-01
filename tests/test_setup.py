@@ -13,7 +13,7 @@ from unittest import mock
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(RUNTIME), str(RUNTIME / "hooks"), str(RUNTIME / "tests")]
 
-from body import machine, paths  # noqa: E402
+from body import machine, paths, settings  # noqa: E402
 from body.engines.base import Engine  # noqa: E402
 from body.engines.claude_code import ClaudeCode  # noqa: E402
 from body.engines.codex import Codex  # noqa: E402
@@ -77,13 +77,28 @@ def _typing(*lines):
 
 def test_settings_are_put_in_with_the_comments_kept():
     was = "# about\nA=1\n#B=example\n# C=not me\nD = old # why\n"
-    now = S.with_settings(was, {"A": "2", "B": "C:\\x y", "D": "a#b", "E": "it's", "F": " x "})
+    now = settings.with_settings(was, {"A": "2", "B": "C:\\x y", "D": "a#b", "E": "it's", "F": " x "})
     assert now == "# about\nA=2\nB=C:\\x y\n# C=not me\nD=a#b\nE=it's\nF=\" x \"\n", now
     read = {m[1]: (m[3] if m[2] else m[4] or "") for ln in now.splitlines() if (m := paths._LINE.fullmatch(ln)) and m[1]}
     assert read == {"A": "2", "B": "C:\\x y", "D": "a#b", "E": "it's", "F": " x "}, read
-    assert S.with_settings("A=1\r\nB=2\r\n", {"B": "3"}) == "A=1\nB=3\n" and S.with_settings("", {"A": "1"}) == "A=1\n"
-    assert S.with_settings("#A=1\nA=2\n", {"A": "3"}) == "#A=1\nA=3\n"          # the one that counts
-    assert "line break" in _stops(S.with_settings, "", {"A": "1\nTELEGRAM_CHAT_ID=7"})
+    assert settings.with_settings("A=1\r\nB=2\r\n", {"B": "3"}) == "A=1\nB=3\n" and settings.with_settings("", {"A": "1"}) == "A=1\n"
+    assert settings.with_settings("#A=1\nA=2\n", {"A": "3"}) == "#A=1\nA=3\n"          # the one that counts
+    assert "line break" in _stops(S.save, {"A": "1\nTELEGRAM_CHAT_ID=7"}) and not paths.ENV_FILE.exists()
+
+
+def test_the_first_setup_ends_with_the_file_that_the_cli_reads():
+    """Claude Code reads a file of its own that points to AGENTS.md. It is written in the very step that looks for it."""
+    for engine, boot, folder in (("claude_code", "CLAUDE.md", ".claude"), ("codex", "AGENTS.md", ".agents")):
+        d = Path(tempfile.mkdtemp())
+        (d / "home" / ".claude" / "skills" / "a").mkdir(parents=True)
+        (d / "home" / ".claude" / "skills" / "a" / "SKILL.md").write_text("---\nname: a\ndescription: b\n---\nc", encoding="utf-8")
+        (d / "home" / "AGENTS.md").write_text("# Robin\n", encoding="utf-8")
+        env = {**os.environ, "AGENT_ENV_FILE": "none", "AGENT_HOME": str(d / "home"), "AGENT_STATE_DIR": str(d / "state"), "AGENT_ENGINE": engine, "AGENT_CHANNELS": "none",
+               "AGENT_PROGRAM": "", "CODEX_HOME": str(d / "codex")}
+        for args in (["--check"], []):
+            out = subprocess.run([sys.executable, str(RUNTIME / "scripts" / "configure.py"), *args], env=env, capture_output=True, text=True, encoding="utf-8").stdout
+            assert "TO DO    there is no" not in out and "engine   " + engine in out, out
+        assert (d / "home" / boot).is_file() and (d / "home" / folder / "skills" / "a" / "SKILL.md").is_file() and "skills   1 in" in out, out
 
 
 def test_the_whole_way_without_a_mind():
@@ -275,7 +290,7 @@ def test_channels_that_are_not_there_or_not_wanted():
     from body import channels
     with _machine():
         assert "no channel called fax" in _stops(S.the_channels, S.Asker({"channels": "telegram,fax"}))
-        S.the_channels(S.Asker(auto=True))
+        S.the_channels(S.Asker({"channels": "none"}, auto=True))
         assert paths.from_file()["AGENT_CHANNELS"] == "none" and channels.chosen() == []
     with _machine(EMAIL_PASSWORD="secret-word"), mock.patch.object(channels.find("email"), "check", lambda ch: "x"):
         given = {"channels": "email", "EMAIL_ADDRESS": "a@x.example", "EMAIL_IMAP": "i", "EMAIL_SMTP": "s", "EMAIL_OPERATOR": "me@x.example"}

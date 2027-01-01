@@ -10,6 +10,7 @@ So this runtime keeps two kinds of structure apart.
 
 | Part | What it does | Why it is there |
 |---|---|---|
+| `first_talk` | On its first day the agent writes first, and the orientation says what a first talk is for | Whoever had just set it up looked at an empty page, and what they told the agent on the first day was gone on the second |
 | `since_handoff` | The orientation quotes the day's log from the handoff on | A session that opened in the middle of a day, or was compacted, knew nothing of the hours before |
 | `standing` | The orientation quotes `memory/standing.md`, what you want kept to, in your words | A rule given in a talk is lost when the talk is compacted or the day ends |
 | `goals` | The orientation quotes `memory/goals.md` | Without it, a free hour went to whatever came last |
@@ -21,7 +22,8 @@ So this runtime keeps two kinds of structure apart.
 | `nearest` | After a correction, the memories nearest to it | Others that rested on the old fact stayed as they were |
 | `item_tier` | Each search also shows the best memories by themselves | Log entries, a hundred times as many, pushed them off the list |
 | `summaries` | A clerk sums up each day, week and month | The timeline, and questions about a long time, live on them |
-| `skill_mining` | A clerk looks for habits in the week's log that could become skills | Work was worked out anew each time |
+| `make_easier` | The orientation says to keep as a skill what took several tries or has come back, and the last breath of a session asks for it | What was found out the hard way was found out again the next time |
+| `skill_mining` | A clerk reads a month of work in brief and drafts skills from what came back in it ([SKILLS.md](SKILLS.md)) | Nobody sees for themselves that they do a thing every Monday |
 
 `python scripts/trial.py` shows this list with what each costs now, in tokens, in the real home.
 
@@ -36,7 +38,7 @@ So this runtime keeps two kinds of structure apart.
 }
 ```
 
-`"*"` outside stands for every model, and inside for every part. The narrower word wins: a model's own entry over a pattern, a pattern over `*`, a part's own name over `*`. A mistake in the file switches nothing off, and the orientation says what is wrong with it. It takes effect at the next session; the summaries stop the same night.
+`"*"` outside stands for every model, and inside for every part. The narrower word wins: a model's own entry over a pattern, a pattern over `*`, a part's own name over `*`. A mistake in the file switches nothing off, and the orientation says what is wrong with it. It takes effect at the next session; the summaries stop the same night. The page has the same switches under **Settings**; what you set there is written down for the model in use.
 
 ## Finding out
 
@@ -47,7 +49,7 @@ python scripts/trial.py --yes --without timeline,resurfacing   with all of it, a
 
 Each run is a throwaway home with a few days of history in it, and real breaths of the real model. The same cases run with and without, three times each, and the two are compared case by case. Without `--yes` it says how many breaths that would be.
 
-The result is worded with care, because fifteen cases are few. Where nothing differed, it says how large a loss could have gone unseen: as many as three in the number of cases. What no case is about stays on. Nothing is changed for you. Write cases of your own, from what your agent really does, in the form of `config/trials.json`, and give them with `--cases`; ten of those are worth more than these.
+The result is worded with care, because seventeen cases are few. Where nothing differed, it says how large a loss could have gone unseen: as many as three in the number of cases. What no case is about stays on. Nothing is changed for you. Write cases of your own, from what your agent really does, in the form of `config/trials.json`, and give them with `--cases`; ten of those are worth more than these.
 
 When the model changes, the body says so once, and points here.
 
@@ -77,6 +79,8 @@ Then `recall` and `look_first`, with six requests that say nothing of the memory
 So the sentence that says to look does most of the work, and costs a search (about 1,700 tokens and a turn or two more for each such request). What comes along unasked saved a turn and a few misses in the small memory; in the large one no gain from it was seen beside the sentence. It costs 100 to 200 tokens a message, and much of what it brings has nothing to do with the matter: it is the first part to try without. Two of the six were missed in the large memory even with both, since the memory and the request share hardly a word ("pay slip", "payroll"): asked with the request's own words, the search with both models puts the memory for one of them first and for the other seventh, of 168.
 
 These six were written for these two parts. They show that the parts do what they are for, not how often your days call for it.
+
+Last, `make_easier` and `first_talk`. Whether the first makes the model keep skills, and whether the work is then right the next time, stands in [SKILLS.md](SKILLS.md): it matters for a small model and in the first days of a strong one. `first_talk` was tried without the hello, since a trial has no channel: what somebody said on the first day, a rule among it, was written down and known in the next session in 4 of 4 runs with the guidance and in 4 of 4 without, with Opus 5.6 and with Haiku 5.5 alike. What the part adds is the hello itself. In the one first day that was lived through with Opus 5.6, it came within a quarter of a minute of the start, and the answer to it was turned into a standing rule, two entries in `drives.json` and two memories.
 
 ## Adding a part
 

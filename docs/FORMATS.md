@@ -72,11 +72,29 @@ Free text, one rule to a line, in Operator's own words and with the day. The age
 
 Markdown, one file for each conversation or note of another assistant, dated. Search finds it as imported. None of it is the agent's own memory until the agent writes it down as one.
 
+## A skill: `.claude/skills/<name>/SKILL.md`, or `.agents/skills/` for most engines
+
+```markdown
+---
+name: weekly-report
+description: "Writes the harbour's weekly report. Open it when the report is due or somebody asks for the harbour's figures."
+metadata:
+  done: "2026-12-07, at the third try"
+  made: "2026-12-07"
+---
+
+1. `python fetch.py --iso-week 2026-50`, in this folder. …
+```
+
+The open form of [agentskills.io](https://agentskills.io/specification): `description` is all that the mind sees until it opens the skill. `done` says when the work was done that it comes from; in a clerk's draft it is `seen`, the times at which the records show it. Scripts lie beside it. `trial.json` beside it holds cases for `scripts/trial.py --skill`.
+
+`tools/skill-drafts/` holds what a clerk suggests, `tools/skills-aside/` what was put away. [SKILLS.md](SKILLS.md) says how they come about.
+
 ## Records the body makes
 
 | Path | What |
 |---|---|
-| `memory/sessions/YYYY-MM-DD.md` | What the agent wrote and which tools it used inside each breath, from the program's transcripts, in the daily log's form |
+| `memory/sessions/YYYY-MM-DD.md` | What the agent wrote and which tools it used inside each breath, from the program's transcripts, in the daily log's form. `tool (failed)` is what a call that failed answered, in short. Where a program's transcripts can't be read, the guard notes the calls in `state/calls/`, and they get here from there |
 | `memory/daily-summaries/`, `weekly-summaries/`, `monthly-summaries/` | Written by a clerk, never by the agent |
 | `memory/auto-memory/` | A copy of whatever memory the program itself keeps, so that it is backed up and searched with the rest |
 
@@ -97,7 +115,7 @@ A thing done at a time of day. If the body was not running then, it is done late
 {"id": "141502", "at": "2026-10-14T16:00", "note": "see whether the long run has finished", "every_min": 30}
 ```
 
-The agent makes these with its own tools. `on` may name an event instead (a process that ends, a file that appears), with `at` as the latest time. `if` is a check as above.
+The agent makes these with its own tools. The body makes one itself, with `"first": true`, for the hello of the first day. `on` may name an event instead (a process that ends, a file that appears), with `at` as the latest time. `if` is a check as above.
 
 ## A proposal: `proposals/runtime/<id>.md`
 

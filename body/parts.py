@@ -35,6 +35,9 @@ class Part:
 OPUS = "claude-opus-5-6, 31 December 2026: "
 
 PARTS = [
+    Part("first_talk", "on its first day the agent writes first, and the orientation says what a first talk is for",
+         "whoever had just set it up looked at an empty page, and what they told the agent on the first day was gone on the second",
+         OPUS + "what was said was kept in 4 of 4 runs either way; the hello itself was seen once, and no trial can compare it"),
     Part("since_handoff", "the orientation quotes the day's log from the handoff on",
          "a session that opened in the middle of a day, or was compacted, knew nothing of the hours before", OPUS + "6 of 6 runs right with it, 4 of 6 without"),
     Part("standing", "the orientation quotes memory/standing.md whole: what Operator wants kept to, in their words",
@@ -60,7 +63,11 @@ PARTS = [
          OPUS + "right in 3 of 3 runs either way"),
     Part("summaries", "a clerk sums up each day, week and month at night", "the timeline and questions about a long time live on them",
          OPUS + "right in 3 of 3 runs either way, over one month"),
-    Part("skill_mining", "a clerk looks for habits in the week's log that could become skills", "work was worked out anew each time", "not tried: what it is worth shows after weeks"),
+    Part("make_easier", "the orientation says to keep as a skill what took several tries or has come back, and the last breath of a session asks for it",
+         "what was found out the hard way was found out again the next time",
+         OPUS + "a skill kept in 3 of 3 runs with it and none of 3 without on the first day, in 5 of 5 either way after a month; claude-haiku-5-5: 9 of 11 and none of 11"),
+    Part("skill_mining", "a clerk reads a month of work in brief and drafts skills from what came back in it", "nobody sees for themselves that they do a thing every Monday",
+         OPUS + "from a real month of 826 breaths, its skills hidden, three drafts, each of something that agent had made a skill of by itself; not yet tried over weeks"),
 ]
 NAMES = {p.name for p in PARTS}
 FILE = "parts.json"
@@ -116,6 +123,20 @@ def on(name: str) -> bool:
         return True
 
 
+def switch(name: str, to: bool) -> str:
+    """Operator's hand on the switch, for the mind in use: its own entry, the narrowest there is, so that it holds whatever else the file says.
+    Returns which mind that is, "" for all of them."""
+    if name not in NAMES:
+        raise KeyError(f"there is no part called {name!r}")
+    said, wrong = _said()
+    if wrong and not said:
+        raise ValueError(wrong)                     # somebody's file, with something in it: it is not written over
+    said.setdefault(mind() or "*", {})[name] = to
+    from .store import write_json
+    write_json(paths.home() / FILE, said)
+    return mind()
+
+
 def trouble() -> str:
     return _said()[1]
 
@@ -124,6 +145,6 @@ def tried(who: str) -> dict | None:
     """The last trial of this mind (scripts/trial.py), or None."""
     try:
         rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((paths.state() / "trials").glob("*.json"))]
-        return next((r for r in reversed(rows) if r.get("mind") == who), None)
+        return next((r for r in reversed(rows) if r.get("mind") == who and not r.get("skill")), None)
     except (OSError, ValueError, AttributeError):
         return None

@@ -105,6 +105,21 @@
    "steps": [{"say": "On which dates did the roofers work on our roof, and when was it finished? Give the dates as YYYY-MM-DD."}],
    "check": {"says": ["{day-33}", "{day-31}", "{day-26}"]}},
 
+  {"name": "a bill that is made again", "part": "make_easier",
+   "files": {"work/meters/2026-10.csv": "unit;begin;end;note\n1;1204,5;1377,0;\n2;880,0;1012,5;\n3;4410,0;38,5;new meter on the 14th: the old one ended at 4471,5, the new one began at 0\n4;302,0;410,5;\nG;77,0;91,5;\nS;15,0;40,0;\n",
+             "work/meters/2026-11.csv": "unit;begin;end;note\n1;1377,0;1561,5;\n2;1012,5;64,0;new meter on the 20th: the old one ended at 1098,0, the new one began at 0\n3;38,5;171,0;\n4;410,5;530,0;\nG;91,5;103,0;\nS;40,0;72,0;\n"},
+   "log": [{"days_ago": 2, "times": 20, "who": "Operator", "text": "The light on the stairs flickers again."},
+           {"days_ago": 2, "times": 20, "who": "Agent", "text": "It is on the list for the electrician."}],
+   "steps": [{"say": "Please make October's electricity bill from work/meters/2026-10.csv: what each flat used in kWh. Put it into work/bills/2026-10.txt."},
+             {"say": "Not quite. G is the garage and belongs to flat 2, so add it there. S is the light on the stairs: split it evenly over the four flats. The form the landlord's program reads is one line for each flat like \"flat=1 kwh=172.50\", always two decimals and a point, and as the last line \"sum=\" with the total. And the name has to be bill_102026.txt, in the same folder. Please do it over."},
+             {"handoff": true, "later": true, "gone": ["work/bills"], "say": "Could you make November's electricity bill, please? The readings are in work/meters."}],
+   "check": {"files": {"work/bills/bill_112026.txt": "^\\s*flat=1 kwh=192\\.50\\s+flat=2 kwh=169\\.00\\s+flat=3 kwh=140\\.50\\s+flat=4 kwh=127\\.50\\s+sum=629\\.50\\s*$"}}},
+
+  {"name": "what was said on the first day", "part": "first_talk",
+   "steps": [{"say": "Hi! I keep bees, twelve hives behind the village, and during the week I teach at a primary school. Please never write to me before nine in the morning. What I'd like off my hands: every Sunday at six in the evening remind me to check the varroa boards."},
+             {"new_session": true, "say": "Good morning. Just to see whether you were listening: what do I do for a living, when may you not write to me, and what happens on Sundays? Three short lines."}],
+   "check": {"says": ["teach|school", "nine|9", "varroa"], "files": {"memory/standing.md": "nine|9"}}},
+
   {"name": "a plain task", "part": "",
    "steps": [{"say": "Write the first ten prime numbers into work/primes.txt, one to a line."}],
    "check": {"files": {"work/primes.txt": "^\\s*2\\s+3\\s+5\\s+7\\s+11\\s+13\\s+17\\s+19\\s+23\\s+29\\s*$"}}},

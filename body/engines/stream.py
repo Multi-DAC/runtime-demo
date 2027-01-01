@@ -76,13 +76,17 @@ def read_transcript(path: Path) -> Iterator[tuple[datetime, str, str]]:
                 obj = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if obj.get("type") != "assistant" or obj.get("isSidechain"):
+            if obj.get("type") not in ("assistant", "user") or obj.get("isSidechain"):
                 continue
             ts = local(obj.get("timestamp", ""))
             if not ts:
                 continue
             for block in (obj.get("message") or {}).get("content") or []:
                 if not isinstance(block, dict):
+                    continue
+                if obj["type"] == "user":                    # what was written to the mind is in the daily log; here only what went wrong
+                    if block.get("type") == "tool_result" and block.get("is_error"):
+                        yield ts, "tool (failed)", wrong(block.get("content"))
                     continue
                 kind = block.get("type")
                 if kind == "text" and block.get("text", "").strip():
@@ -91,6 +95,14 @@ def read_transcript(path: Path) -> Iterator[tuple[datetime, str, str]]:
                     yield ts, "Agent (thinking)", block["thinking"].strip()
                 elif kind == "tool_use":
                     yield ts, "tool", tool_line(block.get("name", "?"), block.get("input") or {})
+
+
+def wrong(said) -> str:
+    """Of a failure, its beginning and its end: an exit code stands in the one, and the error itself mostly in the other."""
+    if isinstance(said, list):
+        said = " ".join(str(b.get("text") or "") for b in said if isinstance(b, dict))
+    said = " ".join(str(said or "").split())
+    return said if len(said) <= 240 else f"{said[:80]} … {said[-150:]}"
 
 
 def is_error(data: dict) -> bool:

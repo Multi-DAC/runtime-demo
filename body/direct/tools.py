@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .. import paths
+from .. import paths, skills
 from ..machine import BASH, LINUX, QUIET, WINDOWS
 from ..procs import end_tree
 
@@ -262,10 +262,8 @@ class Tools:
     def _skills(self, dirs: tuple[str, ...]) -> dict[str, tuple[str, Path]]:
         out = {}
         for d in dirs:
-            for f in sorted((self.home / d).glob("*/SKILL.md")):
-                head = f.read_text(encoding="utf-8", errors="replace").split("---")
-                about = re.search(r"^description:\s*(.+?)\s*$", head[1], re.M) if len(head) > 2 else None
-                out.setdefault(f.parent.name, (about.group(1).strip("\"'") if about else "", f))
+            for s in skills.within(self.home / d):
+                out.setdefault(s.name, (s.when, s.file))
         return out
 
     def _skill(self, skill: str) -> str:

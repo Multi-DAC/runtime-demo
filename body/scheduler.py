@@ -37,6 +37,11 @@ def _which(w: dict) -> tuple:
     return w.get("id"), w.get("note")
 
 
+FIRST_WAKING = ("This is the first time that you wake, and nobody has talked with you yet. Operator has just set you up and is waiting for a word from you. Look briefly at what "
+                "lies in your home. Then write to them with send_message, in a few plain sentences: who you are, what you can take off their hands from here (you are on their "
+                "computer day and night, you wake by yourself, you keep what you learn), and the one question that you most need answered. Then end this breath: they answer when they like.")
+
+
 @dataclass
 class Drive:
     name: str
@@ -252,6 +257,10 @@ class Scheduler:
                 orig = {k: v for k, v in w.items() if k != "_happened"}
                 out.append(Drive(name=f"wake {w.get('id', '?')}", at=now.strftime("%H:%M"), window_min=24 * 60,
                                  kind="self", prompt=f"{text} Your note: {note}", wake=orig))
+                continue
+            if w.get("first"):
+                out.append(Drive(name=f"wake {w.get('id', '?')}", at=now.strftime("%H:%M"), window_min=24 * 60, kind="self", wake=dict(w),
+                                 prompt=f"{FIRST_WAKING} {owed}".rstrip()))
                 continue
             if w.get("event"):
                 out.append(Drive(name=f"wake {w.get('id', '?')}", at=now.strftime("%H:%M"), window_min=24 * 60, kind="self", wake=dict(w), prompt=(

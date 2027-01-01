@@ -41,7 +41,7 @@ sys.path[:0] = [str(RUNTIME), str(Path(__file__).resolve().parent)]
 import refuse_when_broken  # noqa: E402, F401
 
 import wire  # noqa: E402
-from body import engines, paths  # noqa: E402
+from body import engines, habits, paths  # noqa: E402
 from body.machine import WINDOWS, bare  # noqa: E402
 from body.protect import BOOT_FILES, is_folder, matches, there  # noqa: E402
 
@@ -1058,7 +1058,19 @@ def main() -> int:
     clock.start()
     why = judge(call)
     clock.cancel()
-    return deny(call, why) if why else call.allow()
+    if why:
+        return deny(call, why)
+    write_down(call)
+    return call.allow()
+
+
+def write_down(call: wire.Call) -> None:
+    """The session record, and the habits found in it, need to know what was done. Of some CLIs nobody here can read the record."""
+    try:
+        if os.environ.get("AGENT_BODY_BREATH") == "1" and not engines.active().record_is_read():
+            habits.note_call(STATE, habits.tool_line(call.tool, call.args))
+    except (OSError, ValueError):
+        pass
 
 
 if __name__ == "__main__":

@@ -497,7 +497,7 @@ def catch_up(now: datetime | None = None) -> int:
         with conn:
             while day <= today:
                 n += _ingest_entry_files(conn, [p for p in [HOME / "memory" / f"{day}.md"] if p.exists()], "daily", "memory")
-                said = [e for e in sessions.entries_for_day(day, sessions.transcripts(HOME)) if e[1] != "tool"]
+                said = [e for e in sessions.entries_for_day(day, sessions.transcripts(HOME)) if not e[1].startswith("tool")]
                 if said:
                     n += _ingest_entries(conn, sessions.digest_lines(said), day.isoformat(), "session",
                                          f"memory/sessions/{day}.md (written tonight)")
