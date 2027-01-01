@@ -7,7 +7,7 @@ started without a yes to that very thing.
     --set NAME=VALUE    answer a question beforehand (its name stands in brackets); as often as you like
     --auto              the usual answer to every other question. It never says yes to installing, signing in or starting
 
-Keys are typed, and not shown, or come from the environment (AGENT_API_KEY, TELEGRAM_BOT_TOKEN). They are not taken from
+Keys are typed, and not shown, or come from the environment (AGENT_API_KEY, TELEGRAM_BOT_TOKEN and the like). They are not taken from
 the command line, which other programs can read."""
 from __future__ import annotations
 
@@ -432,16 +432,113 @@ def the_home(ask: Asker) -> dict[str, str]:
     return new
 
 
-# ------------------------------------------------------------------ Telegram
-def telegram(ask: Asker, wait_s: int = 300) -> dict[str, str]:
+# ------------------------------------------------------------------ where the two of them talk
+def the_channels(ask: Asker, wait_s: int = 300) -> None:
+    from body import channels, paths
+    now = channels.chosen()
+    print("They are one conversation: whatever you write, anywhere, the same agent hears, and it answers where you wrote last.\n"
+          "With two, one can take over when the other is down.\n")
+    for name in channels.NAMES:
+        print(f"  {name:<9} {channels.label(name)}{'  <- now' if name in now else ''}" + {
+            "page": ": on this computer only, in a browser or a terminal; it also shows the agent's plan, its memory and its proposals",
+            "email": ": slow, and a yes in a mail can't let a change into the runtime"}.get(name, ""))
+    usual = ",".join(now) or ("telegram" if os.environ.get("TELEGRAM_BOT_TOKEN") or not ask.auto else "none")
+    said = ask.text("channels", "Which, separated by commas, the usual one first? Or none: then it can act, and neither hear nor speak", usual)
+    names = list(dict.fromkeys(n for n in re.split(r"[\s,]+", said.lower()) if n and n != "none"))
+    if wrong := [n for n in names if n not in channels.NAMES]:
+        raise Stop(f"there is no channel called {', '.join(wrong)}; there are {', '.join(channels.NAMES)}")
+    done: list[str] = []
+    for name in names:
+        kind = channels.find(name)
+        head(kind.label)
+        new = {}
+        if kind.missing(channels.settings(name)) or ask.yes(name, f"{kind.label} is set up. Change it?"):
+            new = {"telegram": telegram, "page": the_page}.get(name, lambda ask, wait_s: a_channel(ask, name, wait_s))(ask, wait_s)
+        done.append(name)
+        save(new | {"AGENT_CHANNELS": ",".join(done)})           # each at once: the next may come to nothing
+    if not names:
+        save({"AGENT_CHANNELS": "none"})
+
+
+def a_channel(ask: Asker, name: str, wait_s: int = 300) -> dict[str, str]:
+    """Its keys, its settings, and the proof that whoever answers there is the one who sits here."""
+    from body import channels, paths
+    kind, new = channels.find(name), {}
+    have = channels.settings(name)
+    print(kind.how + "\n")
+    for k in kind.keys:
+        new[k] = ask.secret(k, {"EMAIL_PASSWORD": "Its password"}.get(k, "The token"))
+        if not new[k]:
+            raise Stop(f"{kind.label} doesn't work without it ({k})")
+        os.environ[k] = new[k]                                    # so that no message below can show it
+    for k, question in kind.asks.items():
+        usual = have.get(k) or (m[1] if (m := re.search(r"\((http://127[^)]+)\)", question)) else "")
+        new[k] = ask.text(k, question, usual).strip()
+        if not new[k]:
+            raise Stop(f"{kind.label} doesn't work without it ({k})")
+    new |= {k: ask.given[k] for k in (*kind.settings, *kind.optional) if k not in kind.asks and k in ask.given}
+    there = kind({**have, **new}, paths.state(), Path(tempfile.gettempdir()))
+    try:
+        print(f"Connected as {there.check()}.")
+        if not ask.auto:
+            new |= _meet(there, wait_s)
+    except Stop:
+        raise
+    except Exception as e:  # noqa: BLE001 — whatever the service or the network says, it is the answer
+        from body.secrets import redacted
+        raise Stop(redacted(f"{kind.label}: {e}" if str(e) else f"{kind.label}: {type(e).__name__}")) from None
+    if lacks := kind.missing({**have, **new}):
+        raise Stop(f"--auto needs --set {lacks[0]}=…")
+    return new
+
+
+def _meet(there, wait_s: int) -> dict[str, str]:
+    """A name can be mistyped, and then a stranger would be listened to. So whoever answers has to know what only this screen shows."""
     from body import paths
+    from body.state import State
+    code, mark, until = f"{secrets.randbelow(900_000) + 100_000}", None, time.monotonic() + wait_s
+    there.listen(None)                                            # mail that is there already is not an answer
+    ok, why = there.send("This is the body of your agent. Please answer this with the number that the setup shows you on its screen.")
+    if not ok:
+        raise Stop(f"{there.label} did not take a message to you: {why}")
+    print(f"\nIt has just written to you on {there.label}. Answer it there with this number:   {code}\n(waiting, up to {wait_s // 60} minutes)")
+    learned = None
+    while time.monotonic() < until:
+        for mark, raw in there.listen(mark):
+            heard = there.read(raw) if raw is not None else None
+            if heard and code in heard.text:
+                learned = there.learn(raw)
+        if learned is not None:
+            paths.state().mkdir(parents=True, exist_ok=True)
+            with State(paths.state()) as db:
+                db.set(f"heard {there.name}", mark or "")         # the agent need not find the number in its inbox
+            there.send("It hears you. Nobody else is listened to here.")
+            print("Heard you.")
+            return learned
+    raise Stop("the number did not come")
+
+
+def the_page(ask: Asker, wait_s: int = 0) -> dict[str, str]:
+    from body import paths
+    from body.channels.page import PORT, sealed
+    print("It answers on this computer only, to whoever knows its passphrase. The agent's own programs run here too, so the passphrase is what\n"
+          "keeps them from speaking as you: don't give it to the agent, and don't keep it in a file here.")
+    made = "-".join("".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(5)) for _ in range(4))
+    own = "" if ask.auto else ask.secret("PAGE_PASSPHRASE", "Type one of 12 characters or more, or press Enter and take one that is made up for you")
+    if own and len(own) < 12:
+        raise Stop("that is shorter than 12 characters")
+    new = {"AGENT_PAGE_SECRET": sealed(own or made)}
+    if not own:
+        print(f"\n    Your passphrase:  {made}\n\nIt is not kept anywhere, so write it down. Lost it? Run this again.")
+    if not paths.get("AGENT_PAGE_KEY") and ask.yes("programs", "Will programs write to the agent or call it (a bridge to another messenger, a script, your home's automation)?"):
+        new["AGENT_PAGE_KEY"] = secrets.token_urlsafe(32)
+        print("Their key is AGENT_PAGE_KEY, in the file with the keys. docs/CHANNELS.md shows its use. No yes that comes with it approves anything.")
+    print(f"Once the body runs: http://127.0.0.1:{paths.ruled('AGENT_PAGE_PORT') or PORT} or {_shown(PY)} scripts/talk.py")
+    return new
+
+
+def telegram(ask: Asker, wait_s: int = 300) -> dict[str, str]:
     from body.channels.telegram import Telegram
-    now = paths.get("TELEGRAM_CHAT_ID")
-    if now and paths.get("TELEGRAM_BOT_TOKEN") and not ask.yes("telegram", "Telegram is set up. Change it?"):
-        return {}
-    if not now and not ask.yes("telegram", "Talk with the agent over Telegram? Without it, it can act but neither hear nor speak",
-                               not ask.auto or bool(os.environ.get("TELEGRAM_BOT_TOKEN"))):
-        return {}
     print("In Telegram, write /newbot to @BotFather and follow it. It ends by giving you the bot's token.\n"
           "Whoever has the token can read what you write to the bot, so give it to nobody.")
     token = ask.secret("TELEGRAM_BOT_TOKEN", "The token")
@@ -483,10 +580,11 @@ def telegram(ask: Asker, wait_s: int = 300) -> dict[str, str]:
 
 def _bot(tg, method: str, **params):
     import httpx
+    from body.channels.base import Refused, Trouble
     from body.secrets import redacted
     try:
         return tg._call(method, **params)
-    except (RuntimeError, httpx.HTTPError, ValueError) as e:
+    except (Refused, Trouble, httpx.HTTPError, ValueError) as e:
         more = " Another program reads this bot's messages." if "409" in str(e) else ""
         raise Stop(redacted(f"Telegram: {e}.{more}")) from None
 
@@ -527,11 +625,11 @@ The safest place for it is a computer, a virtual machine or at least a user acco
     head("Its home")
     save(the_home(ask))
 
-    head("Telegram")
-    said = telegram(ask)
+    head("Where you two talk")
+    the_channels(ask)
     aloud = _has("edge_tts") and ask.yes("spoken", "Every reply spoken as well as written? The text goes to Microsoft's speech service for it",
                                          paths.get("VOICE_ON_EVERY_MESSAGE", "0") == "1")
-    save(said | {"VOICE_ON_EVERY_MESSAGE": "1" if aloud else "0"})
+    save({"VOICE_ON_EVERY_MESSAGE": "1" if aloud else "0"})
 
     head("What the engine reads")
     code = subprocess.call([sys.executable, str(RUNTIME / "scripts" / "configure.py")])

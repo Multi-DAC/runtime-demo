@@ -24,6 +24,8 @@ log = logging.getLogger("body.channels")
 FAULT_AFTER = 12          # refused looks in a row (about a minute) before Operator hears that nothing reaches us
 PAUSE_S = 5               # after one of them
 TRIES = 4                 # for one piece of a message, or one download
+LIVELY_S = 300            # a conversation counts as going on for this long after its last message
+LOOK_S = (3, 8)           # between two looks at a service that has to be asked: while one is going on, and otherwise
 MAX_DOWNLOAD = 100 * 2 ** 20
 
 
@@ -71,12 +73,16 @@ class Channel:
     name = ""                          # as in AGENT_CHANNELS
     label = ""                         # what people call it
     keys: tuple[str, ...] = ()         # secrets it needs: they lie in the file for keys (paths.KEYS)
+    spare: tuple[str, ...] = ()        # secrets that it can do without
     settings: tuple[str, ...] = ()     # what else it needs; who Operator is there is among these, so the .env alone says it
     optional: tuple[str, ...] = ()
     limit = 4000                       # characters in one message; a longer text goes in pieces
     file_limit = 50 * 2 ** 20
     approves = True                    # whether a yes given here can let a change into the runtime
     reaches = True                     # whether a message gets to somebody who is not looking
+    how = ""                           # for the setup: where the keys come from
+    asks: dict[str, str] = {}          # and what it asks for each setting
+    records = False                    # whether it puts what it says into the record itself (State.said)
     once = False                       # whether the service drops a second copy that carries the same mark, so that a try can be repeated
 
     def __init__(self, have: dict[str, str], state_dir: Path, media_dir: Path | None = None, whisper_model: str | None = "small"):
@@ -89,6 +95,7 @@ class Channel:
         self.inbound_ok_again = False             # raised once when it can again
         self._fault_streak = 0
         self._faulted = False
+        self._lively = time.monotonic()
         self.strangers: set[str] = set()
 
     @classmethod
@@ -100,10 +107,27 @@ class Channel:
         """Ask the service whether all is as it should be. What it is connected as, in a few words; Trouble or Refused says what is wrong."""
         return "set"
 
+    def learn(self, raw) -> dict[str, str]:
+        """Settings that Operator can't be asked for, from the message that showed the setup who they are."""
+        return {}
+
+    def ask(self, method: str, url: str, **more) -> dict:
+        """One question to a service that answers in JSON and says by the status what is wrong."""
+        r = self.client.request(method, url, **more)
+        if r.status_code >= 500:
+            r.raise_for_status()                         # its own trouble, and it passes
+        data = r.json() if r.content else {}
+        if r.status_code == 429:
+            raise Busy(float(r.headers.get("retry-after") or data.get("retry_after") or data.get("retry_after_ms", 3000) / 1000))
+        if r.status_code >= 400:
+            raise (Refused if r.status_code in (400, 403, 413) else Trouble)(
+                f"{data.get('message') or data.get('error') or 'no reason given'} (status {r.status_code})")
+        return data
+
     # ---------------------------------------------------------------- inbound
     def listen(self, mark: str | None) -> list[tuple[str, object]]:
-        """What has come since `mark`, oldest first, each with the mark to keep once it is taken in. Waits a while for
-        something to come. Never raises: a service that is away is looked at again."""
+        """What has come since `mark`, oldest first, each with the mark to keep once it is taken in; one that holds None is only
+        such a mark. Waits a while for something to come. Never raises: a service that is away is looked at again."""
         try:
             got = self._hear(mark)
         except Exception as e:  # noqa: BLE001 — whatever it is, Operator can't be heard, and that is what has to be said
@@ -113,7 +137,13 @@ class Channel:
             time.sleep(e.seconds if isinstance(e, Busy) else PAUSE_S)
             return []
         self._note_healthy()
+        if any(raw is not None for _, raw in got):
+            self._lively = time.monotonic()
         return got
+
+    def rest(self) -> None:
+        """Between two looks at a service that doesn't say by itself when something has come."""
+        time.sleep(LOOK_S[0] if time.monotonic() - self._lively < LIVELY_S else LOOK_S[1])
 
     def _hear(self, mark: str | None) -> list[tuple[str, object]]:
         raise NotImplementedError
@@ -234,6 +264,7 @@ class Channel:
             else:
                 log.warning("NOT sent on %s: gave up after retries (after %d chunk(s))", self.label, sent)
                 return False, f"gave up after retries (after {sent} chunk(s))", None
+        self._lively = time.monotonic()
         log.info("sent on %s: %d chunk(s): %s", self.label, sent, text[:120].replace("\n", " "))
         return True, f"{sent} message(s)", order if sure else None
 
@@ -290,7 +321,13 @@ class Spool:
 
     def __init__(self, file: Path):
         from ..store import Kept
-        self.file = Kept(file, {"next": 1, "rows": []})
+        self.file = Kept(file, {"next": 1, "rows": []}, self._join)
+
+    @staticmethod
+    def _join(found: dict, have: dict) -> dict:
+        """A file that could be read only after something had come: what it holds is older."""
+        n = found.get("next", 1)
+        return {"next": n + len(have["rows"]), "rows": found.get("rows", []) + [[n + i, raw] for i, (_, raw) in enumerate(have["rows"])]}
 
     def add(self, raws: list) -> None:
         for raw in raws:
@@ -309,6 +346,13 @@ class Spool:
 
 
 # ------------------------------------------------------------------ small things
+def not_answered(rows: list, mine) -> list:
+    """Of the last messages, oldest first: those after the agent's own last one. That is where a channel begins on which nothing
+    was heard yet, so what Operator wrote before the body ran is not lost, and what they wrote to another program is not dug up."""
+    last = max((n for n, row in enumerate(rows) if mine(row)), default=-1)
+    return rows[last + 1:]
+
+
 def file_name(sent: str | None) -> str:
     """The name a file came with, as one that is safe to give it: no folders, nothing a system reads as something else."""
     name = re.sub(r'[\x00-\x1f\x7f<>:"|?*]', "_", re.split(r"[\\/]", sent or "")[-1]).strip(". ")

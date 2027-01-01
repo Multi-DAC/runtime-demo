@@ -114,7 +114,7 @@ def postbox_text(names: list[str]) -> str:
 
 def where(rows: list[dict]) -> str:
     """Where these messages were written, in the channels' own names."""
-    return " and ".join(dict.fromkeys(channels.NAMES.get(m.get("channel") or "", "a message") for m in rows))
+    return " and ".join(dict.fromkeys(channels.label(m.get("channel") or "") or "a message" for m in rows))
 
 
 def compose_inbox_prompt(pending: list[dict], now: datetime) -> tuple[str, str]:
@@ -269,6 +269,7 @@ class Body:
                                           self._answered_mid_breath)
         self.busy = (kind, label)
         self.busy_notified = False
+        self.heartbeat()
         began = time.time()
         try:
             try:
@@ -295,6 +296,7 @@ class Body:
             return res
         finally:
             self.busy, self.moved = None, time.monotonic()
+            self.heartbeat()
             if self.mail:
                 self.read_unanswered |= {i for i, read in self.mail.left_over().items() if read}
             self.mail = None
@@ -356,7 +358,7 @@ class Body:
         try:
             (self.cfg.state_dir / "heartbeat.json").write_text(json.dumps({
                 "ts": datetime.now().isoformat(timespec="seconds"), "pid": os.getpid(),
-                "last_breath": self.session.state.get("last_label")}), encoding="utf-8")
+                "last_breath": self.session.state.get("last_label"), "busy": self.busy[1] if self.busy else ""}), encoding="utf-8")
         except OSError:
             pass
 
@@ -439,6 +441,8 @@ class Body:
     def _take_in(self, ch: Channel, raw) -> None:
         """One thing that a channel has heard. Operator's `ok <id>` goes to its proposal, and all else they write into the inbox. This
         may run again for the same message, and what goes wrong with a verdict must not cost them their message."""
+        if raw is None:
+            return
         h = ch.read(raw)                     # None when it is not from Operator, in the private chat with them
         if h is None or not (text := h.words()).strip():
             return
@@ -476,7 +480,7 @@ class Body:
                                lambda said, answers: asked.append(self.channels.tell(said, ch.name, answers)) or asked[-1],
                                f"[body] Proposal {pid} is {outcome}.", f"Say `ok {pid}` again here if you want that.")
                 if not asked[0] or asked[0][0] != ch.name:       # a yes doesn't count where it was given: say so there
-                    elsewhere = f"I have asked you on {channels.NAMES[asked[0][0]]}." if asked[0] else "No channel where a yes counts could be reached."
+                    elsewhere = f"I have asked you on {channels.label(asked[0][0])}." if asked[0] else "No channel where a yes counts could be reached."
                     self.channels.send(f"[body] Proposal {pid} is {outcome}. {elsewhere}", ch.name)
         if new:
             log.info("inbound from %s on %s (%d chars)", h.sender, ch.label, len(text))

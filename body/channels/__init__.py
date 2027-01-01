@@ -15,7 +15,13 @@ from .. import paths
 from .base import Channel, Heard
 
 log = logging.getLogger("body.channels")
-NAMES = {"telegram": "Telegram"}
+NAMES = {"telegram": "Telegram", "discord": "Discord", "slack": "Slack", "matrix": "Matrix", "signal": "Signal", "email": "Email",
+         "page": "Page"}
+
+
+def label(name: str) -> str:
+    """What people call it."""
+    return find(name).label if name in NAMES else name
 
 
 def find(name: str) -> type[Channel]:
@@ -28,6 +34,8 @@ def find(name: str) -> type[Channel]:
 def chosen() -> list[str]:
     """Those named in the .env, in its order. Where it names none: the one that is set up, as it was before there were others."""
     said = paths.ruled("AGENT_CHANNELS")
+    if said.strip().lower() == "none":
+        return []
     names = [n.strip().lower() for n in said.split(",") if n.strip()] if said else ["telegram"] if paths.ruled("TELEGRAM_CHAT_ID") else []
     return list(dict.fromkeys(names))
 
@@ -35,7 +43,7 @@ def chosen() -> list[str]:
 def settings(name: str) -> dict[str, str]:
     """What the .env says for this channel. Whose word counts is among it, so nothing else may say it (paths.ruled)."""
     c = find(name)
-    return {**{k: paths.get(k).strip() for k in c.keys}, **{k: paths.ruled(k).strip() for k in (*c.settings, *c.optional)}}
+    return {**{k: paths.get(k).strip() for k in (*c.keys, *c.spare)}, **{k: paths.ruled(k).strip() for k in (*c.settings, *c.optional)}}
 
 
 class Channels:
@@ -121,6 +129,8 @@ class Channels:
 
     def _keep(self, c: Channel, text: str, file: str = "") -> None:
         """What was said to Operator and where, for the page that shows the whole conversation."""
+        if c.records:
+            return
         from ..state import State
         try:
             with State(self.cfg.state_dir) as db:

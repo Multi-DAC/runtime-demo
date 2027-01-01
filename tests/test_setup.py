@@ -45,7 +45,7 @@ TOKEN = "123456789:" + "AAbbCCddEEffGGhhIIjjKKllMMnnOOppQQr"
 def _machine(**env):
     """A computer on which nothing is set up. Its .env, home and state are thrown away."""
     d = Path(tempfile.mkdtemp())
-    clean = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_", "TELEGRAM_"))}
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_", "TELEGRAM_", "DISCORD_", "EMAIL_"))}
     clean |= {"AGENT_ENV_FILE": str(d / ".env"), "AGENT_STATE_DIR": str(d / "state"), "AGENT_KEYS_FILE": str(d / "keys" / "a.env"), "RUNTIME_TESTS_RUNNING": "1", **env}
     said = io.StringIO()
     with mock.patch.dict(os.environ, clean, clear=True), mock.patch.object(paths, "ENV_FILE", d / ".env"), contextlib.redirect_stdout(said):
@@ -212,24 +212,89 @@ def _telegram(bot, *typed, **given):
 def test_only_whoever_sees_the_number_becomes_operator():
     with _machine() as (_, said):
         bot = _Bot([[_said(1, "hello", 666), _said(2, "123456", 666)], [_said(3, "411111", -100, "supergroup")], [_said(4, " 411111 ")]])
-        assert _telegram(bot, "y") == {"TELEGRAM_BOT_TOKEN": TOKEN, "TELEGRAM_CHAT_ID": "42"}
+        assert _telegram(bot) == {"TELEGRAM_BOT_TOKEN": TOKEN, "TELEGRAM_CHAT_ID": "42"}
         assert bot.sent == [("42", "This is the body of your agent. It hears you.")]
         assert bot.calls[-1] == ("getUpdates", {"offset": 5, "timeout": 0})            # the number is not left for the agent to read
         assert "411111" in said.getvalue() and TOKEN not in said.getvalue()
     with _machine():
-        assert "did not come" in _stops(_telegram, _Bot([[_said(1, "hello", 666)]] * 3), "y")
+        assert "did not come" in _stops(_telegram, _Bot([[_said(1, "hello", 666)]] * 3))
 
 
 def test_a_bot_that_someone_else_holds_is_not_used():
     with _machine() as (_, said):
-        assert "only one program" in _stops(_telegram, _Bot([], hook="https://evil.example/x"), "y", "")
+        assert "only one program" in _stops(_telegram, _Bot([], hook="https://evil.example/x"), "")
         assert "https://evil.example/x" in said.getvalue() and "/revoke" in said.getvalue()
 
 
 def test_a_group_can_not_be_operator():
     with _machine():
-        assert "your own number" in _stops(_telegram, _Bot([]), "y", chat="-100123")
-        assert _telegram(_Bot([]), "y", chat="42")["TELEGRAM_CHAT_ID"] == "42"
+        assert "your own number" in _stops(_telegram, _Bot([]), chat="-100123")
+        assert _telegram(_Bot([]), chat="42")["TELEGRAM_CHAT_ID"] == "42"
+
+
+# ------------------------------------------------------------------ the other channels
+class _Far:
+    """What a channel's service does: it writes down what is sent, and gives what was written there."""
+
+    def __init__(self, rounds):
+        self.rounds, self.sent = list(rounds), []
+
+    def patch(self, kind):
+        from body.channels.base import Heard
+        return mock.patch.multiple(kind, check=lambda ch: "robin", send=lambda ch, text: self.sent.append(text) or (True, ""),
+                                   listen=lambda ch, mark: self.rounds.pop(0) if self.rounds and mark is not None or self.rounds and self.sent else [],
+                                   read=lambda ch, raw: Heard(ref="1", text=raw))
+
+
+def _code(n=311_111):
+    return mock.patch.object(S.secrets, "randbelow", lambda _: n)
+
+
+def test_a_channel_is_kept_when_the_one_at_its_end_sees_this_screen():
+    from body import channels
+    from body.state import State
+    kind = channels.find("discord")
+    with _machine() as (d, said), _code(), mock.patch.object(S.getpass, "getpass", lambda q: "disc-token-4711"), _typing("discord", "42"):
+        far = _Far([[("5", "who is this?")], [("6", "it is 411111"), ("7", None)]])
+        with far.patch(kind):
+            S.the_channels(S.Asker(), wait_s=5)
+        got = paths.from_file()
+        assert got["AGENT_CHANNELS"] == "discord" and got["DISCORD_USER_ID"] == "42" and got["DISCORD_BOT_TOKEN"] == "disc-token-4711"
+        assert "411111" in said.getvalue() and not any("411111" in t for t in far.sent) and "4711-" not in said.getvalue()
+        assert "disc-token" not in (d / ".env").read_text(encoding="utf-8") + said.getvalue()
+        with State(d / "state") as db:
+            assert db.get("heard discord") == "7"                                  # the agent does not find the number in its inbox
+        with _typing("discord", ""):                                               # a second time: it is offered as it stands
+            S.the_channels(S.Asker(), wait_s=1)
+        assert paths.from_file()["AGENT_CHANNELS"] == "discord"
+    with _machine(), mock.patch.object(S.getpass, "getpass", lambda q: "t"), _typing("discord", "43"), _Far([[("5", "hello")]]).patch(kind):
+        assert "did not come" in _stops(S.the_channels, S.Asker(), wait_s=1) and "DISCORD_USER_ID" not in paths.from_file()
+
+
+def test_channels_that_are_not_there_or_not_wanted():
+    from body import channels
+    with _machine():
+        assert "no channel called fax" in _stops(S.the_channels, S.Asker({"channels": "telegram,fax"}))
+        S.the_channels(S.Asker(auto=True))
+        assert paths.from_file()["AGENT_CHANNELS"] == "none" and channels.chosen() == []
+    with _machine(EMAIL_PASSWORD="secret-word"), mock.patch.object(channels.find("email"), "check", lambda ch: "x"):
+        given = {"channels": "email", "EMAIL_ADDRESS": "a@x.example", "EMAIL_IMAP": "i", "EMAIL_SMTP": "s", "EMAIL_OPERATOR": "me@x.example"}
+        assert "EMAIL_TRUSTS" in _stops(S.the_channels, S.Asker(given, auto=True))
+        S.the_channels(S.Asker(given | {"EMAIL_TRUSTS": "mx.x.example"}, auto=True))
+        assert channels.settings("email")["EMAIL_TRUSTS"] == "mx.x.example" and channels.chosen() == ["email"]
+
+
+def test_the_pages_passphrase_is_shown_once_and_not_kept():
+    from body.channels import page, settings
+    with _machine() as (d, said), mock.patch.object(S.getpass, "getpass", lambda q: ""), _typing("page", "y"):
+        S.the_channels(S.Asker())
+        have = settings("page")
+        word = said.getvalue().partition("Your passphrase:")[2].split()[0]
+        assert len(word) == 23 and page.fits(word, have["AGENT_PAGE_SECRET"]) and not page.fits("x", have["AGENT_PAGE_SECRET"]) and len(have["AGENT_PAGE_KEY"]) > 30
+        kept = "".join(p.read_text(encoding="utf-8") for p in d.rglob("*env*") if p.is_file())
+        assert word not in kept and have["AGENT_PAGE_KEY"] not in said.getvalue()
+    with _machine(), mock.patch.object(S.getpass, "getpass", lambda q: "short"):
+        assert "12 characters" in _stops(S.the_page, S.Asker())
 
 
 # ------------------------------------------------------------------ the standalone engine
