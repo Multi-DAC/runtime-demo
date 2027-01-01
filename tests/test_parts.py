@@ -458,7 +458,8 @@ def test_an_update_is_tried_apart_and_can_be_taken_back():
         _commit(up, env, "Something better")
         was = _git(here, env, "rev-parse", "HEAD")
         for f in (here / "requirements").glob("*.txt"):                     # git may have written them with the other kind of line end
-            f.write_bytes(f.read_bytes().replace(b"\n", b"\r\n"))
+            had = f.read_bytes()
+            f.write_bytes(had.replace(b"\r\n", b"\n") if b"\r\n" in had else had.replace(b"\n", b"\r\n"))
         _git(here, env, "update-index", "--assume-unchanged", *(f"requirements/{f.name}" for f in (here / "requirements").glob("*.txt")))
         code, said = _update(here, env)
         assert code == 0 and "- Something better" in said and "body/new.py" in said and _git(here, env, "rev-parse", "HEAD") == was, said
