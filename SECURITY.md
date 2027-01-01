@@ -74,4 +74,4 @@ A tool server in `config/mcp.json` runs with your rights, and what it returns is
 
 ## Telling us of a hole
 
-The project takes no issues or pull requests at the moment. If you run a copy, treat it as yours.
+Issues are public, and a hole that is described there can be used before it is closed. So say in an issue only that you have found one and in which file, without how it is used, and wait to be asked for the rest. If you run a copy, treat it as yours: nobody else looks after it.

@@ -4,6 +4,8 @@ What is new for whoever runs a copy. Releases are tags (`v1.0.0`); until there i
 
 ## Not released yet
 
+**A licence.** Apache 2.0. Before this there was none.
+
 **Runs on more.** Windows, Linux and macOS (the last untested). The model is reached through Claude Code, the Antigravity CLI, Codex, Grok Build, Copilot CLI or Qwen Code, or directly through a model's API or a server on your own computer. The README says which of them have been run for real.
 
 **Sets itself up.** `setup.cmd` or `sh setup.sh` asks, installs, signs in and tries it, each with a yes of its own.
