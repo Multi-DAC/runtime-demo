@@ -333,6 +333,11 @@ class Engine:
         return None
 
     @classmethod
+    def records(cls, home: Path) -> list[Path]:
+        """Every folder in which the CLI keeps something of this home's sessions, for scripts/erase.py."""
+        return [d for d in (cls.transcript_dir(home), cls.memory_dir(home)) if d]
+
+    @classmethod
     def read_transcript(cls, path: Path) -> Iterator[tuple[datetime, str, str]]:
         """(when, "Agent" or "tool", text) for what the mind said and did. Nothing, where the form is not known."""
         return iter(())

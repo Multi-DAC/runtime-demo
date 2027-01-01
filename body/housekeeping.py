@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import engines
+from . import engines, procs
 from .config import Config
+from .daylog import quoted
 from .machine import BASH, QUIET, WINDOWS
 from .secrets import KEYS, keyless
 from .session import housekeeping as run_model
@@ -69,11 +71,25 @@ def run_script(cfg: Config, script: str, timeout: int = 1800) -> str:
         args = [cfg.python_bin, str(path)]
     else:
         args = [str(path)]
-    proc = subprocess.run(args, capture_output=True, timeout=timeout, cwd=str(cfg.runtime), stdin=subprocess.DEVNULL,
-                          env=keyless(), **QUIET)
-    out = (proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace")).strip()
-    log.info("script %s exit %s: %s", path.name, proc.returncode, out[-300:].replace("\n", " | "))
-    return f"exit {proc.returncode}: {out[-500:]}"
+    code, said, wrong = _ran(args, cfg.runtime, keyless(), timeout)
+    out = (said + wrong).strip()
+    log.info("script %s exit %s: %s", path.name, code, out[-300:].replace("\n", " | "))
+    return f"exit {code}: {out[-500:]}"
+
+
+def _ran(args: list[str], cwd: Path, env: dict[str, str], limit: int) -> tuple[int, str, str]:
+    """(exit code, what it printed, what it said of errors). Both go into files: something that it leaves running would hold a pipe open, and the body
+    with it. When its time is up it is ended, with all it has started, and TimeoutExpired says so."""
+    with tempfile.TemporaryDirectory(prefix="agent-run-", ignore_cleanup_errors=True) as d:
+        files = [Path(d) / n for n in ("out", "err")]
+        with files[0].open("wb") as out, files[1].open("wb") as err:
+            p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=str(cwd), env=env, **QUIET)
+        try:
+            code = p.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            procs.end_tree(p.pid)
+            raise
+        return code, *(f.read_bytes().decode("utf-8", "replace") for f in files)
 
 
 CHECK_S, CHECK_SAYS = 60, 4000
@@ -90,14 +106,12 @@ def check(cfg: Config, name: str, env: dict[str, str]) -> tuple[bool, str]:
         return True, f"(Your check could not be run: {wrong}.)"
     own = venv_python(cfg.home)
     try:
-        p = subprocess.run([str(own if own.is_file() else cfg.python_bin), str(path)], capture_output=True, timeout=CHECK_S, cwd=str(cfg.home),
-                           stdin=subprocess.DEVNULL, env={k: v for k, v in env.items() if k not in KEYS}, **QUIET)
+        code, said, error = _ran([str(own if own.is_file() else cfg.python_bin), str(path)], cfg.home, {k: v for k, v in env.items() if k not in KEYS}, CHECK_S)
     except (OSError, subprocess.SubprocessError) as e:
         return True, f"(Your check {name} is broken: {str(e)[:300]})"
-    said = p.stdout.decode("utf-8", "replace").strip()[:CHECK_SAYS]
-    if p.returncode in (0, 1):
-        return p.returncode == 0, f"Your check {name} printed:\n{said}" if said else ""
-    return True, f"(Your check {name} is broken: exit code {p.returncode}. {p.stderr.decode('utf-8', 'replace').strip()[-600:]})"
+    if code in (0, 1):
+        return code == 0, f"Your check {name} printed:\n{quoted(said.strip()[:CHECK_SAYS])}" if said.strip() else ""
+    return True, f"(Your check {name} is broken: exit code {code}. {error.strip()[-600:]})"
 
 
 def nightly_sync(cfg: Config) -> str:

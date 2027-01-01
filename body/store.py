@@ -4,12 +4,17 @@ A file that can't be read is not an empty file. Take `wakeups.json` for empty wh
 next write makes it so. And a file is replaced whole, so a kill in the middle of a write leaves the old one."""
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
+import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+
+from .machine import alone
 
 log = logging.getLogger("body.store")
 TRIES, PAUSE_S = 5, 0.05       # another process has it open for a moment
@@ -42,7 +47,7 @@ def read_json(path: Path, default):
 
 def write_json(path: Path, data) -> None:
     """Replace the file in one step. Raises OSError when that can't be done now; the old file then stands."""
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     for n in range(TRIES):
         try:
@@ -52,6 +57,36 @@ def write_json(path: Path, data) -> None:
             if n == TRIES - 1:
                 raise
             time.sleep(PAUSE_S)
+
+
+_turns: dict[Path, threading.RLock] = {}
+
+
+@contextmanager
+def held(path: Path, wait_s: float = 10):
+    """While one reads this file and writes it back, no other does, in this process or in another: what it added in between would be gone.
+    Raises OSError when the others don't come to an end."""
+    with _turns.setdefault(path, threading.RLock()):
+        until = time.monotonic() + wait_s
+        while True:
+            with alone(path.with_name(path.name + ".lock")) as mine:
+                if mine:
+                    yield
+                    return
+            if time.monotonic() > until:
+                raise OSError(f"{path.name} is in use")
+            time.sleep(0.02)
+
+
+@contextmanager
+def changing(path: Path, default):
+    """What the file holds, to be changed in place; it is written back when it has been. Raises OSError, as the two above do."""
+    with held(path):
+        data = read_json(path, default)
+        was = copy.deepcopy(data)
+        yield data
+        if data != was:
+            write_json(path, data)
 
 
 class Kept:

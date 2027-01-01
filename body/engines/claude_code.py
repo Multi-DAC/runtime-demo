@@ -232,6 +232,12 @@ class ClaudeCode(Engine):
         return cls._project(home) / "memory"
 
     @classmethod
+    def records(cls, home: Path) -> list[Path]:
+        """With the transcripts lie those of the helpers and long results, and elsewhere each file as it was before a session changed it."""
+        kept = cls._project(home)
+        return [kept, *(d for f in kept.glob("*.jsonl") if (d := Path.home() / ".claude" / "file-history" / f.stem).is_dir())]
+
+    @classmethod
     def read_transcript(cls, path: Path) -> Iterator[tuple[datetime, str, str]]:
         return stream.read_transcript(path)
 

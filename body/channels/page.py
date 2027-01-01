@@ -19,6 +19,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import unicodedata
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -35,7 +36,7 @@ FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/page.js": ("page.js"
 RULES = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; form-action 'none'; "
          "base-uri 'none'; frame-ancestors 'none'")
 WAIT_S = 25
-SIGNED_IN_S = 30 * 24 * 3600
+SIGNED_IN_S = 12 * 3600
 TRIES, LOCKED_S = 5, 30                # wrong passphrases before each further one has to wait, and how long
 MAX_WORDS, MAX_FILE = 256 * 2 ** 10, 50 * 2 ** 20
 SHOWN = 100                            # messages, when the page opens
@@ -77,7 +78,8 @@ class Page(Channel):
         self.came = threading.Condition()
         self.server: ThreadingHTTPServer | None = None
         self.signed_in: dict[str, float] = {}            # token -> until when. Only in memory: a new body asks again
-        self.wrong, self.not_before = 0, 0.0
+        self.wrong, self.not_before, self.trying = 0, 0.0, threading.Lock()
+        self.last, self.placing = 0, threading.Lock()
         self.finder = _Finder()
 
     @property
@@ -123,10 +125,19 @@ class Page(Channel):
     def read(self, raw) -> Heard | None:
         return Heard(ref=str(raw["at"]), text=raw.get("text") or "", media=raw.get("media") or [], order=raw["at"], proven=bool(raw.get("proven")))
 
-    def hear(self, text: str, media: list[str], proven: bool) -> int:
-        """On disk before the page is told that it went."""
+    def place(self) -> int:
+        """The next place in the conversation here. No two have the same, though the clock may stand still between them."""
+        with self.placing:
+            self.last = max(now_us(), self.last + 1)
+            return self.last
+
+    def hear(self, text: str, media: list[str], proven: bool, saw: tuple[str, str] | None = None) -> int | None:
+        """On disk before the page is told that it went. `saw`: a proposal that this is an answer to, and the mark of what was shown of it
+        (`show`); None when something else lies there by now. Its place is taken first, so what changes from here on comes after the answer."""
         with self.came:
-            at = now_us()
+            at = self.place()
+            if saw and self.mark_of(saw[0]) != saw[1]:
+                return None
             self.spool.add([{"at": at, "text": text, "media": media, "proven": proven}])
             self.came.notify_all()
         return at
@@ -134,7 +145,7 @@ class Page(Channel):
     def _say(self, piece: str, mark: str, answers: tuple[str, ...]) -> int | None:
         with State(self.state_dir) as db:
             db.said(self.name, piece)
-        return now_us()
+        return self.place()
 
     def _put(self, path: Path, caption: str, kind: str) -> None:
         with State(self.state_dir) as db:
@@ -143,15 +154,16 @@ class Page(Channel):
     # ---------------------------------------------------------------- who is there
     def enter(self, passphrase: str) -> str | None:
         """A token for the one who knows the passphrase. Raises Trouble when it has been wrong too often."""
-        if time.monotonic() < self.not_before:
-            raise Trouble(f"too many wrong tries; wait {LOCKED_S} seconds")
-        if not fits(passphrase, self.have["AGENT_PAGE_SECRET"]):
-            self.wrong += 1
-            if self.wrong >= TRIES:
-                self.not_before = time.monotonic() + LOCKED_S
-                log.warning("the page's passphrase has been wrong %d times", self.wrong)
-            return None
-        self.wrong = 0
+        with self.trying:              # one at a time, or many at once would all be tried before the first is counted
+            if time.monotonic() < self.not_before:
+                raise Trouble(f"too many wrong tries; wait {LOCKED_S} seconds")
+            if not fits(passphrase, self.have["AGENT_PAGE_SECRET"]):
+                self.wrong += 1
+                if self.wrong >= TRIES:
+                    self.not_before = time.monotonic() + LOCKED_S
+                    log.warning("the page's passphrase has been wrong %d times", self.wrong)
+                return None
+            self.wrong = 0
         token = secrets.token_urlsafe(32)
         self.signed_in = {t: until for t, until in self.signed_in.items() if until > time.time()} | {token: time.time() + SIGNED_IN_S}
         return token
@@ -206,18 +218,29 @@ class Page(Channel):
                          "files": len(approvals.carried(folder / p.stem))})
         return rows
 
-    def show(self, pid: str) -> dict | None:
-        """One proposal with all that it would change. From here on a yes to it counts on this page, for exactly this."""
+    @staticmethod
+    def _proposal(pid: str) -> Path | None:
         p = proposals.find(paths.home(), pid)
-        if not p or p.parent != paths.home() / "proposals" / "runtime":
+        return p if p and p.parent == paths.home() / "proposals" / "runtime" else None
+
+    def mark_of(self, pid: str) -> str:
+        """Of its words and of every file that it carries, as they are now."""
+        if not (p := self._proposal(pid)):
+            return ""
+        return hashlib.sha256(p.read_bytes() + approvals.digest(p.parent / pid).encode()).hexdigest()
+
+    def show(self, pid: str) -> dict | None:
+        """One proposal with all that it would change. From here on a yes to it counts on this page, for exactly this: the page sends the mark back with
+        the yes, since what is told last, perhaps in the chat behind it, need not be what Operator has before them."""
+        if not (p := self._proposal(pid)):
             return None
         folder, told = p.parent / pid, []
-        seen = approvals.digest(folder)
-        changes = [{"name": n, "watched": approvals.watched(n), "lines": _changes(paths.runtime() / n, folder / n)} for n in approvals.carried(folder)]
+        seen, text = self.mark_of(pid), p.read_text(encoding="utf-8", errors="replace")
+        changes = [{"name": visible(n), "watched": approvals.watched(n), "lines": _changes(paths.runtime() / n, folder / n)} for n in approvals.carried(folder)]
         approvals.tell(self.state_dir, pid, folder, lambda text, _: told.append(text) or (self.name, now_us()), "You have it before you.")
-        if approvals.digest(folder) != seen:
+        if self.mark_of(pid) != seen:
             return None                # it was written to at this moment: what is shown must be what is approved
-        return {"id": pid, "status": proposals.status_of(p), "text": p.read_text(encoding="utf-8", errors="replace"), "told": told[0], "changes": changes}
+        return {"id": pid, "status": proposals.status_of(p), "text": visible(text), "told": told[0], "changes": changes, "seen": seen}
 
     def plan(self) -> dict:
         """The day's drives, what the agent wants to be woken for, and the last breaths."""
@@ -284,15 +307,12 @@ class Page(Channel):
 
     def event(self, name: str, text: str) -> str:
         """Something outside calls the agent. It is woken with what came, marked as nobody's instruction."""
-        p = self.state_dir / "wakeups.json"
-        with self.came:                # one at a time
-            items = store.read_json(p, [])
+        with store.changing(self.state_dir / "wakeups.json", []) as items:
             if sum(1 for w in items if isinstance(w, dict) and w.get("event")) >= EVENTS_WAITING:
                 raise Trouble("too many events are waiting")
             taken = {w.get("id") for w in items if isinstance(w, dict)}
             wid = next(i for i in (f"e{secrets.token_hex(2)}" for _ in range(1000)) if i not in taken)
             items.append({"id": wid, "at": datetime.now().isoformat(timespec="minutes"), "event": name, "note": text[:MAX_EVENT]})
-            store.write_json(p, items)
         return wid
 
 
@@ -325,19 +345,24 @@ class _Finder:
             self.worker = None
 
 
+def visible(text: str) -> str:
+    """With every character that is not seen spelled out. One of them can turn a line round, so that it reads as something else than it does."""
+    return "".join(c if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp") else f"<U+{ord(c):04X}>" for c in text)
+
+
 def _changes(old: Path, new: Path) -> list[str]:
     def lines(p: Path) -> list[str] | None:
         if not p.is_file():
             return []
-        raw = p.read_bytes()
         try:
-            return raw.decode("utf-8").splitlines()
+            return p.read_bytes().decode("utf-8").removesuffix("\n").split("\n")          # at nothing else: what splits a line for one program doesn't for another
         except UnicodeDecodeError:
             return None
     a, b = lines(old), lines(new)
     if a is None or b is None:
         return [f"(not text: {new.stat().st_size} bytes, sha256 {hashlib.sha256(new.read_bytes()).hexdigest()})"]
-    return list(difflib.unified_diff(a, b, "as it is" if old.is_file() else "(no such file yet)", "as it would be", lineterm="", n=3)) or ["(no difference)"]
+    found = difflib.unified_diff(a, b, "as it is" if old.is_file() else "(no such file yet)", "as it would be", lineterm="", n=3)
+    return [visible(ln.removesuffix("\r")) for ln in found] or ["(no difference)"]
 
 
 class _Server(ThreadingHTTPServer):
@@ -394,6 +419,9 @@ def _door(page: Page) -> type[BaseHTTPRequestHandler]:
             origin = self.headers.get("Origin")
             if origin and urlsplit(origin).netloc.lower() != host:
                 raise _No(403, "that comes from another page")
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length") or []) > 1:
+                self.close_connection = True                        # two readings of where a request ends let one hide in another
+                raise _No(411, "say how long it is, once")
 
         def _route(self, method: str, path: str, ask: dict):
             if (method, path) == ("POST", "/api/enter"):
@@ -414,10 +442,13 @@ def _door(page: Page) -> type[BaseHTTPRequestHandler]:
                     raise _No(404, "there is no such file, or it is gone")
                 return p
             if method == "POST" and path == "/api/say":
-                text = str(self._json().get("text") or "")
-                if not text.strip():
+                got = self._json()
+                if not (text := str(got.get("text") or "")).strip():
                     raise _No(400, "there are no words in it")
-                return {"at": page.hear(text, [], who == "operator")}
+                saw = (str(got["of"]), str(got.get("seen") or "")) if got.get("of") else None
+                if not (at := page.hear(text, [], who == "operator", saw)):
+                    raise _No(409, "it has changed since it was shown to you, and your answer was not sent; look at it again")
+                return {"at": at}
             if method == "POST" and path == "/api/file":
                 name, body = unquote(self.headers.get("X-Name") or "file"), self._body(MAX_FILE)
                 spoken = (self.headers.get("Content-Type") or "").startswith("audio/")
@@ -491,7 +522,7 @@ def _door(page: Page) -> type[BaseHTTPRequestHandler]:
             return got
 
         def _head(self, status: int, size: int, kind: str, **more) -> None:
-            if self.command == "POST" and not self.taken:
+            if not self.taken and (self.command == "POST" or self.headers.get("Content-Length", "0") != "0" or self.headers.get("Transfer-Encoding")):
                 # What it still has to say would be taken for the next request. A little of it is read all the same: a door
                 # shut in the middle of a word takes the answer with it
                 self.close_connection, rest = True, self.headers.get("Content-Length") or ""

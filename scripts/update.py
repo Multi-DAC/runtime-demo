@@ -58,6 +58,10 @@ def target(to: str) -> tuple[str, str]:
     return g("rev-parse", "--verify", "--end-of-options", f"{to}^{{commit}}", what=f"there is no {to}"), to
 
 
+class Half(Exception):
+    """It went wrong, and not all of it is as it was."""
+
+
 def wants(at: Path) -> dict[str, bytes]:
     """The lists of packages, and what is in each."""
     return {f.name: f.read_bytes() for f in sorted((at / "requirements").glob("*.txt"))}
@@ -119,17 +123,25 @@ def drop(room: Path) -> None:
 
 def move(commit: str, new_packages: bool) -> None:
     """This copy to that commit. --keep refuses where a file with changes of its own would be touched."""
-    was = g("rev-parse", "HEAD")
+    was, have, book = g("rev-parse", "HEAD"), installed(), paths.state() / "updated.json"
+    before = book.read_bytes() if book.exists() else None
     g("reset", "--keep", commit, what="changing the files here")
     try:
+        # before the packages: if this computer goes off in the middle of them, --back still knows the way
+        book.write_text(json.dumps({"from": was, "to": commit, "packages": new_packages, "at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
         if new_packages:
-            put(venv_python(RUNTIME), RUNTIME, installed())
-    except Trouble:
+            put(venv_python(RUNTIME), RUNTIME, have)
+    except BaseException as e:             # also when it took too long, or Operator broke it off
+        print("That went wrong; going back to what was here …", flush=True)
         g("reset", "--keep", was)
-        put(venv_python(RUNTIME), RUNTIME, installed())
+        book.unlink(missing_ok=True) if before is None else book.write_bytes(before)
+        if new_packages:
+            try:
+                put(venv_python(RUNTIME), RUNTIME, have)
+            except Exception as again:  # noqa: BLE001
+                raise Half(f"{e or type(e).__name__}. The files here are as they were, but perhaps not all of the packages ({again}): "
+                           f"python scripts/setup.py installs them again") from e
         raise
-    (paths.state() / "updated.json").write_text(json.dumps({"from": was, "to": commit, "packages": new_packages,
-                                                            "at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
 
 
 def main() -> int:
@@ -175,8 +187,14 @@ def main() -> int:
         move(made, new)
         print("Done. Start the body again; if something is wrong, python scripts/update.py --back")
         return 0
+    except Half as e:
+        print(f"That did not work: {e}")
+        return 1
     except (Trouble, subprocess.TimeoutExpired, OSError) as e:
-        print(f"Nothing was changed: {e}" if not a.back else f"That did not work: {e}")
+        print(f"Nothing was changed: {e}")
+        return 1
+    except KeyboardInterrupt:
+        print("Broken off. Nothing was changed.")
         return 1
 
 

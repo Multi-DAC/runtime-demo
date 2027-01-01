@@ -2,9 +2,21 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+
+
+SHORT_QUOTE, LONG_SENTENCE = 10, 400
+
+
+def _sentence(text: str, a: int, b: int) -> str:
+    """What stands between `a` and `b`, with the whole sentence around it: without it, "delete the backups" can come from "don't delete the backups"."""
+    a = max((m.end() for m in re.finditer(r"[.!?…]\s+", text[:a])), default=0)
+    end = re.search(r"[.!?…](?=\s|$)", text[b - 1:])
+    b = b - 1 + end.end() if end else len(text)
+    return text[a:b] if b - a <= LONG_SENTENCE else text[a:b][:LONG_SENTENCE] + " …"
 
 
 class State:
@@ -75,18 +87,20 @@ class State:
                               (datetime.now().isoformat(timespec="seconds"), channel, text, file))
 
     def wrote(self, words: str) -> dict | None:
-        """The last message in which Operator wrote these very words themselves: not what they forwarded, nor what came with
-        the key for programs. Line breaks and capitals don't matter."""
-        plain = lambda t: " ".join(str(t).split()).casefold()
-        if len(want := plain(words)) < 2:
+        """The last message in which Operator wrote these very words themselves, with the sentence they stand in: not what they forwarded, nor what
+        came with the key for programs. Line breaks and capitals don't matter. Parts of words don't count, nor does a word or two out of a
+        longer message: "ok" stands in many, and means something else in each."""
+        plain = lambda t: " ".join(str(t).replace("’", "'").split())
+        if not (want := plain(words)):
             return None
+        there = re.compile(rf"(?<!\w){re.escape(want)}(?!\w)", re.I)
         for r in self.conn.execute("SELECT id, received, channel, meta FROM inbox ORDER BY id DESC"):
             try:
                 own = json.loads(r["meta"] or "{}").get("own") or ""
             except ValueError:
                 continue
-            if want in plain(own):
-                return {"number": r["id"], "at": r["received"], "channel": r["channel"]}
+            if (m := there.search(own := plain(own))) and (len(want) >= SHORT_QUOTE or len(own) <= len(want) + 2):
+                return {"number": r["id"], "at": r["received"], "channel": r["channel"], "words": _sentence(own, *m.span())}
         return None
 
     def unanswered(self) -> list[sqlite3.Row]:

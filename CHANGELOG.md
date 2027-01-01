@@ -10,7 +10,7 @@ What is new for whoever runs a copy. Releases are tags (`v1.0.0`); until there i
 
 **More places to talk.** Telegram, Discord, Slack, Matrix, Signal, e-mail and a page on your own computer, as one conversation. Programs can wake the agent through the page.
 
-**Memory that can be checked.** Words quoted from you are looked up in what you wrote; what came from outside is marked. A reranking model orders what search finds. Entries can be opened whole. Memories of other assistants can be imported, and words can be erased from everything, the git history included.
+**Memory that can be checked.** Words quoted from you are looked up in what you wrote; what came from outside is marked. A reranking model orders what search finds. Entries can be opened whole. Memories that may bear on a message come with it, unasked. Memories of other assistants can be imported, and words can be erased from everything, the git history included.
 
 **Less for models that need less.** Every reminder and overview has a switch for each model, and `scripts/trial.py` measures whether it is needed.
 

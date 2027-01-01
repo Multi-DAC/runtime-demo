@@ -62,11 +62,11 @@ The agent can make commits too, and nothing looks at those as they are made. So 
 - Clerical sessions, which read whole days of logs, have no shell, read only the agent's home, and can write only to their output folders.
 
 - An update is merged and tested in a folder apart, and your copy changes only if everything passed; `--back` undoes it. It says beforehand how many of the files that keep the agent in bounds it would change.
-- Each backup is read back whole before it replaces an older one.
+- Each backup is read back whole before it replaces an older one, and nothing of it is written down unlocked on the way.
 
 ## Forgetting for good
 
-`python scripts/erase.py "the exact words"` takes them out of the home, the body's database, the program's own transcripts and the search index, and with `--history` out of every commit. It can't reach what has left the computer: a remote that the home was pushed to, backups, and the companies whose services carried the messages. It names those at the end.
+`python scripts/erase.py "the exact words"` takes them out of the home, every database in it, the names of files, the body's state, what the program keeps of this home's sessions, and the search index, and with `--history` out of every commit. A file that is neither text nor a database is left whole and named, for you to decide. It can't reach what is packed or locked, nor what has left the computer: a remote that the home was pushed to, backups, and the companies whose services carried the messages. It names those at the end.
 
 ## Adding to it
 

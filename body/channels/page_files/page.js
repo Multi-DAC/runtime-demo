@@ -1,7 +1,7 @@
 "use strict";
 // What the agent and others have written is only ever set as text, never as a part of the page.
 const $ = (id) => document.getElementById(id);
-let token = localStorage.getItem("token") || "", heard = "", said = "", busy = "", run = 0;
+let token = sessionStorage.getItem("token") || "", heard = "", said = "", busy = "", run = 0;
 
 function el(tag, text, cls) {
   const e = document.createElement(tag);
@@ -24,7 +24,7 @@ async function call(path, body, more = {}) {
 }
 
 function outside() {
-  token = ""; localStorage.removeItem("token"); run++;
+  token = ""; sessionStorage.removeItem("token"); run++;
   $("inside").hidden = true; $("enter").hidden = false; $("passphrase").focus();
 }
 
@@ -70,7 +70,7 @@ function line(r) {
   return li;
 }
 
-async function say(text) { await call("/api/say", { text }); }
+async function say(text, more = {}) { await call("/api/say", { text, ...more }); }
 
 async function waiting() {
   try {
@@ -98,7 +98,7 @@ async function one(id) {
   for (const [word, name] of [["ok", "Approve"], ["later", "Later"], ["no", "Decline"]]) {
     const b = el("button", name, word === "ok" ? "" : "quiet");
     b.onclick = async () => {
-      try { await say(`${word} ${id}`); acts.replaceChildren(el("p", `Sent: ${word} ${id}. The chat shows what came of it.`)); setTimeout(waiting, 2000); }
+      try { await say(`${word} ${id}`, word === "ok" ? { of: id, seen: p.seen } : {}); acts.replaceChildren(el("p", `Sent: ${word} ${id}. The chat shows what came of it.`)); setTimeout(waiting, 2000); }
       catch (e) { acts.append(el("p", e.message, "note")); }
     };
     acts.append(b);
@@ -172,7 +172,7 @@ for (const b of document.querySelectorAll("nav button")) b.onclick = async () =>
 
 $("enter").onsubmit = async (ev) => {
   ev.preventDefault();
-  try { token = (await call("/api/enter", { passphrase: $("passphrase").value })).token; localStorage.setItem("token", token); $("passphrase").value = ""; $("wrong").textContent = ""; inside(); }
+  try { token = (await call("/api/enter", { passphrase: $("passphrase").value })).token; sessionStorage.setItem("token", token); $("passphrase").value = ""; $("wrong").textContent = ""; inside(); }
   catch (e) { $("wrong").textContent = e.message; }
 };
 $("leave").onclick = async () => { try { await call("/api/leave", {}); } finally { outside(); } };

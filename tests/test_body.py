@@ -3811,15 +3811,16 @@ def test_the_wake_tools_do_not_write_over_a_list_they_cannot_read():
         old = {k: os.environ.get(k) for k in ("AGENT_HOME", "AGENT_STATE")}
         import body.config as C
         real, C.load = C.load, lambda: f.b.cfg
-        keep, server.read_json = server.read_json, _raises
+        from body import store
+        keep, store.read_json = store.read_json, _raises
         try:
             assert "Nothing was set" in server.wake_me("+5m", "x") and "Nothing was set" in server.wake_on("x", file=str(f.wakes) + "x")
             assert "Nothing was cancelled" in server.cancel_wake("w1") and f.scheduled() == ["w1"]
-            server.read_json = keep
+            store.read_json = keep
             assert "set for" in server.wake_me("+5m", "x") and len(f.scheduled()) == 2 and server.cancel_wake("w1") == "Cancelled."
             assert "No wake-up" in server.cancel_wake("w1") and len(f.scheduled()) == 1
         finally:
-            C.load, server.read_json = real, keep
+            C.load, store.read_json = real, keep
 
 
 def test_what_is_finished_is_written_down_at_the_next_pass_if_it_could_not_be():

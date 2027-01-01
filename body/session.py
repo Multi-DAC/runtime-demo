@@ -13,7 +13,7 @@ import sqlite3
 import uuid
 from datetime import datetime
 
-from . import engines, orders
+from . import engines, orders, parts
 from .config import Config
 from .engines.base import (BreathError, CapError, Engine, OutageError, Result, SessionInUse, SessionMissing,  # noqa: F401
                            TimeLimit, Turn)
@@ -144,6 +144,23 @@ class Session:
                  "+".join(res.models) or "?", (datetime.now() - started).total_seconds(), " (compacted)" if compacted else "")
         return res
 
+    def bearing(self, message: str) -> str:
+        """What the memory holds that may bear on a message of Operator's, to go with it; each memory once in a session."""
+        if not parts.on("recall"):
+            return ""
+        try:
+            from memory_mcp import unasked
+            self.ensure()
+            had = self.state.get("recalled", [])
+            if not (found := unasked.bearing(message, had, self.state["started_at"])):
+                return ""
+            self.state["recalled"] = had + [f["ref"] for f in found]
+            self._save()
+            return "\n\n" + unasked.in_words(found)
+        except Exception:  # noqa: BLE001 — never worth a message
+            log.exception("the look into the memory for a message failed")
+            return ""
+
     def _took(self, res: Result) -> bool:
         """What a good breath says about its session. Returns whether the context was found compacted."""
         s = self.state
@@ -160,9 +177,12 @@ class Session:
             shrunk = (not self.engine.can.says_compacted and before >= SHRUNK_FROM and res.context < before * SHRUNK_TO)
         if self.engine.can.says_compacted:
             was, s["compactions"] = s.get("compactions", 0), self._told_of_compactions()
-            if s["compactions"] > was and not self.engine.can.hook_speaks:
-                s["orient"] = True
+            if s["compactions"] > was:
+                s.pop("recalled", None)        # what had been shown is gone with the rest
+                if not self.engine.can.hook_speaks:
+                    s["orient"] = True
         if shrunk:
+            s.pop("recalled", None)
             s["compactions"] = s.get("compactions", 0) + 1
             s["orient"] = True              # the next prompt opens with the short orientation a hook would have given
         return shrunk

@@ -40,6 +40,11 @@ def chosen() -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def belongings() -> set[str]:
+    """The name of every key and setting that is some channel's."""
+    return {k for n in NAMES for c in (find(n),) for k in (*c.keys, *c.spare, *c.settings, *c.optional)}
+
+
 def settings(name: str) -> dict[str, str]:
     """What the .env says for this channel. Whose word counts is among it, so nothing else may say it (paths.ruled)."""
     c = find(name)

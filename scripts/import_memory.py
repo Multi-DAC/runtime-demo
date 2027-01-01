@@ -113,6 +113,18 @@ def read(what: Path, name: str) -> list[tuple[str, str]]:
     raise SystemExit(f"I can't read {what.name}: a zip, a conversations.json, a folder of Markdown, or a .md or .txt file")
 
 
+def apart(found: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Each under a name of its own, also where capitals don't count: Home/Plans.md and Home-Plans.md would else become one file."""
+    taken, out = set(), []
+    for name, text in found:
+        stem, n, free = name.removesuffix(".md"), 2, name
+        while free.lower() in taken:
+            free, n = f"{stem}-{n}.md", n + 1
+        taken.add(free.lower())
+        out.append((free, text))
+    return out
+
+
 def main(args: list[str]) -> int:
     name = args[args.index("--name") + 1] if "--name" in args[:-1] else ""
     given = [a for a in args if not a.startswith("--") and a != name]
@@ -124,7 +136,7 @@ def main(args: list[str]) -> int:
         print(f"{what} is not there.")
         return 1
     name = re.sub(r"[^\w.-]+", "-", name or what.stem).strip("-.") or "other"
-    found = read(what, name)
+    found = apart(read(what, name))
     to = paths.home() / "memory" / "imported" / name
     to.mkdir(parents=True, exist_ok=True)
     big = 0

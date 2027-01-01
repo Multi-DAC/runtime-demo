@@ -24,6 +24,9 @@ from memory_mcp import index  # noqa: E402
 HANDOFF_LONG = 20000   # never truncated; above this the orientation just notes the size
 TIMELINE_DAYS = 7
 
+LOOK_FIRST = ("What you know of Operator is in your memory, not in your head. Before you advise them, or plan or decide something for them, call search_memory for "
+              "what they have, do, can't do or have settled about it, in two or three wordings. What is usual may not be so for them.")
+
 # "Since the handoff": the daily log between the handoff's writing and now, so a session that opens
 # (or compacts) mid-day knows what the handoff can't. The log itself stays whole; this is an extract.
 SINCE_OPERATOR_CHARS = 5000     # Operator's words get their own budget, kept first
@@ -131,6 +134,8 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
 
     # what Operator wants kept to: after a compaction too, for a summary seldom keeps the words
     standing = home / "memory" / "standing.md"
+    if parts.on("look_first"):
+        lines += ["", LOOK_FIRST]
     if standing.exists() and parts.on("standing"):
         lines.append("")
         lines.append("## What Operator wants you to keep to (memory/standing.md)")

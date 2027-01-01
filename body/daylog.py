@@ -16,6 +16,11 @@ CAP = 6000
 TRIES, PAUSE_S = 6, 0.1
 
 
+def quoted(text: str) -> str:
+    """What somebody else wrote, each line of it marked: none can pass for the body's own words or for Operator's."""
+    return "\n".join(f"> {ln}" for ln in text.splitlines())
+
+
 def _home() -> Path:
     return paths.home()
 

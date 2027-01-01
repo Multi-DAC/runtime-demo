@@ -22,7 +22,7 @@ sys.path.insert(0, str(RUNTIME))
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 from body import engines, parts, paths  # noqa: E402
-from body.store import read_json, write_json  # noqa: E402
+from body.store import changing, read_json, write_json  # noqa: E402
 from memory_mcp import embed, index  # noqa: E402
 
 mcp = FastMCP("agent")
@@ -125,7 +125,7 @@ def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "
     them in one line with ';' between. Name the nearest source too: what Operator passed on from someone else came
     from that person, through Operator. It is shown with the memory from then on.
     `quote`: when it rests on something Operator wrote, their own words, exactly as they stand in the message. They are looked up in
-    what the body received and kept with the time, so that you see later what was said, and not only what you made of it.
+    what the body received and kept with the time and the whole sentence, so that you see later what was said, and not only what you made of it.
     `outside=True` when it comes from where a stranger could have put it (a page, a mail, a file, another's message): it is
     shown with that mark. `holds_until` (YYYY-MM-DD) for what will stop being true.
     `supersedes` is a comma list of earlier item ids this one corrects or replaces (e.g. 'itm_0469ed'):
@@ -145,9 +145,8 @@ def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "
         with State(load().state_dir) as db:
             said = db.wrote(words)
         if not said:
-            return ("Nothing was written: Operator has not written these words in any message that the body received. Quote a passage exactly "
-                    "as it stands, without your own changes, or leave `quote` empty and say in `learned_from` how you know.")
-        said["words"] = words
+            return ("Nothing was written: Operator has not written these words in any message that the body received, or they are too few to tell "
+                    "what was meant. Quote a passage exactly as it stands, without your own changes, or leave `quote` empty and say in `learned_from` how you know.")
     if holds_until and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", holds_until):
         return f"Nothing was written: holds_until={holds_until!r} is not a date like 2026-10-19."
     kws = [k.strip() for k in keywords.split(",") if k.strip()]
@@ -313,19 +312,17 @@ def wake_me(at: str, note: str, every: str = "", only_if: str = "") -> str:
         if wrong:
             return f"Nothing was set: {wrong}"
         only_if = found.relative_to(cfg.home.resolve()).as_posix()
-    p = cfg.state_dir / "wakeups.json"
-    try:
-        items = read_json(p, [])
-    except OSError as e:
-        return f"The list of wake-ups can't be read right now ({e}). Nothing was set; try again."
-    wid = _wake_id(items)
-    entry = {"id": wid, "at": when.isoformat(timespec="minutes"), "note": note.strip()[:1000]}
+    entry = {"at": when.isoformat(timespec="minutes"), "note": note.strip()[:1000]}
     if only_if:
         entry["if"] = only_if
     if every_min:
         entry["every_min"] = every_min
-    items.append(entry)
-    write_json(p, items)
+    try:
+        with changing(cfg.state_dir / "wakeups.json", []) as items:
+            wid = _wake_id(items)
+            items.append({"id": wid, **entry})
+    except OSError as e:
+        return f"The list of wake-ups can't be changed right now ({e}). Nothing was set; try again."
     return (f"Wake-up {wid} set for {when.strftime('%a %H:%M')}"
             + (f", then every {every_min} min until cancel_wake('{wid}')" if every_min else "")
             + (f", each time only if {only_if} says so" if only_if else "")
@@ -362,14 +359,12 @@ def wake_on(note: str, pid: int = 0, file: str = "", contains: str = "", timeout
         if not path:
             return f"Could not read the path {file!r}."
         on = {"file": path, "contains": contains}
-    p = cfg.state_dir / "wakeups.json"
     try:
-        items = read_json(p, [])
+        with changing(cfg.state_dir / "wakeups.json", []) as items:
+            wid = _wake_id(items)
+            items.append({"id": wid, "at": deadline.isoformat(timespec="minutes"), "note": note.strip()[:1000], "on": on})
     except OSError as e:
-        return f"The list of wake-ups can't be read right now ({e}). Nothing was set; try again."
-    wid = _wake_id(items)
-    items.append({"id": wid, "at": deadline.isoformat(timespec="minutes"), "note": note.strip()[:1000], "on": on})
-    write_json(p, items)
+        return f"The list of wake-ups can't be changed right now ({e}). Nothing was set; try again."
     return (f"Wake-up {wid}: on {describe_event(on)}, or at {deadline.strftime('%a %H:%M')} if that has not happened "
             f"by then. The body checks between breaths; you can end this one now.")
 
@@ -508,15 +503,13 @@ def cancel_wake(wake_id: str) -> str:
     """Cancel a wake-up you scheduled (its id came back from wake_me; body_status lists pending ones)."""
     from body.config import load
     cfg = load()
-    p = cfg.state_dir / "wakeups.json"
     try:
-        items = read_json(p, [])
+        with changing(cfg.state_dir / "wakeups.json", []) as items:
+            there = any(w.get("id") == wake_id for w in items)
+            items[:] = [w for w in items if w.get("id") != wake_id]
     except OSError as e:
-        return f"The list of wake-ups can't be read right now ({e}). Nothing was cancelled; try again."
-    keep = [w for w in items if w.get("id") != wake_id]
-    if len(keep) < len(items):
-        write_json(p, keep)
-    return "Cancelled." if len(keep) < len(items) else f"No wake-up with id {wake_id}."
+        return f"The list of wake-ups can't be changed right now ({e}). Nothing was cancelled; try again."
+    return "Cancelled." if there else f"No wake-up with id {wake_id}."
 
 
 @mcp.tool()

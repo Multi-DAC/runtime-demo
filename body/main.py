@@ -276,7 +276,8 @@ class Body:
         kw = {}
         if self.cfg.stream and self.session.engine.can.hears:
             kw["mail"] = self.mail = Mail(kind, in_hand or [], self._new_messages,
-                                          lambda rows, how: compose_mid_breath(rows, how, datetime.now()),
+                                          lambda rows, how: compose_mid_breath(rows, (self.session.bearing("\n".join(r["text"] for r in rows))
+                                                                                      + "\n\n" + how).lstrip(), datetime.now()),
                                           self._answered_mid_breath)
         self.busy = (kind, label)
         self.busy_notified = False
@@ -375,7 +376,7 @@ class Body:
         a guard lets through looks like what no guard has seen. So the record of the breath is held against the guard's own mark."""
         global guard_note
         engine = self.session.engine
-        if not engine.can.guards or (row := _newest_command(engine, self.cfg.home, began)) is None:
+        if not engine.can.guards or (row := _newest_command(engine, self.cfg.home, began, self.session.id or "")) is None:
             return
         try:
             there = (self.cfg.state_dir / "guard_seen").stat().st_mtime >= began - 2
@@ -397,10 +398,12 @@ class Body:
             if not model or was == model:
                 return
             db.set("mind", model)
+            known = {*json.loads(db.get("minds") or "[]"), was}
+            db.set("minds", json.dumps(sorted(filter(None, {*known, model}))))
         if was:
             log.info("the mind changed from %s to %s", was, model)
             daylog.append("body", f"the mind changed from {was} to {model}")
-            if not parts.tried(model):
+            if model not in known and not parts.tried(model):
                 self.outbox.add(f"[body] The mind is now {model}; it was {was}. Much of what the body tells it was written for earlier ones. "
                                 f"scripts/trial.py finds out what it does as well without.", datetime.now(), notice=True)
 
@@ -686,6 +689,7 @@ class Body:
         now = datetime.now()
         prompt, label = compose_inbox_prompt(pending, now)
         ids = [m["id"] for m in pending]
+        prompt += self.session.bearing("\n".join(m["text"] for m in pending))
         if self.read_unanswered & set(ids):
             prompt += "\n\n(You read this during your last breath, and nothing you sent since answered it.)"
         keys = [f"message {i}" for i in ids]
@@ -1318,8 +1322,9 @@ class Body:
             pass
 
 
-def _newest_command(engine, home: Path, since: float) -> str | None:
-    """A command or a file tool that ran since then, from the CLI's own record. None when there was none, or no record is kept."""
+def _newest_command(engine, home: Path, since: float, session: str) -> str | None:
+    """A command or a file tool that ran since then in this session, from the CLI's own record. None when there was none, or no record is kept. Other
+    sessions in the home are none of the body's: Operator may have one open in a terminal, where no guard is asked."""
     from memory_mcp import sessions
     hooks = str(paths.runtime() / "hooks")
     if hooks not in sys.path:
@@ -1327,7 +1332,7 @@ def _newest_command(engine, home: Path, since: float) -> str | None:
     import wire
     acts = set(wire.SHELLS) | wire.WRITERS
     for writer, f in sessions.transcripts(home):
-        if writer.name != engine.name or f.stat().st_mtime < since - 2:
+        if writer.name != engine.name or not session or session not in str(f) or f.stat().st_mtime < since - 2:
             continue
         for at, who, text in writer.read_transcript(f):
             if who == "tool" and at.timestamp() >= since and re.split(r"\W", text.strip(), maxsplit=1)[0] in acts:
