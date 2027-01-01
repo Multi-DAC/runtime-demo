@@ -29,8 +29,17 @@ KEYS = paths.with_keys()
 WAIT_S, WAIT_MOST_S = 600, 7200
 
 
+PICTURES = {b"\x89PNG\r\n\x1a\n": "png", b"\xff\xd8\xff": "jpeg", b"GIF8": "gif", b"RIFF": "webp"}
+PICTURE_MOST = 3_500_000         # bytes; written as text it is a third more, and five million is the least that a service takes
+
+
 class Refused(Exception):
     """Told to the mind as the call's error."""
+
+
+class Picture(str):
+    """What Read says of a picture, and the picture, which the mind is shown after it."""
+    kind, data = "", b""
 
 
 def _spec(name: str, description: str, required: tuple[str, ...], **args: tuple[str, str]) -> dict:
@@ -44,7 +53,7 @@ SPECS = [
           ("command",), command=("string", "The command"), timeout_s=("integer", f"Seconds before it is ended; {WAIT_S} unless given, at most {WAIT_MOST_S}")),
     _spec("PowerShell", "Run a command in Windows PowerShell 5.1. The same rules as Bash.",
           ("command",), command=("string", "The command"), timeout_s=("integer", f"Seconds before it is ended; {WAIT_S} unless given")),
-    _spec("Read", f"Read a text file. Each line comes with its number and a tab before it, which are not part of the file. Up to {LINES} lines at once.",
+    _spec("Read", f"Read a text file, or look at a picture (png, jpeg, gif, webp). Each line comes with its number and a tab before it, which are not part of the file. Up to {LINES} lines at once.",
           ("file_path",), file_path=("string", "Path, absolute or from your home"), offset=("integer", "First line, counted from 1"),
           limit=("integer", "How many lines")),
     _spec("Write", "Write a file, replacing it if it exists. Its folder is made if need be.", ("file_path", "content"),
@@ -130,6 +139,12 @@ class Tools:
         if p.is_dir():
             return "\n".join(sorted(x.name + (os.sep if x.is_dir() else "") for x in p.iterdir())) or "(an empty folder)"
         raw = p.read_bytes()
+        if kind := next((k for start, k in PICTURES.items() if raw.startswith(start) and (k != "webp" or raw[8:12] == b"WEBP")), ""):
+            if len(raw) > PICTURE_MOST:
+                raise Refused(f"{p} is {len(raw):,} bytes, and a picture may have {PICTURE_MOST:,}; make a smaller copy and look at that")
+            shown = Picture(f"{p}: the picture follows")
+            shown.kind, shown.data = kind, raw
+            return shown
         if b"\0" in raw[:8000]:
             raise Refused(f"{p} is not a text file ({len(raw):,} bytes)")
         lines = raw.decode("utf-8", "replace").removeprefix("\ufeff").splitlines()

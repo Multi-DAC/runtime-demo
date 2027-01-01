@@ -1,11 +1,12 @@
 """One question to a model and its whole answer, over HTTP, in either of the two forms in use (providers.py).
 
 Inside, a conversation is a list of rows in Anthropic's shape: a role and blocks of text, tool_use and tool_result. The
-`chat` form is made from it here. What a model sent along that only its maker can read (signatures, encrypted reasoning) is
+`chat` form is made from it here. A picture is a block of our own, with the path of a copy, and goes out in the form that the service takes. What a model sent along that only its maker can read (signatures, encrypted reasoning) is
 kept with the row and handed back unchanged, to the same mind only: several refuse to go on without it."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import random
 import re
@@ -13,6 +14,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import httpx
 
@@ -59,6 +61,8 @@ class Api:
         self.address = address + ("/messages" if self.wire == "messages" else "/chat/completions")
         self.waits = WAITS[:tries]
         self.leaves_out = set(leaves_out or [])         # what this server has refused before
+        self.looking: set[str] = set()                  # the pictures that are new in this question
+        self.spoiled: dict[str, str] = {}               # those that it would not take, and why
         self.client = httpx.AsyncClient(headers=providers.headers(self.wire, secret), follow_redirects=False,
                                         timeout=httpx.Timeout(900 if provider.local else 300, connect=15))
 
@@ -84,6 +88,7 @@ class Api:
     # ---------------------------------------------------------------- the request
     def body(self, system: str, tools: list[dict], rows: list[dict]) -> dict:
         out = self.leaves_out
+        self.looking = {b["path"] for b in rows[-1]["content"] if b.get("type") == "picture"} if rows else set()
         if self.wire == "messages":
             mark = {} if "cache_control" in out else {"cache_control": {"type": "ephemeral", "ttl": "1h"}}   # breaths are minutes apart
             b = {"model": self.mind, "max_tokens": self.max_output or 64000, "stream": True, **mark,
@@ -109,9 +114,24 @@ class Api:
             b.update({"reasoning": {"effort": level}} if self.p.name == "openrouter" else {"reasoning_effort": level})
         return b
 
+    def _picture(self, b: dict) -> tuple[str, str] | str:
+        """(its kind, itself in base64), or what is said in its place."""
+        if "image" in self.leaves_out:
+            return "(A picture, and this mind can't see any. Find out in another way what is on it.)"
+        if b["path"] in self.spoiled:
+            return f"(A picture that the service would not take: {self.spoiled[b['path']]})"
+        try:
+            return b["media_type"], base64.b64encode(Path(b["path"]).read_bytes()).decode()
+        except OSError:
+            return "(A picture that is not kept any more.)"
+
+    def _image(self, b: dict) -> dict:
+        p = self._picture(b)
+        return {"type": "text", "text": p} if isinstance(p, str) else {"type": "image", "source": {"type": "base64", "media_type": p[0], "data": p[1]}}
+
     def _readable(self, row: dict) -> list[dict]:
         """A row for the messages form. Thinking goes back as it came, but only from there: it is signed."""
-        return [b for b in row["content"] if b.get("type") not in ("thinking", "redacted_thinking") or not row.get("unsigned")] \
+        return [self._image(b) if b.get("type") == "picture" else b for b in row["content"] if b.get("type") not in ("thinking", "redacted_thinking") or not row.get("unsigned")] \
             or [{"type": "text", "text": "(nothing)"}]
 
     def _chat(self, rows: list[dict]) -> list[dict]:
@@ -135,7 +155,16 @@ class Api:
             for b in r["content"]:
                 if b.get("type") == "tool_result":
                     said.append({"role": "tool", "tool_call_id": b["tool_use_id"], "content": ("ERROR: " if b.get("is_error") else "") + b["content"]})
-            if text and said and said[-1]["role"] == "user":       # some local models take no two of these in a row
+            seen = [self._picture(b) for b in r["content"] if b.get("type") == "picture"]
+            if pictures := [p for p in seen if not isinstance(p, str)]:
+                text = "\n\n".join(x for x in (text, *(p for p in seen if isinstance(p, str))) if x) or "(What you asked to see.)"
+                said.append({"role": "user", "content": [{"type": "text", "text": text}, *(
+                    {"type": "image_url", "image_url": {"url": f"data:{kind};base64,{data}"}} for kind, data in pictures)]})
+                continue
+            text = "\n\n".join(x for x in (text, *seen) if x)
+            if text and said and isinstance(said[-1]["content"], list):
+                said[-1] = {"role": "user", "content": [*said[-1]["content"], {"type": "text", "text": text}]}
+            elif text and said and said[-1]["role"] == "user":     # some local models take no two of these in a row
                 said[-1] = {"role": "user", "content": said[-1]["content"] + "\n\n" + text}
             elif text:
                 said.append({"role": "user", "content": text})
@@ -146,6 +175,12 @@ class Api:
         done without, that is left out from now on. True when something changed."""
         if m := re.search(r"max_tokens: \d+ > (\d+)", why):            # Anthropic says how much this model may write
             self.max_output = int(m.group(1))
+            return True
+        if re.search(r"\bimages?(_url)?\b|multi-?modal|\bvision\b", why, re.I) and "image" not in self.leaves_out and self.looking:
+            if re.search(r"support|unknown variant|modal|vision|only.{0,20}text|accept", why, re.I) or self.looking <= set(self.spoiled):
+                self.leaves_out.add("image")
+            else:                                                     # this one is too large or broken, and others may not be
+                self.spoiled |= {p: why[:200] for p in self.looking}
             return True
         why = re.sub(r"\beffort parameter\b", "output_config", why) if self.wire == "messages" else why
         names = (("cache_control", "output_config", "thinking") if self.wire == "messages" else
