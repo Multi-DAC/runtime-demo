@@ -144,7 +144,7 @@ More detail is in [DESIGN.md](DESIGN.md). The habits that turned out to matter a
 python tests/run.py
 ```
 
-About a minute; `-j 8` makes it use more of the computer. It sees nothing of a real agent: each worker gets a throwaway home and no settings, and can't start a real program. The suite passes on Windows 11 and on Ubuntu 24.04. **On macOS nothing has been run yet**: what is different there is written from Apple's documentation.
+About a minute; `-j 8` makes it use more of the computer. It sees nothing of a real agent: each worker gets a throwaway home and no settings, and can't start a real program. The suite passes on Windows 11, on Ubuntu 24.04 and, on GitHub's machines, on macOS. **On a Mac only these tests have been run so far, no whole agent**: what is different there, such as starting by itself, is written from Apple's documentation.
 
 ## Searching memory by meaning
 
