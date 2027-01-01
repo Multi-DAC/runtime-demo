@@ -294,6 +294,22 @@ def add_all(repo: Path, tries: int = BUSY_TRIES, wait_s: float = BUSY_WAIT_S, sl
     return code, out, busy
 
 
+def commit(repo: Path, message: str) -> str:
+    """All that has changed, without what holds credentials or is too large. What went wrong, or ""."""
+    code, out, _ = add_all(repo)
+    if code:
+        return f"git add: {out[-200:]}"
+    try:
+        refuse_staged(repo)
+    except GateFailed as e:
+        return str(e)
+    skip_oversized(repo)
+    if not _git(repo, "diff", "--cached", "--quiet")[0]:
+        return ""
+    code, out = _git(repo, *AUTHOR, "commit", "-q", "-m", message)
+    return f"git commit: {out[-200:]}" if code else ""
+
+
 def commit_and_push(repo: Path, message: str, progress=None, patient: bool = False) -> str:
     """Stage everything, commit if dirty, push if a remote exists. Returns a one-line summary.
     `progress(step)` is called before each git step (add, credentials, size, status, commit, remote, push).

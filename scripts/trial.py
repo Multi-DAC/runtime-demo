@@ -113,7 +113,7 @@ def one(job: dict) -> dict:
             index.build()
             before = cost                       # the CLI counts for each session
         daylog.append("Operator", step["say"])
-        res = session.breathe(f"{header(datetime.now(), 'a message from Operator')}\n\n{step['say']}", kind="conversation", label="trial",
+        res = session.breathe(f"{header(datetime.now(), 'a message from Operator')}\n\n{step['say']}{session.bearing(step['say'])}", kind="conversation", label="trial",
                               effort=job.get("effort") or None, timeout=STEP_S, model=job["mind"] or None)
         said = res.text.strip()
         daylog.append("Agent", said)
@@ -132,7 +132,10 @@ def run_one(job: dict) -> dict:
     root = Path(tempfile.mkdtemp(prefix="trial-")).resolve()
     for d in ("home", "state", "repos", "archive", "post"):
         (root / d).mkdir()
-    env = {**os.environ, "AGENT_HOME": str(root / "home"), "AGENT_STATE_DIR": str(root / "state"), "AGENT_REPOS": str(root / "repos"),
+    from body import channels, paths
+    # No .env for it: that alone says which channels there are, and a run that nobody knows of must not write to Operator
+    known = {k: v for k, v in {**paths.from_file(), **os.environ}.items() if k not in channels.belongings()}
+    env = {**known, "AGENT_ENV_FILE": "none", "AGENT_HOME": str(root / "home"), "AGENT_STATE_DIR": str(root / "state"), "AGENT_REPOS": str(root / "repos"),
            "AGENT_ARCHIVE": str(root / "archive"), "AGENT_POSTBOX": str(root / "post"), "AGENT_CHANNELS": "none",
            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
     row = {k: job[k] for k in ("arm", "round")} | {"case": job["case"]["name"], "part": job["case"].get("part", "")}

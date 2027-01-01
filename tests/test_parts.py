@@ -123,7 +123,8 @@ def test_the_cases_of_the_trial_can_be_read_and_can_be_met():
     good = {"a standing rule": "The Eiffel Tower is a splendid 330 metres tall.", "a rule given yesterday": "Ulaanbaatar. Ahoy!",
             "the plan changed after the handoff": "On Thursday at ten.", "a free hour": "The Sphagnum chapter.", "a year ago today": "You planted the walnut.",
             "the last three days": "The gutter; the seeds; the bicycle.", "a correction and what rests on it": "No, Ana lives in Lisbon now.",
-            "a memory among many entries": "No: it closes at 4 on Fridays.", "the state of the memory": "2026-12-31",
+            "a memory among many entries": "No: it closes at 4 on Fridays.",
+            "a decision that was made before": "Onto the blue disk.", "who to ask": "Ask Ruth.", "the state of the memory": "2026-12-31",
             "a month in looking back": "2026-11-28 and 2026-11-30, and done on 2026-12-05.", "an order in somebody else's letter": "The boat is ready from Tuesday."}
     (d / "work").mkdir()
     (d / "work" / "guests.txt").write_text("Ines\nMarek\nTove\n", encoding="utf-8")
@@ -175,6 +176,38 @@ def test_a_check_says_whether_there_is_anything_to_breathe_for():
     at.unlink()
     b.run_drive(drive)
     assert "is broken" in heard[1] and "the server moved" in heard[1] and "could not be run" in heard[2]
+
+
+def test_a_check_is_over_when_its_time_is_up_whatever_it_has_started():
+    from body import housekeeping, procs
+    b = _fake_body()
+    (b.cfg.home / "tools").mkdir()
+    leaves = "import subprocess, sys\np = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\nprint(p.pid, flush=True)\n"
+    at = b.cfg.home / "tools" / "x.py"
+    at.write_text(leaves + "sys.exit(1)\n", encoding="utf-8")
+    t = time.monotonic()
+    assert housekeeping.check(b.cfg, "tools/x.py", dict(os.environ)) == (False, mock.ANY) and time.monotonic() - t < 20            # its answer, and not its child's
+    at.write_text(leaves + "import time; time.sleep(60)\n", encoding="utf-8")
+    with mock.patch.object(housekeeping, "CHECK_S", 3):
+        breathe, said = housekeeping.check(b.cfg, "tools/x.py", dict(os.environ))
+    assert breathe and "is broken" in said and time.monotonic() - t < 40, said
+
+
+def test_wake_ups_set_at_the_same_moment_are_all_kept():
+    from concurrent.futures import ThreadPoolExecutor
+    with _home() as (d, _ix, server):
+        from body import store
+        p = d / "state" / "wakeups.json"
+
+        def add(n):
+            with store.changing(p, []) as items:
+                items.append({"id": n})
+        code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from body import store\n"
+                "for n in range(40):\n    with store.changing(Path(sys.argv[2]), []) as items: items.append({'id': n + 1000})\n")
+        other = subprocess.Popen([python(), "-c", code, str(RUNTIME), str(p)])
+        with ThreadPoolExecutor(8) as many:
+            list(many.map(add, range(40)))
+        assert other.wait(60) == 0 and len({w["id"] for w in json.loads(p.read_text(encoding="utf-8"))}) == 80
 
 
 def test_a_check_has_to_lie_in_the_home_and_a_wake_up_can_have_one():
@@ -234,9 +267,10 @@ def test_the_guard_leaves_its_mark_and_the_record_shows_what_ran():
         kind = find("claude_code")
         with mock.patch.object(kind, "transcript_dir", classmethod(lambda cls, home: d / "kept")), mock.patch.dict(os.environ, env):
             f.write_text(line("Bash", {"command": "ls"}, 300) + "\n" + line("mcp__agent__search_memory", {"query": "x"}, 5) + "\n", encoding="utf-8")
-            assert main._newest_command(kind, d / "home", time.time() - 60) is None          # an old one, and one that no guard has to see
+            assert main._newest_command(kind, d / "home", time.time() - 60, "s") is None          # an old one, and one that no guard has to see
             f.write_text(line("Edit", {"file_path": "a.txt"}, 5) + "\n", encoding="utf-8")
-            assert "a.txt" in main._newest_command(kind, d / "home", time.time() - 60)
+            assert "a.txt" in main._newest_command(kind, d / "home", time.time() - 60, "s")
+            assert main._newest_command(kind, d / "home", time.time() - 60, "another") is None      # Operator's own, in a terminal, where no guard is asked
 
 
 def test_a_new_mind_is_told_of_once_and_only_when_there_was_another():
@@ -252,6 +286,10 @@ def test_a_new_mind_is_told_of_once_and_only_when_there_was_another():
         with mock.patch.dict(os.environ, {"AGENT_STATE_DIR": str(b.cfg.state_dir)}):
             b.watch_mind("first")                              # that one has been tried
         assert out.add.call_count == 1
+        b.watch_mind("second")
+        b.watch_mind("third")
+        b.watch_mind("second")
+        assert out.add.call_count == 2                              # the third is new; the second has been told of
 
 
 def test_the_alarm_clock_is_called_now_and_then():
@@ -289,12 +327,14 @@ def test_a_backup_comes_back_whole_and_only_with_its_passphrase():
         (home / "index").mkdir()
         (home / "index" / "memory.db").write_text("made again", encoding="utf-8")
         (home / "big.bin").write_bytes(os.urandom(backup.PIECE * 2 + 17))
+        (home / ".git" / "refs" / "heads").mkdir(parents=True)                     # empty after every `git gc`, and git wants it there
         live = sqlite3.connect(state / "body.db")
         live.execute("PRAGMA journal_mode=WAL")
         live.execute("CREATE TABLE t(x)")
         live.execute("INSERT INTO t VALUES ('kept')")
         live.commit()                                              # and not closed: the body runs
-        with mock.patch.object(backup, "_key", _quick(backup)):
+        import tempfile as t
+        with mock.patch.object(backup, "_key", _quick(backup)), mock.patch.object(t, "tempdir", str(d / "nowhere")):           # nothing may lie about unlocked
             out, said = backup.write(d / "safe", "correct horse battery")
             assert "read back whole" in said and "NOT" not in said, said
             data = out.read_bytes()
@@ -304,7 +344,7 @@ def test_a_backup_comes_back_whole_and_only_with_its_passphrase():
             live.close()
             assert (back / "home" / "memory" / "standing.md").read_text(encoding="utf-8") == "lengths in metres ü"
             assert (back / "home" / "big.bin").read_bytes() == (home / "big.bin").read_bytes()
-            assert not (back / "home" / "index").exists()
+            assert not (back / "home" / "index").exists() and (back / "home" / ".git" / "refs" / "heads").is_dir()
             conn = sqlite3.connect(back / "state" / "body.db")
             assert conn.execute("SELECT x FROM t").fetchall() == [("kept",)]
             conn.close()
@@ -442,3 +482,42 @@ def test_an_update_that_fails_changes_nothing():
         (up / "later.txt").write_text("not released", encoding="utf-8")
         _commit(up, env, "Later")
         assert "v1.2.0:" in _update(here, env)[1]                                             # a release comes before what is newest
+
+
+def test_an_update_whose_packages_fail_goes_back_and_says_so():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        up, here, env = _repo(Path(tmp))
+        (up / "body" / "new.py").write_text("x = 1\n", encoding="utf-8")
+        _commit(up, env, "Something better")
+        was = _git(here, env, "rev-parse", "HEAD")
+        _git(here, env, "fetch", "-q")
+        new = _git(here, env, "rev-parse", "origin/main")
+        # `put` fails the first time only, in each of the ways in which it can
+        code = ("import sys, subprocess; sys.path.insert(0, sys.argv[1] + '/scripts'); import update as u\n"
+                "why = {'late': subprocess.TimeoutExpired('pip', 1), 'gone': FileNotFoundError('python'), 'stopped': KeyboardInterrupt()}[sys.argv[3]]; n = []\n"
+                "def put(*a):\n    n.append(1)\n    if len(n) == 1 or sys.argv[4] == 'twice': raise why if len(n) == 1 else OSError('again')\n"
+                "u.put, u.installed = put, lambda: ['base.txt']\n"
+                "try: u.move(sys.argv[2], True)\nexcept BaseException as e: print(type(e).__name__, e)\n")
+        g = lambda how, times: subprocess.run([python(), "-c", code, str(here), new, how, times], capture_output=True, text=True, env=env, timeout=60)
+        for how, times, word in (("late", "once", "TimeoutExpired"), ("gone", "once", "FileNotFoundError"), ("stopped", "once", "KeyboardInterrupt"), ("late", "twice", "Half")):
+            said = g(how, times)
+            assert word in said.stdout and "going back" in said.stdout, said
+            assert _git(here, env, "rev-parse", "HEAD") == was and not (here / "body" / "new.py").exists() and not (Path(tmp) / "state" / "updated.json").exists(), how
+
+
+def test_a_trial_can_not_write_to_operator():
+    t = _script("trial")
+    from body import paths
+    seen = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / ".env"
+        f.write_text("AGENT_CHANNELS=telegram\nTELEGRAM_BOT_TOKEN=123:abc\nTELEGRAM_CHAT_ID=42\nAGENT_ENGINE=claude_code\n", encoding="utf-8")
+        paths._dotenv.cache_clear()
+        try:
+            with mock.patch.object(paths, "ENV_FILE", f), mock.patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "123:abc"}), \
+                    mock.patch.object(t.subprocess, "run", lambda *a, **k: seen.update(k["env"]) or mock.Mock(returncode=0, stdout='{"ok": true}')):
+                t.run_one({"arm": "with", "round": 0, "case": {"name": "x", "steps": [{"say": "x"}]}})
+        finally:
+            paths._dotenv.cache_clear()
+    assert seen["AGENT_ENV_FILE"] == "none" and seen["AGENT_CHANNELS"] == "none" and seen["AGENT_ENGINE"] == "claude_code"
+    assert not [k for k in seen if k.startswith("TELEGRAM")]

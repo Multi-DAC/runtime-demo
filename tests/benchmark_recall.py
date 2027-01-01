@@ -93,6 +93,13 @@ def main() -> int:
     if not a.words:
         embed.refresh(conn, index.DB.parent)
     print(f"{len(rows):,} messages, {len(asked)} questions; ready after {time.monotonic() - t0:.0f} s", flush=True)
+    judge, read = embed.Dense.rerank, []
+
+    def rerank(self, *a):
+        got = judge(self, *a)
+        read.append(got is not None)
+        return got
+    embed.Dense.rerank = rerank
     got: dict[str, list[dict]] = {}
     took = []
     for which, source, question, want in asked:
@@ -106,7 +113,8 @@ def main() -> int:
             v = [float(s[k]) for s in each]
             drawn = sorted(statistics.fmean(rnd.choices(v, k=len(v))) for _ in range(DRAWS))
             print(f"  {k:<10} {100 * statistics.fmean(v):5.1f}   (95%: {100 * drawn[DRAWS // 40]:.1f} to {100 * drawn[-DRAWS // 40]:.1f})")
-    print(f"\n{1000 * statistics.median(took):.0f} ms a question (median)")
+    print(f"\nread again and ordered by the second model: {sum(read)} of {len(asked)}")
+    print(f"{1000 * statistics.median(took):.0f} ms a question (median)")
     return 0
 
 

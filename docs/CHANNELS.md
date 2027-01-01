@@ -46,7 +46,10 @@ proposal with every line that it would change, the day's plan, the last breaths,
 corrected and erased there.
 
 It answers on this computer's own address only. That shuts out the network, and not the programs that run here; the agent's own
-commands are among them. What keeps them out is the passphrase, of which the body keeps only a scrypt digest. The page is
+commands are among them. What keeps them out is the passphrase, of which the body keeps only a scrypt digest. You are signed in
+for twelve hours, or until you close the tab; until then your browser holds the proof of it in its own files, which a program that
+runs as you could read, so leave when you are done. A yes on the page counts for what stood above the button, and is refused if
+anything of it has changed since. The page is
 never the only place for something urgent: nobody may be looking at it, so what the agent says unasked goes to another
 channel if there is one.
 
@@ -63,7 +66,7 @@ The setup makes `AGENT_PAGE_KEY` when you say that programs will use it. With `A
 | `POST /api/file`, the bytes, `X-Name: photo.jpg` | a file for it (up to 50 MB) |
 | `GET /api/chat?heard=0&said=0&wait=1` | what was written since these two numbers, on every channel; it waits up to 25 seconds for something. Give back the `heard` and `said` of the last answer |
 | `GET /api/file?key=s12` | a file that the agent sent, by the `key` of its message |
-| `POST /event/<name>`, any text | wakes the agent: "something outside calls you", with the text, marked as nobody's instruction. Up to 20 can wait |
+| `POST /event/<name>`, any text | wakes the agent: "something outside calls you", with each line of the text marked as not yours, and as nobody's instruction. Up to 20 can wait |
 
 Text that comes with the key is read like a message, and no yes in it approves anything: a program can't prove whose words
 it carries.

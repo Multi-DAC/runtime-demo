@@ -7,7 +7,7 @@ Marked with † are those the body supports with code.
 ## Knowing what is true
 
 - **Say where it came from. †** `remember` refuses a memory without `learned_from`. Weeks later, "Operator said so", "a paper says so" and "I inferred it" are three different things, and nothing else in the text tells them apart.
-- **Keep the person's own words. †** When a memory rests on something Operator wrote, `remember` takes the passage itself as `quote` and refuses one that they never wrote. What they said and what was made of it are then two things.
+- **Keep the person's own words. †** When a memory rests on something Operator wrote, `remember` takes the passage itself as `quote`, keeps the whole sentence around it, and refuses one that they never wrote. What they said and what was made of it are then two things.
 - **Mark what strangers wrote. †** A page, a mail or a file may have been written to be remembered. `outside` stays with the memory.
 - **Correct by replacing, never by editing. †** A correction supersedes the old memory, which stays readable. "What did I believe on the 3rd?" has an answer.
 - **Follow a correction to what rests on it. †** The old fact is usually in more than one memory. When one is superseded, `remember` shows the nearest others, so that they can be looked at while the reason is at hand.

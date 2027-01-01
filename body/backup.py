@@ -10,8 +10,8 @@ import os
 import re
 import sqlite3
 import struct
-import tempfile
 import zipfile
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -68,28 +68,67 @@ class Sealer(io.RawIOBase):
         self.held.clear()
 
 
-def unseal(src: Path, phrase: str, out) -> None:
-    from cryptography.exceptions import InvalidTag
-    with src.open("rb") as f:
-        if f.read(len(MAGIC)) != MAGIC:
-            raise Trouble(f"{src} is not a backup of this kind")
-        key, n = _key(phrase, f.read(SALT)), 0
-        piece = f.read(PIECE + TAG)
-        while True:
-            after = f.read(PIECE + TAG)
-            try:
-                out.write(key.decrypt(_nonce(n, not after), piece, MAGIC))
-            except InvalidTag:
-                raise Trouble("the passphrase is not the one it was locked with, or the file is damaged" if n == 0 else
-                              f"it is damaged or cut off {n} MB in") from None
-            if not after:
-                return
-            piece, n = after, n + 1
+class Opened(io.RawIOBase):
+    """What is in a locked file, read where it lies: no piece of it is ever written down unlocked."""
+
+    def __init__(self, src: Path, phrase: str):
+        self.src, self.f = src, src.open("rb")
+        try:
+            if self.f.read(len(MAGIC)) != MAGIC:
+                raise Trouble(f"{src} is not a backup of this kind")
+            self.key = _key(phrase, self.f.read(SALT))
+            self.start = len(MAGIC) + SALT
+            locked = src.stat().st_size - self.start
+            if locked < TAG:
+                raise Trouble("it is cut off at its very beginning")
+            self.pieces = -(-locked // (PIECE + TAG))
+            self.size, self.at, self.n, self.piece = locked - self.pieces * TAG, 0, -1, b""
+            self._turn_to(0)
+        except BaseException:
+            self.f.close()
+            raise
+
+    def _turn_to(self, n: int) -> None:
+        from cryptography.exceptions import InvalidTag
+        if n == self.n:
+            return
+        self.f.seek(self.start + n * (PIECE + TAG))
+        try:
+            self.piece, self.n = self.key.decrypt(_nonce(n, n == self.pieces - 1), self.f.read(PIECE + TAG), MAGIC), n
+        except InvalidTag:
+            raise Trouble("the passphrase is not the one it was locked with, or the file is damaged" if n == 0 else f"it is damaged or cut off {n} MB in") from None
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self.at
+
+    def seek(self, to: int, whence: int = 0) -> int:
+        self.at = max(0, to + (0, self.at, self.size)[whence])
+        return self.at
+
+    def readinto(self, into) -> int:
+        if self.at >= self.size:
+            return 0
+        self._turn_to(self.at // PIECE)
+        part = self.piece[self.at % PIECE:][:len(into)]
+        into[:len(part)] = part
+        self.at += len(part)
+        return len(part)
+
+    def close(self) -> None:
+        self.f.close()
+        super().close()
 
 
 # ------------------------------------------------------------------ what goes in
 def _tree(top: Path, name: str, leave: set[Path]):
-    """(the file, its name in the backup) for all below; a link is not followed."""
+    """(the file, its name in the backup) for all below; a link is not followed. A folder with nothing in it counts too: git takes a
+    repository for none at all when its empty ones are gone."""
     for d, subs, names in os.walk(top):
         at = Path(d)
         subs[:] = [s for s in subs if s not in SKIP and at / s not in leave and not (at / s).is_symlink() and not (at / s).is_junction()]
@@ -97,18 +136,19 @@ def _tree(top: Path, name: str, leave: set[Path]):
             f = at / n
             if not f.is_symlink() and f.is_file():
                 yield f, f"{name}/{f.relative_to(top).as_posix()}"
+        if not subs and not names:
+            yield at, f"{name}/{at.relative_to(top).as_posix()}/"
 
 
 def _database(f: Path) -> bytes:
     """A database as it is at one moment, also while the body writes into it."""
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-        src, dst = sqlite3.connect(f"{f.as_uri()}?mode=ro", uri=True, timeout=30), sqlite3.connect(Path(d) / "x.db")
-        try:
-            src.backup(dst)
-        finally:
-            dst.close()
-            src.close()
-        return (Path(d) / "x.db").read_bytes()
+    src, dst = sqlite3.connect(f"{f.as_uri()}?mode=ro", uri=True, timeout=30), sqlite3.connect(":memory:")
+    try:
+        src.backup(dst)
+        return dst.serialize()
+    finally:
+        dst.close()
+        src.close()
 
 
 def write(to: Path, phrase: str, now: datetime | None = None) -> tuple[Path, str]:
@@ -129,6 +169,9 @@ def write(to: Path, phrase: str, now: datetime | None = None) -> tuple[Path, str
                 for f, name in found:
                     try:
                         if re.search(r"\.db-(wal|shm|journal)$", f.name):
+                            continue
+                        if name.endswith("/"):
+                            z.writestr(name, b"")
                             continue
                         if f.suffix == ".db":
                             z.writestr(name, _database(f))
@@ -160,33 +203,37 @@ def thin(to: Path, keep: int) -> int:
 
 
 # ------------------------------------------------------------------ and out again
-def _opened(src: Path, phrase: str, d: str) -> zipfile.ZipFile:
-    plain = Path(d) / "plain.zip"
-    with plain.open("wb") as out:
-        only_mine(plain)
-        unseal(src, phrase, out)
-    return zipfile.ZipFile(plain)
+@contextmanager
+def _inside(src: Path, phrase: str):
+    with Opened(src, phrase) as raw, io.BufferedReader(raw, 1 << 16) as f, zipfile.ZipFile(f) as z:
+        for n in range(raw.pieces):          # all of it, and in order: what is not as it was written shows here
+            raw._turn_to(n)
+        yield z
+
+
+def _files(z: zipfile.ZipFile) -> int:
+    return sum(not n.endswith("/") for n in z.namelist())
 
 
 def look(src: Path, phrase: str) -> int:
     """How many files are in it, each of them read."""
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d, _opened(src, phrase, d) as z:
+    with _inside(src, phrase) as z:
         if bad := z.testzip():
             raise Trouble(f"{bad} in it is damaged")
-        return len(z.namelist())
+        return _files(z)
 
 
 def restore(src: Path, phrase: str, to: Path) -> str:
     if to.exists() and any(to.iterdir()):
         raise Trouble(f"{to} is not empty; give it a folder of its own")
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d, _opened(src, phrase, d) as z:
+    with _inside(src, phrase) as z:
         to.mkdir(parents=True, exist_ok=True)
         only_mine(to)
         for info in z.infolist():
             if not (to / info.filename).resolve().is_relative_to(to.resolve()):
                 raise Trouble(f"{info.filename!r} would land outside of {to}")
             z.extract(info, to)
-        n = len(z.namelist())
+        n = _files(z)
     return (f"{n:,} files are in {to}.\n"
             f"  home/       the agent's home: put it where AGENT_HOME says, or let AGENT_HOME say where it is\n"
             f"  state/      the body's state: it belongs at AGENT_STATE_DIR (usually state/ in the runtime)\n"

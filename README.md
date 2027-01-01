@@ -8,7 +8,7 @@ The model behind the agent can be changed. The runtime drives the command-line p
 
 It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. It is published for reference. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
 
-About 20,500 lines of Python in 94 files, and 424 unit tests.
+About 20,900 lines of Python in 95 files, and 440 unit tests.
 
 ## Setting it up
 
@@ -110,7 +110,7 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `scripts/pilot_light.py` | Watchdog, started by the system every five minutes: restarts a dead or hung process |
 | `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
 | `scripts/trial.py`, `config/trials.json` | Tries a model with and without what the runtime adds |
-| `tests/` | 424 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
+| `tests/` | 440 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
 
 ## Design points
 
@@ -122,7 +122,9 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 
 **Files are the memory; the index is disposable.** Memory is plain files under git. The search index is derived from them, rebuilt nightly, and can be deleted at any time. Search is lexical (BM25) fused with dense retrieval by reciprocal rank; then a small model reads the best sixty together with the question and puts them in order. Without the models it falls back to words alone, and says so.
 
-**A memory says what it rests on.** Who or what it came from is required. When it rests on something the operator wrote, their own words are looked up in the messages that arrived and kept with it; words that they never wrote are refused. What came from a stranger's page or mail carries that mark wherever it shows up. A correction replaces and never deletes, except when the operator has words erased for good.
+**Memories come without being asked for.** An agent searches when a word reminds it of something, and gives plain wrong advice when none does. So each message brings along the few memories that share its rare words, and a new session begins with the reminder to look before advising. Six everyday requests were tried with a strong model, each of them going wrong unless it thinks of what it knows about you: 5 of 12 runs were right without these two, 24 of 24 with them in a small memory, and 28 of 36 in one of a thousand entries ([docs/PARTS.md](docs/PARTS.md)).
+
+**A memory says what it rests on.** Who or what it came from is required. When it rests on something the operator wrote, their own words are looked up in the messages that arrived and kept with it, the whole sentence; words that they never wrote are refused. What came from a stranger's page or mail carries that mark wherever it shows up. A correction replaces and never deletes, except when the operator has words erased for good.
 
 **What the model is told is on trial, what keeps it in bounds is not.** Reminders, overviews and summaries have names, reasons and switches, for all models or for one. Permissions, keys, limits, the record and everything that outlives a crash have none.
 

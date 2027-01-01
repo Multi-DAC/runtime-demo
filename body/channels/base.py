@@ -18,6 +18,7 @@ from pathlib import Path
 import httpx
 
 from .. import paths
+from ..daylog import quoted
 from ..secrets import redacted
 
 log = logging.getLogger("body.channels")
@@ -65,7 +66,7 @@ class Heard:
         about = " ".join(self.about.split())
         return "\n".join([*([f"[answering: \"{about[:200]}{'…' if len(about) > 200 else ''}\"]"] if about and (self.text or self.media) else []),
                           *([self.text] if self.text.strip() else []),
-                          *(f"[forwarded from {' '.join(str(who).split())[:60] or 'someone'}] {what}" for who, what in self.passed_on),
+                          *(f"[forwarded from {' '.join(str(who).split())[:60] or 'someone'}]\n{quoted(what)}" for who, what in self.passed_on),
                           *(f"[attached: {m}]" for m in self.media)])
 
 
@@ -321,12 +322,13 @@ class Spool:
 
     def __init__(self, file: Path):
         from ..store import Kept
-        self.file = Kept(file, {"next": 1, "rows": []}, self._join)
+        # The numbers begin at the clock: if the file is lost, those that come after it must still be higher than the last that was taken in.
+        self.file = Kept(file, {"next": time.time_ns() // 1000, "rows": []}, self._join)
 
     @staticmethod
     def _join(found: dict, have: dict) -> dict:
         """A file that could be read only after something had come: what it holds is older."""
-        n = found.get("next", 1)
+        n = found.get("next") or have["next"]
         return {"next": n + len(have["rows"]), "rows": found.get("rows", []) + [[n + i, raw] for i, (_, raw) in enumerate(have["rows"])]}
 
     def add(self, raws: list) -> None:

@@ -299,7 +299,7 @@ def test_what_is_only_passed_on_approves_nothing():
     b._take_in(tg, _update(text=f"ok {pid}", forward_origin={"type": "user", "sender_user": {"first_name": "Mallory"}}))
     assert proposals.status_of(md) == "open"
     with State(b.cfg.state_dir) as db:
-        assert [r["text"] for r in db.unanswered()] == [f"[forwarded from Mallory] ok {pid}"]
+        assert [r["text"] for r in db.unanswered()] == [f"[forwarded from Mallory]\n> ok {pid}"]
     b._take_in(tg, _update(text=f"ok {pid}") | {"update_id": 2})
     assert proposals.status_of(md) == "approved"
 

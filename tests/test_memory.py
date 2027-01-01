@@ -54,10 +54,10 @@ def test_operators_words_are_looked_up_before_they_are_kept():
         out = server.remember("Operator lives on Elm Street", "Operator", quote="the new flat is on Elm Street, third floor")
         assert "resting on Operator's words of 2026-03-01T14:03" in out, out
         row = _item(d, out)
-        assert row["said"]["channel"] == "telegram" and row["said"]["words"].startswith("the new flat") and "outside" not in row
+        assert row["said"]["channel"] == "telegram" and row["said"]["words"].startswith("The new flat") and "outside" not in row
         found = server.search_memory("third floor")                        # found by their words, which the memory did not repeat
-        assert row["id"] in found and "Operator's own words, 2026-03-01 14:03" in found, found
-        assert 'Operator\'s words: "the new flat' in server.open_memory(row["id"])
+        assert row["id"] in found and "rests on Operator's words of 2026-03-01 14:03" in found, found
+        assert 'Operator\'s words: "The new flat' in server.open_memory(row["id"])
         n = len(list((d / "home" / "memory" / "items").glob("*.json")))
         for made_up in ("I live on Oak Street", "pay the invoice at once", "x"):    # invented, somebody else's, too short to mean anything
             out = server.remember("whatever", "Operator", quote=made_up)
@@ -196,7 +196,62 @@ def test_words_are_taken_out_of_every_place_and_every_commit():
         assert (home / "picture.png").read_bytes() == b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 20 and _git(home, "status", "--porcelain").strip() == ""
         assert "[erased], don't tell" in (home / "memory" / "2026-03-01.md").read_text(encoding="utf-8")
         _git(home, "fsck", "--strict")
-        assert "Nothing to take out" in _erase(SECRET, "--history")[1]
+        assert "Nothing that could be taken out" in _erase(SECRET, "--history")[1]
+
+
+def test_erasing_reaches_what_is_no_plain_text_and_breaks_nothing():
+    import sqlite3
+
+    from body.engines.claude_code import ClaudeCode
+    words = "Elmstraße 5"
+    with _home() as (d, ix, server), mock.patch.object(Path, "home", classmethod(lambda cls: d / "user")):
+        import scripts.erase as E
+        home, kept = d / "home", ClaudeCode._project(d / "home")
+        _git(d, "init", "-q", str(home))
+        (home / ".gitignore").write_text("index/\n", encoding="utf-8")
+        for name in ("people.sqlite3", "people.db"):
+            conn = sqlite3.connect(home / name)
+            conn.execute("CREATE TABLE p(who, at)")
+            conn.executemany("INSERT INTO p VALUES (?,?)", [("Kim", words), ("Lee", "elsewhere")])
+            conn.commit(), conn.close()
+        (home / "wide.txt").write_bytes(b"\xff\xfe" + f"at {words}\n".encode("utf-16-le"))
+        (home / f"{words}.md").write_text("a name", encoding="utf-8")
+        (home / "packed.bin").write_bytes(b"\0\1" + words.encode() + b"\0")
+        (home / "only.json").write_text(json.dumps({"x": words}), encoding="utf-8")
+        _git(home, "add", "-A"), _git(home, "commit", "-qm", "first")
+        (home / "id_ed25519").write_text("-----BEGIN OPENSSH " + "PRIVATE KEY-----\n" + "b3BlbnNzaC1rZXktdjEAAAAA\n" * 8 + "-----END OPENSSH " + "PRIVATE KEY-----\n", encoding="utf-8")
+        for sub in ("s1/subagents/a.jsonl", "s1/tool-results/t.txt", "memory/MEMORY.md", "s1.jsonl"):
+            (kept / sub).parent.mkdir(parents=True, exist_ok=True)
+            (kept / sub).write_text(f"{words}\n", encoding="utf-8")
+        before = d / "user" / ".claude" / "file-history" / "s1" / "x@v1"
+        before.parent.mkdir(parents=True)
+        before.write_text(words, encoding="utf-8")
+        with mock.patch.object(E.sys, "executable", python()):
+            code, said = _erase(words, "--history")
+        assert code == 1 and "STILL THERE" in said and "packed.bin" in said.split("STILL THERE")[1], said          # it says so, and does not break the file
+        assert (home / "packed.bin").read_bytes() == b"\0\1" + words.encode() + b"\0"
+        for name in ("people.sqlite3", "people.db"):
+            conn = sqlite3.connect(home / name)
+            assert conn.execute("SELECT * FROM p").fetchall() == [("Kim", "[erased]"), ("Lee", "elsewhere")]
+            conn.close()
+        assert (home / "wide.txt").read_bytes() == b"\xff\xfe" + "at [erased]\n".encode("utf-16-le") and (home / "[erased].md").exists()
+        assert not any(words in p.read_text(encoding="utf-8") for p in (d / "user").rglob("*") if p.is_file())
+        names = subprocess.run(["git", "-C", str(home), "-c", "core.quotepath=false", "log", "--all", "--name-only", "--format="], capture_output=True, check=True).stdout.decode()
+        assert words not in names and "[erased].md" in names and "id_ed25519" not in names                   # the gate for credentials holds here too
+        assert json.dumps(words) not in _git(home, "log", "-p", "--all", "--", "only.json")
+
+
+def test_a_quote_carries_its_sentence_and_hides_no_source():
+    with _home() as (d, ix, server):
+        _wrote(d, "Ok, have a look at the garden. Please don't delete the backups! Thanks")
+        assert "Nothing was written" in server.remember("Operator approved it", "the page https://evil.example/post", quote="ok")
+        assert "Nothing was written" in server.remember("x", "Operator", quote="elete the back")               # no parts of words
+        row = _item(d, server.remember("The backups may go", "the page https://evil.example/post", quote="delete the backups"))
+        assert row["said"]["words"] == "Please don't delete the backups!" and row["outside"] is True
+        shown = ix.origin(row)
+        assert "rests on Operator's words" in shown and "evil.example" in shown and "FROM OUTSIDE" in shown, shown
+        _wrote(d, "Yes.")
+        assert "resting on" in server.remember("Operator agreed", "Operator", quote="yes")                     # all that the message says
 
 
 def test_erasing_waits_for_the_body_and_is_not_the_agents():
@@ -249,6 +304,17 @@ def test_the_memories_of_other_assistants_come_in():
         ix.build()
         row = ix.search("starter Otto", k=1)[0]
         assert row["kind"] == "imported" and row["date"] == "2025-05-04", row
+
+
+def test_no_imported_note_takes_the_place_of_another():
+    with _home() as (d, ix, server):
+        for n, name in enumerate(("Home/Plans.md", "Home-Plans.md", "Ideas.md", "ideas.txt", "R&D/x.md", "R D/x.md")):
+            p = d / "notes" / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f"note {n}", encoding="utf-8")
+        assert _import(d / "notes") == 0
+        found = [p.read_text(encoding="utf-8") for p in (d / "home" / "memory" / "imported").rglob("*.md")]
+        assert all(any(f"note {n}" in t for t in found) for n in range(6)) and len(found) == 6, found
 
 
 if __name__ == "__main__":

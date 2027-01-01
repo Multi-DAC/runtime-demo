@@ -20,7 +20,10 @@ from .base import Channel, Heard, Refused, Trouble
 
 LOOK_S = 30
 MAX_MAIL = 35 * 2 ** 20
-QUOTE = re.compile(r"^(>|On .{5,200} wrote:\s*$|-{3,} ?Original Message|_{10,}\s*$|From: .+@)", re.M)
+FORWARDS = re.compile(r"^(-{3,} ?Forwarded message.*|Begin forwarded message:\s*)$", re.M | re.I)
+OTHERS = re.compile(r"^(-{3,} ?(Original Message|Forwarded message).*|Begin forwarded message:\s*|_{10,}\s*|From: .+@.*)$", re.M | re.I)      # from here on all is somebody else's
+WROTE = re.compile(r"^(On|Am) [^\n]{5,200}(\n[^\n]{0,100})? ?(wrote|schrieb[^\n]{0,100}):\s*$", re.M)
+ANSWER = re.compile(r"(?i)(re|aw|sv|antw)\s*:")
 
 
 class Email(Channel):
@@ -47,9 +50,10 @@ class Email(Channel):
 
     def learn(self, raw) -> dict[str, str]:
         """Who the provider signs its findings as, which no one could be asked for."""
-        by, found = _findings(raw[1])
-        if not found:
-            raise Trouble("this mail provider doesn't say whether a sender is who they claim to be, so anyone could write to the agent as you; use another")
+        by, _ = _findings(raw[1])
+        if not by or not self._vouched(raw[1], by):
+            raise Trouble("the agent's mail provider doesn't say of this mail that your domain vouches for it (dmarc=pass), so anyone could write to the "
+                          "agent as you; use another provider for it, or write from another address of yours")
         return {"EMAIL_TRUSTS": by}
 
     # ---------------------------------------------------------------- inbound
@@ -107,10 +111,12 @@ class Email(Channel):
         me = self.have["EMAIL_OPERATOR"].lower()
         if [_address(str(v)) for v in m.get_all("From") or []] != [me] or str(m.get("Auto-Submitted") or "no").strip().lower() != "no":
             return False
-        by, found = _findings(raw[1])
-        at, trusts = me.rpartition("@")[2], self.have.get("EMAIL_TRUSTS", "").lower()
-        if not trusts:                                   # the setup, which is about to learn it
-            return True
+        trusts = self.have.get("EMAIL_TRUSTS", "").lower()
+        return not trusts or self._vouched(raw[1], trusts)          # none yet: the setup, which is about to learn it
+
+    def _vouched(self, head: bytes, trusts: str) -> bool:
+        by, found = _findings(head)
+        at = self.have["EMAIL_OPERATOR"].lower().rpartition("@")[2]
         return by == trusts and found.get("dmarc") == "pass" and f".{at}".endswith("." + found.get("header.from", at))
 
     def read(self, raw) -> Heard | None:
@@ -124,15 +130,17 @@ class Email(Channel):
         self.last = (ref, subject)
         if whole is None:
             return Heard(ref=ref, text=f"(a mail, “{subject}”, that is too large to fetch)", proven=False)
-        text, about = _words(m)
-        if subject and not re.match(r"(?i)(re|aw|sv|antw)\s*:", subject):
+        text, about, passed_on = _words(m)
+        if subject and not ANSWER.match(subject) and not (passed_on and re.match(r"(?i)(fwd?|wg)\s*:", subject)):
             text = f"{subject}\n\n{text}".strip()
         media = []
         for part in m.iter_attachments():
             data = part.get_payload(decode=True)
             if data:
                 media.append(self.take_file("file", lambda d=data: iter([d]), part.get_filename(), spoken=part.get_content_maintype() == "audio"))
-        return Heard(ref=ref, text=text, media=media, about=about, proven=False)
+        if not (text or passed_on or media):             # it is theirs, so it is never passed over in silence
+            text = f"(a mail, “{subject}”, in which nothing but a quotation of an earlier one could be found)"
+        return Heard(ref=ref, text=text, media=media, about=about, passed_on=passed_on, proven=False)
 
     # ---------------------------------------------------------------- outbound
     def _post(self) -> smtplib.SMTP:
@@ -206,18 +214,40 @@ def _findings(head: bytes) -> tuple[str, dict[str, str]]:
     return by.split(" ")[0].strip().lower(), found
 
 
-def _words(m) -> tuple[str, str]:
-    """(what is newly written in it, what it answers)."""
+def _words(m) -> tuple[str, str, list[tuple[str, str]]]:
+    """(what is newly written in it, what it answers, what it passes on: whose, and what)."""
     part = m.get_body(preferencelist=("plain", "html"))
     if part is None:
-        return "", ""
+        return "", "", []
     text = part.get_content()
     if part.get_content_subtype() == "html":
-        text = re.sub(r"(?is)<(style|script|head).*?</\1>|<blockquote.*", "", text)
+        text = re.sub(r"(?is)<(style|script|head)\b.*?</\1>", "", text)
+        text = re.sub(r"(?i)<blockquote\b[^>]*>", "\n\x01\n", re.sub(r"(?i)</blockquote>", "\n\x02\n", text))
         text = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"(?i)<br\s*/?>|</(p|div|li|tr|h\d)>", "\n", text)))
+        text = _marked(text)
     text = text.replace("\r\n", "\n")
-    cut = QUOTE.search(text)
-    new, old = (text[:cut.start()], text[cut.start():]) if cut else (text, "")
-    new = re.split(r"(?m)^-- $", new)[0]
-    old = "\n".join(ln.lstrip("> ") for ln in old.splitlines() if ln.startswith(">"))
-    return re.sub(r"\n{3,}", "\n\n", new).strip(), old.strip()
+    text, cut, rest = (text[:c.start()], c, text[c.start():]) if (c := OTHERS.search(text)) else (text, None, "")
+    for w in reversed(list(WROTE.finditer(text))):       # "… wrote:" belongs to the quotation under it, or to all that follows when nothing there is marked
+        after = text[w.end():].lstrip()
+        if after.startswith(">") or not after:
+            text = text[:w.start()] + text[w.end():]
+        else:
+            text, cut, rest = text[:w.start()], w, text[w.end():] + rest
+    new = "\n".join(ln for ln in text.split("\n") if not ln.startswith(">"))
+    old = "\n".join(ln.lstrip("> ") for ln in text.split("\n") if ln.startswith(">")).strip()
+    new = re.sub(r"\n{3,}", "\n\n", re.split(r"(?m)^-- $", new)[0]).strip()
+    if cut and (FORWARDS.match(cut.group()) or not new):          # a mail passed on, or an answer in which the two can't be told apart
+        sender = re.search(r"(?m)^\W*(?:From|Von):\W*(.+)$", rest)
+        return new, old, [(sender.group(1).strip("* ") if sender else "the mail it answers", rest[len(cut.group()) if rest.startswith(cut.group()) else 0:].strip())]
+    return new, old or rest.strip(), []
+
+
+def _marked(text: str) -> str:
+    """The quotations of a web page's kind marked as those of a plain mail are."""
+    deep, out = 0, []
+    for ln in text.split("\n"):
+        if ln.strip() in ("\x01", "\x02"):
+            deep = max(0, deep + (1 if ln.strip() == "\x01" else -1))
+        else:
+            out.append("> " * deep + ln)
+    return "\n".join(out)

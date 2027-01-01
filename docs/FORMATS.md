@@ -47,7 +47,7 @@ Free text, kept short, written by the agent as a session closes, for the one tha
 These are the fields that are read; the tool writes a few more for older readers.
 
 - `learned_from` is required: who or what it came from, naming the nearest source too.
-- `said` is there when it rests on words of Operator's: the words, and the message they were found in. Only the body writes it, after it has looked them up.
+- `said` is there when it rests on words of Operator's: the whole sentence, and the message it was found in. Only the body writes it, after it has looked them up. What the memory says is still the agent's, so both are shown.
 - `outside` marks what came from where a stranger could have put it. It is shown with the memory, and such a memory never comes back by itself as a reminder.
 - `holds_until` is the last day on which it is expected to be true.
 - `supersedes` lists what it corrects. The old item stays, labelled, and a search `as_of` an earlier day still finds it as it was then.
