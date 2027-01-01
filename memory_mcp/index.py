@@ -525,6 +525,7 @@ FUSE_N = 100   # each side's top N enters the fusion
 RRF_K = 60
 POOL = 60              # of what both found, as many go to the second model, if there is one
 PASSAGE, BEFORE = 2200, 300        # characters that it reads of each, and of what stands before it
+TALKS = ("daily", "telegram", "session")       # where the entry before belongs to the same talk
 
 
 def _embed():
@@ -650,7 +651,7 @@ def _passage(r: dict, conn) -> str:
     """What the second model reads of an entry: its day, and the end of what was said just before it."""
     text = conn.execute("SELECT text FROM docs WHERE id=?", (r["id"],)).fetchone()[0]
     before = ""
-    if r["source"] in ("daily", "telegram", "session"):
+    if r["source"] in TALKS:
         prev = conn.execute("SELECT text, kind FROM docs WHERE id=? AND source=? AND date IS ?", (r["id"] - 1, r["source"], r["date"])).fetchone()
         before = f"(before: {prev['text'][-BEFORE:]})\n" if prev else ""
     return f"[{r['date'] or ''}]\n{before}{text}"[:PASSAGE]

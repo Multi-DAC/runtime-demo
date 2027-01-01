@@ -90,6 +90,48 @@ def test_a_mind_without_a_cli_reads_writes_and_goes_on_the_next_time():
             assert set(filter(None, s.fake.keys)) == {"sk-secret-4711" if provider == "anthropic" else "Bearer sk-secret-4711"}
 
 
+def _pictures(q):
+    kind = "image" if "system" in q else "image_url"
+    return [json.dumps(b) for m in q["messages"] if isinstance(m["content"], list) for b in m["content"] if b["type"] == kind]
+
+
+def test_a_picture_is_shown_to_a_mind_that_can_see():
+    import base64
+    small, huge = b"\x89PNG\r\n\x1a\n" + b"small one", b"\x89PNG\r\n\x1a\nx" + b"HUGE"
+    look = {"calls": [("Read", {"file_path": "a.png"}), ("Read", {"file_path": "memory/handoff.md"})]}
+    for provider, more in BOTH:
+        with _body(look, {"text": "a cat"}, {"text": "still a cat"}, {"calls": [("Read", {"file_path": "b.png"})]}, {"text": "too large"}, provider=provider, **more) as s:
+            (s.home / "a.png").write_bytes(small)
+            (s.home / "b.png").write_bytes(huge)
+            assert _say(s).text == "a cat"
+            seen = _pictures(s.fake.asked[1])
+            assert len(seen) == 1 and base64.b64encode(small).decode() in seen[0] and "the picture follows" in _results(s.fake.asked[1])[0]
+            (s.home / "a.png").unlink()                            # the conversation keeps what it had
+            assert _say(s, "and now?").text == "still a cat" and _pictures(s.fake.asked[2]) == seen
+            assert _say(s, "look at b").text == "too large"
+            assert _pictures(s.fake.asked[-1]) == seen and "would not take" in json.dumps(s.fake.asked[-1])      # and the first is still there
+        with _body(look, {"text": "I can't see"}, provider=provider, model="blind", models=[{"id": "blind", "context_length": 200_000}], **more) as s:
+            (s.home / "a.png").write_bytes(small)
+            assert _say(s).text == "I can't see"
+            assert not _pictures(s.fake.asked[-1]) and "can't see any" in json.dumps(s.fake.asked[-1])
+
+
+def test_a_helper_looks_and_answers_and_can_do_nothing_else():
+    ask = {"calls": [("Helper", {"question": "What is the word in memory/long.txt?"})]}
+    for provider, more in BOTH:
+        with _body(ask, {"calls": [("Read", {"file_path": "memory/long.txt"}), ("Write", {"file_path": "x.txt", "content": "no"}),
+                                   ("Read", {"file_path": "AGENTS.md"}), ("Helper", {"question": "deeper"})]},
+                   {"text": "It is QUINCE, in memory/long.txt line 1."}, {"text": "QUINCE"}, provider=provider, **more) as s:
+            (s.home / "memory" / "long.txt").write_text("QUINCE and much more\n", encoding="utf-8")
+            assert _say(s).text == "QUINCE"
+            inner, last = s.fake.asked[1], s.fake.asked[3]
+            tools = [t.get("name") or t["function"]["name"] for t in inner["tools"]]
+            assert sorted(tools) == ["Glob", "Grep", "Read", "WebFetch"] and "TANGERINE" not in _texts(inner)      # nothing of the agent's own
+            said = _results(s.fake.asked[2])
+            assert "QUINCE" in said[0] and all("there is no tool called" in x for x in (said[1], said[3])) and not (s.home / "x.txt").exists()
+            assert _results(last) == ["It is QUINCE, in memory/long.txt line 1."] and "much more" not in json.dumps(last)
+
+
 def test_the_guard_is_asked_and_what_it_refuses_is_not_done():
     with _body({"calls": [("Write", {"file_path": "AGENTS.md", "content": "no"}), ("Bash", {"command": "rm -rf memory"}),
                           ("Edit", {"file_path": "memory/../AGENTS.md", "old_string": "MARIGOLD", "new_string": "no"}),

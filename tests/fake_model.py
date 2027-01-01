@@ -80,6 +80,14 @@ def _pieces(s, n=7):
     return [s[i:i + n] for i in range(0, len(s), n)] or [""]
 
 
+def _eyes(q, kind):
+    """What a mind without them says of a picture, and what any says of one that is too large."""
+    there = [b for m in q["messages"] if isinstance(m["content"], list) for b in m["content"] if b["type"] == kind]
+    if there and "blind" in q["model"]:
+        return "messages.3.content: this model does not support image input"
+    return "image dimensions exceed the largest allowed" if any("SFVHRQ" in json.dumps(b) for b in there) else ""        # HUGE, in base64
+
+
 class _Chat:
     @staticmethod
     def wrong(q, signs):
@@ -87,6 +95,8 @@ class _Chat:
             return "Unrecognized request argument supplied: reasoning_effort"
         if q["messages"][0]["role"] != "system":
             return "no system message"
+        if why := _eyes(q, "image_url"):
+            return why
         due = []
         for m in q["messages"]:
             if m["role"] == "tool":
@@ -134,6 +144,8 @@ def _sign(q, k, j):
 class _Messages:
     @staticmethod
     def wrong(q, signs):
+        if why := _eyes(q, "image"):
+            return why
         due = []
         for k, m in enumerate(q["messages"]):
             kinds = [b["type"] for b in m["content"]]
