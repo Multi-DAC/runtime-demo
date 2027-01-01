@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent</title>
+<link rel="stylesheet" href="/page.css">
+</head>
+<body>
+<form id="enter" hidden>
+  <h1>Agent</h1>
+  <label for="passphrase">The passphrase from the setup</label>
+  <input id="passphrase" type="password" autocomplete="current-password" required>
+  <button>Enter</button>
+  <p id="wrong" role="alert"></p>
+</form>
+<div id="inside" hidden>
+  <header>
+    <nav aria-label="Sections">
+      <button data-tab="chat" aria-current="page">Chat</button>
+      <button data-tab="proposals">Proposals <span id="waiting"></span></button>
+      <button data-tab="plan">Plan</button>
+      <button data-tab="memory">Memory</button>
+    </nav>
+    <span id="busy" role="status"></span>
+    <button id="leave" class="quiet">Sign out</button>
+  </header>
+  <main>
+    <section id="chat">
+      <ol id="rows" aria-live="polite"></ol>
+      <form id="say">
+        <textarea id="words" rows="2" aria-label="Your message" placeholder="Write to the agent. Enter sends, Shift+Enter makes a new line."></textarea>
+        <label class="button quiet" for="file">Attach</label><input id="file" type="file">
+        <button>Send</button>
+      </form>
+      <p id="trouble" role="alert"></p>
+    </section>
+    <section id="proposals" hidden><div id="list"></div><article id="one"></article></section>
+    <section id="plan" hidden></section>
+    <section id="memory" hidden>
+      <form id="look"><input id="query" type="search" aria-label="What to look for" placeholder="What does it remember about …"><button>Look</button></form>
+      <div id="found"></div>
+    </section>
+  </main>
+</div>
+<script src="/page.js"></script>
+</body>
+</html>
