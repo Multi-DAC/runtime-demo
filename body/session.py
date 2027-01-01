@@ -90,9 +90,9 @@ class Session:
         """Run one turn in the persistent session. Raises CapError / OutageError / BreathError."""
         self.ensure()
         model = model or self.cfg.self_model
-        effort = effort or (self.cfg.effort_conversation if kind == "telegram" else self.cfg.effort_drive)
+        effort = effort or (self.cfg.effort_conversation if kind == "conversation" else self.cfg.effort_drive)
         if timeout is None:
-            timeout = self.cfg.breath_timeout_conversation if kind == "telegram" else self.cfg.breath_timeout_drive
+            timeout = self.cfg.breath_timeout_conversation if kind == "conversation" else self.cfg.breath_timeout_drive
 
         def attempt(resume: bool) -> Result:
             if not resume and self.engine.can.names_sessions:

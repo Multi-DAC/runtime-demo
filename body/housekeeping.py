@@ -150,13 +150,11 @@ def monthly_summary(cfg: Config, month: date | None = None) -> str:
 def proposals_digest(cfg: Config) -> str:
     """One message to Operator listing proposals still waiting. No model involved."""
     from .proposals import digest_text
-    from .telegram import Telegram
+    from .channels import Channels
     text = digest_text(cfg.home)
     if not text:
         return "nothing waiting on Operator"
-    if not (cfg.telegram_token and cfg.telegram_chat_id):
-        return "waiting proposals exist but Telegram is not configured"
-    ok, detail = Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir).send(text)
+    ok, detail = Channels(cfg).send(text)
     return f"digest sent ({detail})" if ok else f"digest NOT sent: {detail}"
 
 

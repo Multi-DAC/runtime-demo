@@ -18,9 +18,11 @@ sys.path[:0] = [str(RUNTIME), str(RUNTIME / "hooks"), str(RUNTIME / "tests")]
 from body import apply, approvals, engines, paths, proposals, secrets, sync  # noqa: E402
 from body.machine import GIT  # noqa: E402
 from body.secrets import redacted  # noqa: E402
-from body.telegram import Telegram, _file_name  # noqa: E402
+from body.channels.base import file_name  # noqa: E402
+from body.channels.telegram import Telegram  # noqa: E402
 
 TOKEN = "123456789:" + "AAbbCCddEEffGGhhIIjjKKllMMnnOOppQQr"
+TG = {"TELEGRAM_BOT_TOKEN": TOKEN, "TELEGRAM_CHAT_ID": "42"}
 
 
 def _runtime() -> Path:
@@ -42,11 +44,11 @@ def _proposed(text: str = "new\n", sent: bool = True):
     f.parent.mkdir(parents=True)
     f.write_text(text, encoding="utf-8")
     if sent:                                     # as propose(from_workshop=True) does
-        approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda _: 1, "x")
+        approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda *_: ("telegram", 1), "x")
     said = []
 
     def go():
-        return apply.apply_approved(cfg, test_cmd=[sys.executable, "-c", "pass"], tell=lambda t: said.append(t) or len(said))
+        return apply.apply_approved(cfg, test_cmd=[sys.executable, "-c", "pass"], tell=lambda t, answers: said.append(t) or ("telegram", len(said)))
     return cfg, pid, md, f, said, go
 
 
@@ -76,21 +78,21 @@ def test_files_that_change_after_they_were_sent_need_a_second_ok():
     (f.parent / "more.py").write_text("x\n", encoding="utf-8")
     [(got, outcome)], _ = proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
     assert outcome.startswith(approvals.NOT_YET) and "have changed" in outcome and proposals.status_of(md) == "open" and go() == []
-    approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda t: said.append(t) or 7, "again")
+    approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda t, answers: said.append(t) or ("telegram", 7), "again")
     assert "hooks/more.py" in said[-1]
     assert proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)[0] == [(pid, "approved")] and go()[0][1]
 
 
 def test_an_ok_covers_only_files_that_operator_was_told_of():
     cfg, pid, md, f, said, go = _proposed(sent=False)
-    approvals.tell(cfg.state_dir, pid, md.parent / "none-yet", lambda _: 1, "x")         # propose() sent it before its files were there
+    approvals.tell(cfg.state_dir, pid, md.parent / "none-yet", lambda *_: ("telegram", 1), "x")         # propose() sent it before its files were there
     [(_, outcome)], _ = proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
     assert "had not been told" in outcome and go() == []
     # a yes that was on its way before the files were named is for something else, and what did not arrive has told nobody
-    assert not approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda t: None, "x")
-    assert "had not been told" in proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir, 21)[0][0][1]
-    assert approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda t: said.append(t) or 22, "x") and "hooks/guard.py" in said[-1]
-    assert "came before" in proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir, 21)[0][0][1] and go() == []
+    assert not approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda t, answers: None, "x")
+    assert "had not been told" in proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir, ("telegram", 21))[0][0][1]
+    assert approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda t, answers: said.append(t) or ("telegram", 22), "x") and "hooks/guard.py" in said[-1]
+    assert "came before" in proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir, ("telegram", 21))[0][0][1] and go() == []
     assert proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)[0] == [(pid, "approved")] and go()[0][1]
 
 
@@ -100,7 +102,7 @@ def test_a_yes_that_does_not_say_which_counts_only_while_one_waits():
         other, md2 = proposals.create(cfg.home, "Another", "x")
         (md2.parent / other / "docs").mkdir(parents=True)
         (md2.parent / other / "docs" / "x.md").write_text("x\n", encoding="utf-8")
-        approvals.tell(cfg.state_dir, other, md2.parent / other, lambda _: 2, "x")
+        approvals.tell(cfg.state_dir, other, md2.parent / other, lambda t, answers: ("telegram", 2), "x")
         proposals.settle_all(cfg.home, f"later {pid}", cfg.state_dir)               # put off, and so not what they mean
         got, _ = proposals.settle_all(cfg.home, yes, cfg.state_dir)
         assert {p for p, _ in got} == {pid, other} and all(o.startswith(approvals.NOT_YET) and "didn't say which" in o for _, o in got) and go() == [], (yes, got)
@@ -148,7 +150,7 @@ def test_only_what_was_approved_is_committed():
 def test_every_file_is_named_however_long_the_proposal_and_a_folder_that_lay_there_is_not_taken():
     from memory_mcp import server
     cfg, *_ = _proposed()
-    cfg, sent = replace(cfg, telegram_token=TOKEN, telegram_chat_id="42"), []
+    cfg, sent = replace(cfg, channels={"telegram": TG}), []
     lay = cfg.home / "proposals" / "runtime" / f"{__import__('datetime').datetime.now():%m%d}-a-small-note" / "hooks"
     lay.mkdir(parents=True)
     (lay / "guard.py").write_text("bad\n", encoding="utf-8")
@@ -161,7 +163,7 @@ def test_every_file_is_named_however_long_the_proposal_and_a_folder_that_lay_the
         (files / "hooks" / "guard.py").write_text("new", encoding="utf-8")
         diff.write_text("", encoding="utf-8")
         return {"files": ["docs/0.md"], "deleted": [], "behind": [], "tests": "1 passed", "replaces": {}}
-    with mock.patch("body.config.load", lambda: cfg), mock.patch.object(Telegram, "tell", lambda self, t: sent.append(t) or len(sent)), \
+    with mock.patch("body.config.load", lambda: cfg), mock.patch.object(Telegram, "tell", lambda self, t, answers=(): sent.append(t) or len(sent)), \
             mock.patch("body.workshop.package", package), mock.patch("body.daylog.append"):
         said = server.propose("A small note", "x" * 900)
         assert "-a-small-note-2" in said and "carries no files" in sent[0] and "hooks" not in sent[0], (said, sent)
@@ -192,7 +194,7 @@ def test_the_note_of_what_a_proposal_replaces_is_part_of_what_was_approved():
     cfg, pid, md, f, said, go = _proposed(sent=False)
     note = md.parent / pid / apply.REPLACES
     note.write_text('{"hooks/guard.py": "0000"}', encoding="utf-8")
-    approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda _: 1, "x")
+    approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda *_: ("telegram", 1), "x")
     proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
     note.unlink()
     assert go() == [] and len(said) == 1
@@ -240,17 +242,17 @@ def test_a_proposal_cannot_carry_a_link():
     cfg, pid, md, f, said, go = _proposed()
     f.unlink()
     f.symlink_to("/etc/hostname")
-    approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda _: 1, "x")
+    approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda *_: ("telegram", 1), "x")
     proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
     assert "link" in go()[0][2] and (cfg.runtime / "hooks" / "guard.py").read_text() == "old\n"
 
 
 # ------------------------------------------------------------------ Telegram
 def _tg(answers=None):
-    tg = Telegram(TOKEN, "42", Path(tempfile.mkdtemp()), whisper_model=None)
+    tg = Telegram(TG, Path(tempfile.mkdtemp()), whisper_model=None)
     tg.asked = []
 
-    def call(method, **params):
+    def call(method, timeout=None, **params):
         tg.asked.append(method)
         return {"file_path": "documents/file_1.txt"}
     tg._call = call
@@ -267,15 +269,15 @@ def test_nobody_but_operator_is_heard_and_nothing_of_theirs_is_fetched():
     doc = {"document": {"file_id": "f", "file_name": "x.txt"}}
     for u in (_update(7, 7, text="ok 0101-x"), _update(7, 7, **doc), _update(42, 7, text="ok 0101-x"), _update(-42, 42, "group", text="hi"),
               _update(42, 42, "supergroup", **doc), {"update_id": 1, "message": {"message_id": 1}}, {"update_id": 1}):
-        assert tg.normalize(u) is None, u
+        assert tg.read(u) is None, u
     assert tg.asked == []
-    assert tg.normalize(_update(text="hi"))["text"] == "hi"
+    assert tg.read(_update(text="hi")).text == "hi"
 
 
 def test_a_file_cannot_choose_where_it_is_saved():
     for sent, safe in (("../../body/main.py", "main.py"), ("..\\..\\x.bat", "x.bat"), ("C:\\Windows\\a.txt", "a.txt"), ("..", ""), ("", ""), (None, ""),
                        ("a\nb:c.txt", "a_b_c.txt"), ("CON.txt", "_CON.txt"), (".env", "env"), ("x" * 300 + ".pdf", "x" * 100 + ".pdf")):
-        assert _file_name(sent) == safe, (sent, _file_name(sent))
+        assert file_name(sent) == safe, (sent, file_name(sent))
     tg = _tg()
 
     class Answer:
@@ -284,7 +286,7 @@ def test_a_file_cannot_choose_where_it_is_saved():
         def raise_for_status(self): pass
         def iter_bytes(self): yield b"x"
     tg.client = mock.Mock(stream=lambda *a, **k: Answer())
-    got = [Path(tg.normalize(_update(document={"file_id": "f", "file_name": "../../../note.txt"}))["media"][0]) for _ in range(2)]
+    got = [Path(tg.read(_update(document={"file_id": "f", "file_name": "../../../note.txt"})).media[0]) for _ in range(2)]
     assert [p.name for p in got] == ["note.txt", "note_2.txt"] and all(p.is_relative_to(tg.state_dir) for p in got), got
 
 
@@ -292,16 +294,13 @@ def test_what_is_only_passed_on_approves_nothing():
     from test_body import _FakeTg, _fake_body
     from body.state import State
     b = _fake_body()
-    b.cfg = replace(b.cfg, telegram_chat_id="42")
-    real = _tg()
-    b.tg = _FakeTg()
-    b.tg.normalize = real.normalize
+    b.channels, tg = _FakeTg(), _tg()
     pid, md = proposals.create(b.cfg.home, "First", "x")
-    b._take_in(_update(text=f"ok {pid}", forward_origin={"type": "user", "sender_user": {"first_name": "Mallory"}}))
+    b._take_in(tg, _update(text=f"ok {pid}", forward_origin={"type": "user", "sender_user": {"first_name": "Mallory"}}))
     assert proposals.status_of(md) == "open"
     with State(b.cfg.state_dir) as db:
         assert [r["text"] for r in db.unanswered()] == [f"[forwarded from Mallory] ok {pid}"]
-    b._take_in(_update(text=f"ok {pid}") | {"update_id": 2})
+    b._take_in(tg, _update(text=f"ok {pid}") | {"update_id": 2})
     assert proposals.status_of(md) == "approved"
 
 
@@ -574,14 +573,14 @@ def test_the_projects_own_files_pass_the_gate():
 
 def test_keys_are_not_sent_as_a_file_and_not_given_to_the_mind():
     from body.engines import base
-    from body.telegram import Telegram
+    from body.channels.telegram import Telegram
     from test_engines import _cfg
     d = Path(tempfile.mkdtemp())
     (d / "k.env").write_text(f"TELEGRAM_BOT_TOKEN={TOKEN}\n", encoding="utf-8")
     (d / ".env").write_text(f"TELEGRAM_CHAT_ID=42\nAGENT_KEYS_FILE={(d / 'k.env').as_posix()}\n", encoding="utf-8")
     with mock.patch.object(paths, "ENV_FILE", d / ".env"), mock.patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": TOKEN}):
         paths._dotenv.cache_clear()
-        t = Telegram(TOKEN, "42", d)
+        t = Telegram(TG, d)
         t.client = None                    # anything that is sent would fail here
         for name in ("k.env", ".env"):
             went, why = t.send_file(d / name)
@@ -1048,7 +1047,7 @@ def test_who_is_listened_to_is_what_the_env_file_says():
     (d / ".env").write_text("TELEGRAM_CHAT_ID=42\n", encoding="utf-8")
     with mock.patch.object(paths, "ENV_FILE", d / ".env"), mock.patch.dict(os.environ, {"TELEGRAM_CHAT_ID": "666", "AGENT_MAY_PASS_ON_APPROVALS": "1"}):
         paths._dotenv.cache_clear()
-        assert load().telegram_chat_id == "42" and paths.ruled("AGENT_MAY_PASS_ON_APPROVALS", "0") == "0"
+        assert load().channels["telegram"]["TELEGRAM_CHAT_ID"] == "42" and paths.ruled("AGENT_MAY_PASS_ON_APPROVALS", "0") == "0"
     paths._dotenv.cache_clear()
     with mock.patch.dict(os.environ, {"AGENT_MAY_PASS_ON_APPROVALS": "1"}):
         assert paths.ruled("AGENT_MAY_PASS_ON_APPROVALS", "0") == "1"           # there is no such file

@@ -202,9 +202,9 @@ def _said(uid, text, chat=42, kind="private"):
 
 
 def _telegram(bot, *typed, **given):
-    from body.telegram import Telegram
-    with mock.patch.object(Telegram, "_call", lambda tg, m, **p: bot.call(tg, m, **p)), _typing(*typed), \
-            mock.patch.object(Telegram, "send", lambda tg, text, chat_id=None: bot.sent.append((chat_id, text)) or (True, "")), \
+    from body.channels.telegram import Telegram
+    with mock.patch.object(Telegram, "_call", lambda tg, m, within=None, **p: bot.call(tg, m, **p)), _typing(*typed), \
+            mock.patch.object(Telegram, "send", lambda tg, text: bot.sent.append((tg.chat_id, text)) or (True, "")), \
             mock.patch.object(S.getpass, "getpass", lambda q: TOKEN), mock.patch.object(S.secrets, "randbelow", lambda n: 311_111):
         return S.telegram(S.Asker(given), wait_s=2)
 

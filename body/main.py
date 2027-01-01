@@ -1,6 +1,6 @@
 """The body's main loop.
 
-  poller thread: Telegram long-poll -> inbox (persisted before the offset advances)
+  a thread for each channel: what Operator writes -> inbox (persisted before its mark advances)
   main thread:   drain inbox -> due drives -> one breath at a time -> rotate at handoff
 
 Exit codes for scripts/start.py:  0 clean stop · 2 refused (another body holds the lock) · other = crash.
@@ -31,7 +31,8 @@ _BODY = Path(__file__).resolve().parent
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != _BODY]
 sys.path.insert(0, str(RUNTIME))
 
-from body import approvals, daylog, housekeeping, paths, procs, proposals, store, sync  # noqa: E402
+from body import approvals, channels, daylog, housekeeping, paths, procs, proposals, store, sync  # noqa: E402
+from body.channels import Channel, Channels, Heard  # noqa: E402
 from body.config import Config, load  # noqa: E402
 from body.machine import only_mine  # noqa: E402
 from body.midbreath import Mail  # noqa: E402
@@ -42,15 +43,13 @@ from body.secrets import redacted  # noqa: E402
 from body.scheduler import RETRY_AFTER, Drive, Scheduler  # noqa: E402
 from body.session import BreathError, CapError, OutageError, Session, answers  # noqa: E402
 from body.state import State  # noqa: E402
-from body.telegram import Telegram  # noqa: E402
 from memory_mcp import index  # noqa: E402
 
 log = logging.getLogger("body")
-POLL_TIMEOUT = 25
 TAKE_IN_TRIES = 5            # an update that breaks the body this often is passed over, and Operator is told
 NEW_DAY_HOUR = 4          # a session older than today rotates after this hour if no handoff closed it
 CAP_NOTICE_EVERY = timedelta(hours=6)
-INBOUND_NOTICE_EVERY = timedelta(hours=1)   # a flapping webhook must not turn into a stream of alerts
+INBOUND_NOTICE_EVERY = timedelta(hours=1)   # a channel that comes and goes must not turn into a stream of alerts
 UNREAD_NOTICE_S = 60      # a message the running breath has not read by then: one line says it is in a long step
 REPLY_AGAIN_AFTER = (1, 5)  # minutes before a message whose breath failed is tried again; after the last it is closed
 ASK_FROM = 3              # the same breath has met a cap or an outage this often: look whose fault it is (whose_fault)
@@ -58,12 +57,13 @@ APART = (15, 30, 60)      # minutes one waits by itself when that can't be told 
 BROKE_OFF = ("\n\n(A breath for this broke off a moment ago. Whatever it had done stands: check before doing it "
              "again.)")
 STUCK_S = 3600            # between breaths, no step takes this long: the heartbeat stops, and the pilot light starts a new body
-INBOX_SETTLE_S = 3        # a message Telegram split, or a burst, lands within this; read it whole
+INBOX_SETTLE_S = 3        # a message that the sender's app split, or a burst, lands within this; read it whole
+TYPING_S = 4.5            # how often "is typing" is said again while an answer is being written; Telegram shows it for five seconds
 
 
 def setup_logging(state_dir: Path) -> None:
     class Discreet(logging.Formatter):
-        """A failed request's error holds its address, and Telegram's addresses hold the bot's token."""
+        """A failed request's error holds its address, and an address can hold a key, as Telegram's do."""
         def format(self, record):
             return redacted(super().format(record))
     fmt = Discreet("%(asctime)s %(levelname)s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
@@ -112,9 +112,14 @@ def postbox_text(names: list[str]) -> str:
     return f"post box: {len(names)} new ({shown}{more})"
 
 
+def where(rows: list[dict]) -> str:
+    """Where these messages were written, in the channels' own names."""
+    return " and ".join(dict.fromkeys(channels.NAMES.get(m.get("channel") or "", "a message") for m in rows))
+
+
 def compose_inbox_prompt(pending: list[dict], now: datetime) -> tuple[str, str]:
     """One prompt for everything unanswered. Several messages are shown in order with their times."""
-    sender = pending[0]["sender"]
+    sender = f"{where(pending)} from {pending[0]['sender']}"
     if len(pending) == 1:
         m = pending[0]
         late = ""
@@ -123,17 +128,17 @@ def compose_inbox_prompt(pending: list[dict], now: datetime) -> tuple[str, str]:
                 late = f" (received {m['received'][11:16]}, answered late)"
         except ValueError:
             pass
-        return f"{header(now, 'Telegram from ' + sender + late)}\n\n{m['text']}", f"msg {m['update_id']}"
+        return f"{header(now, sender + late)}\n\n{m['text']}", f"msg {m['id']}"
     parts = [f"[{m['received'][11:16]}] {m['text']}" for m in pending]
-    prompt = (f"{header(now, f'Telegram from {sender}, {len(pending)} messages since your last reply')}\n\n"
+    prompt = (f"{header(now, f'{sender}, {len(pending)} messages since your last reply')}\n\n"
               + "\n\n".join(parts))
-    return prompt, f"msgs {pending[0]['update_id']}-{pending[-1]['update_id']}"
+    return prompt, f"msgs {pending[0]['id']}-{pending[-1]['id']}"
 
 
 def compose_mid_breath(rows: list[dict], how_to_answer: str, now: datetime) -> str:
     """What a running breath is handed: Operator's words under a header of their own, then where an answer goes."""
     parts = [r["text"] if len(rows) == 1 else f"[{r['received'][11:16]}] {r['text']}" for r in rows]
-    return (f"{header(now, 'Telegram from ' + rows[0]['sender'] + ', while you are working')}\n\n"
+    return (f"{header(now, f"{where(rows)} from {rows[0]['sender']}, while you are working")}\n\n"
             + "\n\n".join(parts) + f"\n\n{how_to_answer}")
 
 
@@ -156,18 +161,16 @@ class Body:
         self.cfg = cfg
         self.session = Session(cfg)
         self.scheduler = Scheduler([cfg.drives_file, cfg.home / "drives.json"], cfg.state_dir)
-        self.tg = (Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir,
-                            media_dir=cfg.home / "memory" / "telegram" / "media",
-                            whisper_model=cfg.whisper_model)
-                   if cfg.telegram_token and cfg.telegram_chat_id else None)
+        self.channels = Channels(cfg)                # where Operator writes, and is written to
         self.stop = threading.Event()
         self.wake = threading.Event()
         self.last_cap_notice: datetime | None = None
-        self.last_inbound_notice: datetime | None = None
+        self.last_inbound_notice: dict[str, datetime] = {}
         self.owed = self.scheduler.owed              # how each thing that is owed a breath has fared (body/owed.py)
         self.closed: dict[int, str | None] = {}      # done with, and the inbox could not be written yet to say so
         self.last_good = ""                          # when a breath last got through
-        self.settled: tuple[int | None, list, bool] = (None, [], False)      # an update and the verdicts in it, given once
+        self.settled: tuple[tuple | None, list, bool] = (None, [], False)    # a message and the verdicts in it, given once
+        self.taking = threading.Lock()               # the channels are heard at the same time, and taken in one by one
         self.signin_told: str | None = None          # the last line about the sign-in's end, if it could not be written
         self.outage: Outage | None = None            # set while the mind can't be reached (body/outage.py)
         self.outage_told: set[str] | None = None     # the kinds Operator has had a line about; kept over a restart
@@ -214,8 +217,8 @@ class Body:
                         f"alarm. Its parents: {under}. {ours} Nothing has been stopped.")
                 daylog.append("body", text)
                 log.warning(text)
-                if self.tg:   # its own thread: a slow send must not hold the heartbeat (see body/voice.py)
-                    threading.Thread(target=self.tg.send, args=("[body] " + text,), daemon=True).start()
+                # its own thread: a slow send must not hold the heartbeat (see body/voice.py)
+                threading.Thread(target=self.channels.send, args=("[body] " + text,), daemon=True).start()
             for key in [k for k in self.heavy_told if not procs.running(*k)]:
                 del self.heavy_told[key]      # kept while it runs: one hovering at the alarm is reported once
                 daylog.append("body", f"memory: pid {key[0]} has ended")
@@ -241,9 +244,9 @@ class Body:
 
     def _new_messages(self, known: set[int]) -> tuple[list[dict], bool]:
         """Operator's unanswered messages the running breath has not been handed, and whether a burst has finished."""
-        rows = [m for m in self._pending() if m["update_id"] not in known
-                and not self.owed.get(f"message {m['update_id']}").get("alone")       # that one gets a breath of its own
-                and not self.owed.waits(f"message {m['update_id']}", datetime.now())]
+        rows = [m for m in self._pending() if m["id"] not in known
+                and not self.owed.get(f"message {m['id']}").get("alone")       # that one gets a breath of its own
+                and not self.owed.waits(f"message {m['id']}", datetime.now())]
         newest = max((datetime.fromisoformat(m["received"]) for m in rows), default=datetime.min)
         return rows, (datetime.now() - newest).total_seconds() >= INBOX_SETTLE_S
 
@@ -379,132 +382,137 @@ class Body:
         if not self.stop.is_set():
             self.apply_proposals()
 
-    def _check_inbound_health(self) -> None:
-        """Inbound can die while outbound still works — so say it on the channel that still works."""
-        if self.tg is None:
-            return
-        if self.tg.inbound_ok_again:
-            self.tg.inbound_ok_again = False
-            log.info("telegram inbound recovered")
-            daylog.append("body", "telegram inbound recovered")
-            self.tg.send("[body] Telegram inbound is working again.")
-        description, self.tg.inbound_fault = self.tg.inbound_fault, None
+    # ---------------------------------------------------------- what Operator writes
+    def _check_inbound_health(self, ch: Channel) -> None:
+        """A channel can stop hearing while it still speaks, and Operator would wait for an answer that never comes."""
+        if ch.inbound_ok_again:
+            ch.inbound_ok_again = False
+            log.info("%s can be heard again", ch.label)
+            daylog.append("body", f"{ch.label} can be heard again")
+            self.channels.send(f"[body] {ch.label} is working again.", ch.name)
+        description, ch.inbound_fault = ch.inbound_fault, None
         if not description:
             return
-        log.error("telegram inbound blocked: %s", description)
-        daylog.append("body", f"telegram inbound blocked: {description}")
-        now = datetime.now()
-        if self.last_inbound_notice and now - self.last_inbound_notice < INBOUND_NOTICE_EVERY:
+        log.error("nothing comes in from %s: %s", ch.label, description)
+        daylog.append("body", f"nothing comes in from {ch.label}: {description}")
+        now, last = datetime.now(), self.last_inbound_notice.get(ch.name)
+        if last and now - last < INBOUND_NOTICE_EVERY:
             return
-        self.last_inbound_notice = now
-        reclaimed = self.tg.delete_webhook() if "webhook" in description.lower() else False
-        if reclaimed:
-            log.info("deleteWebhook: inbound channel reclaimed")
-            daylog.append("body", "deleteWebhook: inbound channel reclaimed")
-        self.tg.send("[body] I am not receiving Telegram messages — " + description
-                     + (" Deleted the webhook; inbound should resume." if reclaimed
-                        else " Anything you send is not reaching me."))
+        self.last_inbound_notice[ch.name] = now
+        if done := ch.reclaim(description):
+            daylog.append("body", done)
+        self.channels.send(f"[body] I am not receiving {ch.label} messages — {description} {done or 'Anything you send there is not reaching me.'}", ch.name)
 
-    # ---------------------------------------------------------- telegram poller
-    def poll_loop(self) -> None:
-        assert self.tg is not None
-        offset, troubles = None, 0      # None: whatever Telegram still holds; what is in already does not go in twice
-        with may_fail("reading how far Telegram's messages were taken in"), State(self.cfg.state_dir) as db:
-            offset = int(db.get("tg_offset") or 0) or None
+    def listen_loop(self, ch: Channel) -> None:
+        """A thread for each channel. Its mark says how far what came is in; None: whatever the channel still holds."""
+        mark, troubles, key = None, 0, f"heard {ch.name}"
+        with may_fail(f"reading how far {ch.label}'s messages were taken in"), State(self.cfg.state_dir) as db:
+            mark = db.get(key) or (db.get("tg_offset") if ch.name == "telegram" else None) or None      # the last: from when there was only Telegram
         while not self.stop.is_set():
-            updates = []
+            got = []
             try:
-                updates = self.tg.get_updates(offset, timeout=POLL_TIMEOUT)
+                got = ch.listen(mark)
                 self.heartbeat()
-                self._check_inbound_health()
-                for u in updates:
-                    self._take_in(u)
-                    offset, troubles = u["update_id"] + 1, 0
+                self._check_inbound_health(ch)
+                while got:
+                    after, raw = got[0]
+                    self._take_in(ch, raw)
+                    with may_fail(f"noting how far {ch.label}'s messages are in"), State(self.cfg.state_dir) as db:
+                        db.set(key, after)           # only after the message itself is
+                    got.pop(0)
+                    mark, troubles = after, 0
                 troubles = 0
             except Exception as e:  # noqa: BLE001 — this thread is how Operator reaches Agent; it may not end
                 troubles += 1
-                log.exception("taking in Telegram's messages failed (%d)", troubles)
-                left = [u["update_id"] for u in updates if offset is None or u["update_id"] >= offset]
-                # a disk or a database in use will be free again, and Telegram keeps the message until then
-                if left and troubles >= TAKE_IN_TRIES and not isinstance(e, (OSError, sqlite3.Error)):
-                    offset, troubles = left[0] + 1, 0
+                log.exception("taking in what came from %s failed (%d)", ch.label, troubles)
+                # a disk or a database in use will be free again, and the channel gives the message again until then
+                if got and troubles >= TAKE_IN_TRIES and not isinstance(e, (OSError, sqlite3.Error)):
+                    (mark, raw), troubles = got[0], 0
+                    with may_fail("noting that one was passed over"), State(self.cfg.state_dir) as db:
+                        db.set(key, mark)
                     with may_fail("saying that a message was lost"):
-                        if self.tg.from_operator(updates[-len(left)]):       # nobody else's words go into the memory
-                            daylog.append("body", f"this from Telegram could not be taken in: {str(updates[-len(left)])[:2000]}")
-                            self.tg.send("[body] A message of yours could not be taken in. Please send it again in other words.")
+                        if ch.from_operator(raw):       # nobody else's words go into the memory
+                            daylog.append("body", f"this from {ch.label} could not be taken in: {str(raw)[:2000]}")
+                            self.channels.send("[body] A message of yours could not be taken in. Please send it again in other words.", ch.name)
                 self.stop.wait(min(2 ** troubles, 30))
 
-    def _take_in(self, u: dict) -> None:
-        """One update from Telegram. Operator's `ok <id>` goes to its proposal, and all else he writes into the inbox. This
-        may run again for the same update, and what goes wrong with a verdict must not cost him his message."""
-        uid = u["update_id"]
-        msg = self.tg.normalize(u)           # None when it is not from Operator, in the private chat with them
-        text = msg["text"] if msg else ""
-        if msg and msg["media"]:
-            text = (text + "\n" if text else "") + "\n".join(f"[attached: {m}]" for m in msg["media"])
-        forwarded = msg.get("forwarded") if msg else ""
-        if forwarded:                        # somebody else's words, which approve nothing
-            text = f"[forwarded from {forwarded}] {text}"
-        if text.strip() and not msg["media"] and not forwarded and self.settled[0] != uid:
-            self.settled = (uid, [], False)
+    def _take_in(self, ch: Channel, raw) -> None:
+        """One thing that a channel has heard. Operator's `ok <id>` goes to its proposal, and all else they write into the inbox. This
+        may run again for the same message, and what goes wrong with a verdict must not cost them their message."""
+        h = ch.read(raw)                     # None when it is not from Operator, in the private chat with them
+        if h is None or not (text := h.words()).strip():
+            return
+        with self.taking:
+            self._take_in_one(ch, h, text)
+
+    def _take_in_one(self, ch: Channel, h: Heard, text: str) -> None:
+        here = (ch.name, h.ref)
+        if h.own and self.settled[0] != here:
+            self.settled = (here, [], False)
             with may_fail("settling a proposal"):
-                self.settled = (uid, *proposals.settle_all(self.cfg.home, text, self.cfg.state_dir, msg.get("message_id")))
-        verdicts, bookkeeping = self.settled[1:] if self.settled[0] == uid else ([], False)
-        new = False
-        if text.strip() and not bookkeeping:
+                self.settled = (here, *proposals.settle_all(self.cfg.home, h.text, self.cfg.state_dir,
+                                                            (ch.name, h.order if h.proven and ch.approves else None)))
+        verdicts, bookkeeping = self.settled[1:] if self.settled[0] == here else ([], False)
+        new = None
+        if not bookkeeping:
             with State(self.cfg.state_dir) as db:
-                new = db.enqueue(uid, msg["sender"], text, msg)
-        with may_fail("noting how far Telegram's messages are in"), State(self.cfg.state_dir) as db:
-            db.set("tg_offset", uid + 1)     # only after the message itself is
+                new = db.enqueue(ch.name, h.ref, h.sender, text, {"order": h.order, "media": h.media})
+        with may_fail("noting where Operator wrote last"), State(self.cfg.state_dir) as db:
+            db.set("last_channel", ch.name)
         if not (new or verdicts):
             return
         self.wake.set()                      # an approval is applied at the next gap between breaths
         with may_fail("the daily log"):
-            daylog.append(msg["sender"], text)
+            daylog.append("Operator", text)
             for pid, outcome in verdicts:
                 log.info("proposal %s: %s", pid, outcome)
                 daylog.append("body", f"proposal {pid} {outcome}")
         if done := [f"proposal {pid}: {outcome}" for pid, outcome in verdicts if not outcome.startswith(approvals.NOT_YET)]:
-            self.tg.send("[body] " + "; ".join(done) + ".")
+            self.channels.send("[body] " + "; ".join(done) + ".", ch.name)
         for pid, outcome in verdicts:
             if outcome.startswith(approvals.NOT_YET):
-                approvals.tell(self.cfg.state_dir, pid, self.cfg.home / "proposals" / "runtime" / pid, self.tg.tell,
-                               f"[body] Proposal {pid} is {outcome}.", f"Say `ok {pid}` again if you want that.")
+                asked = []
+                approvals.tell(self.cfg.state_dir, pid, self.cfg.home / "proposals" / "runtime" / pid,
+                               lambda said, answers: asked.append(self.channels.tell(said, ch.name, answers)) or asked[-1],
+                               f"[body] Proposal {pid} is {outcome}.", f"Say `ok {pid}` again here if you want that.")
+                if not asked[0] or asked[0][0] != ch.name:       # a yes doesn't count where it was given: say so there
+                    elsewhere = f"I have asked you on {channels.NAMES[asked[0][0]]}." if asked[0] else "No channel where a yes counts could be reached."
+                    self.channels.send(f"[body] Proposal {pid} is {outcome}. {elsewhere}", ch.name)
         if new:
-            log.info("inbound from %s (%d chars)", msg["sender"], len(text))
+            log.info("inbound from %s on %s (%d chars)", h.sender, ch.label, len(text))
             if (mail := self.mail) is not None:
                 mail.arrived.set()
             with may_fail("the line that Agent is busy"):
-                self._maybe_busy_notice(uid)
+                self._maybe_busy_notice(new)
 
-    def _maybe_busy_notice(self, update_id: int | None = None) -> None:
+    def _maybe_busy_notice(self, number: int | None = None) -> None:
         """One short line to Operator when his message lands mid-drive. Never while a reply to him is in progress.
         When the running breath can be handed the message, only if it is still unread a minute later: Agent reads
         between steps, and a single step can be long."""
         busy = self.busy
-        if not busy or busy[0] != "drive" or self.busy_notified or not self.tg:
+        if not busy or busy[0] != "drive" or self.busy_notified:
             return
-        if self.mail is not None and update_id is not None:
-            t = threading.Timer(UNREAD_NOTICE_S, self._unread_notice, args=(self.mail, update_id, busy[1]))
+        if self.mail is not None and number is not None:
+            t = threading.Timer(UNREAD_NOTICE_S, self._unread_notice, args=(self.mail, number, busy[1]))
             t.daemon = True
             t.start()
             return
         self.busy_notified = True
-        self.tg.send(f"[body] Agent is in the middle of a drive ({busy[1]}) and will answer as soon as it finishes.")
+        self.channels.send(f"[body] Agent is in the middle of a drive ({busy[1]}) and will answer as soon as it finishes.")
 
-    def _unread_notice(self, mail: Mail, update_id: int, label: str) -> None:
-        if self.mail is mail and not self.busy_notified and mail.unread(update_id):
+    def _unread_notice(self, mail: Mail, number: int, label: str) -> None:
+        if self.mail is mail and not self.busy_notified and mail.unread(number):
             self.busy_notified = True
-            self.tg.send(f"[body] Agent is in one long step of a drive ({label}) and will see your message when it ends.")
+            self.channels.send(f"[body] Agent is in one long step of a drive ({label}) and will see your message when it ends.")
 
     # ---------------------------------------------------------- breaths
     def _pending(self) -> list[dict]:
         with State(self.cfg.state_dir) as db:
-            return [dict(r) for r in db.unanswered() if r["update_id"] not in self.closed]
+            return [dict(r) for r in db.unanswered() if r["id"] not in self.closed]
 
     def answer_inbox(self) -> None:
-        """Everything Operator has sent since the last reply goes into ONE breath: a message Telegram
-        split, or several sent while a drive ran, arrive together and get one answer."""
+        """Everything Operator has sent since the last reply goes into ONE breath, wherever they wrote it: a message that an app
+        split, or several sent while a drive ran, arrive together and get one answer, which goes to where the last of them came from."""
         self.note_postbox()
         if self.closed:
             self.close([])
@@ -522,7 +530,7 @@ class Body:
             pending = self._ready() or pending
         now = datetime.now()
         prompt, label = compose_inbox_prompt(pending, now)
-        ids = [m["update_id"] for m in pending]
+        ids = [m["id"] for m in pending]
         if self.read_unanswered & set(ids):
             prompt += "\n\n(You read this during your last breath, and nothing you sent since answered it.)"
         keys = [f"message {i}" for i in ids]
@@ -530,7 +538,8 @@ class Body:
             prompt += f"\n\n{note}"
         self.owed.start(keys, now)
         try:
-            res = self._breathe(prompt, kind="telegram", label=label, in_hand=ids)
+            with self.typing(self._channel_of(ids)):
+                res = self._breathe(prompt, kind="conversation", label=label, in_hand=ids)
         except Exception as e:  # noqa: BLE001 — a CLI that is missing for a moment, say, while it updates
             whose = self.whose_fault(keys, e)
             if whose == "own":
@@ -545,28 +554,50 @@ class Body:
                 self.on_outage(e, for_operator=True)
             return   # left unanswered; answered when the mind is back
         done = [*ids, *res.also_answered]
-        self.record(res, "telegram", label, sync_after=False)   # the reply goes first; the sync can take a while
+        self.record(res, "conversation", label, sync_after=False)   # the reply goes first; the sync can take a while
         self.last_exchange_at = datetime.now()
         if res.text.strip():
-            if self.tg:
-                self.outbox.add(res.text, datetime.now())       # kept before its message is closed, sent after
+            self.outbox.add(res.text, datetime.now(), to=self._channel_of(done))       # kept before its message is closed, sent after
         else:
             log.warning("empty reply to %s", label)
         self.close(done)
         self.read_unanswered -= set(done)
         self.flush_unsent(at_once=True)
         with may_fail("the sync"):
-            self.note_sync(sync.sync_self(self.cfg.home, f"telegram {label}"))
+            self.note_sync(sync.sync_self(self.cfg.home, f"conversation {label}"))
         self.check_requests()
         if not self.stop.is_set() and self._ready():
             self.answer_inbox()   # something arrived while we were answering
+
+    def _channel_of(self, ids: list[int]) -> str:
+        with may_fail("looking up where a message came from"), State(self.cfg.state_dir) as db:
+            return db.channel_of(ids)
+        return ""
+
+    @contextmanager
+    def typing(self, channel: str):
+        """While an answer is being written, the channel shows it, if it can."""
+        done, ch = threading.Event(), self.channels.named(channel)
+
+        def show() -> None:
+            while not done.wait(TYPING_S):
+                try:
+                    ch.typing()
+                except Exception as e:  # noqa: BLE001
+                    log.debug("typing was not shown: %s", e)
+        if ch:
+            threading.Thread(target=show, name="typing", daemon=True).start()
+        try:
+            yield
+        finally:
+            done.set()
 
     def _ready(self) -> list[dict]:
         """The messages for the next breath: all that may be answered now, together. One that keeps failing gets a
         breath of its own, after the others, so that what is wrong with it is not laid at their door."""
         now = datetime.now()
-        rows = [m for m in self._pending() if not self.owed.waits(f"message {m['update_id']}", now)]
-        return [m for m in rows if not self.owed.get(f"message {m['update_id']}").get("alone")] or rows[:1]
+        rows = [m for m in self._pending() if not self.owed.waits(f"message {m['id']}", now)]
+        return [m for m in rows if not self.owed.get(f"message {m['id']}").get("alone")] or rows[:1]
 
     def close(self, ids: list[int], error: str | None = None) -> None:
         """These messages are done with. If the inbox can't be written now, it is at the next pass; until then they
@@ -708,7 +739,7 @@ class Body:
             what, _, rest = key.partition(" ")
             if what == "message":
                 with State(self.cfg.state_dir) as db:
-                    rows = [dict(m) for m in db.unanswered() if str(m["update_id"]) == rest]
+                    rows = [dict(m) for m in db.unanswered() if str(m["id"]) == rest]
                 self.give_up_messages(rows, why)
                 continue
             if what == "drive":
@@ -735,7 +766,7 @@ class Body:
                     "characters. Then stop. The next breath opens with it and with what the daily log holds since.")
 
     def record(self, res, kind: str, label: str, sync_after: bool = True) -> None:
-        """Log the breath and its words, then commit the home. A Telegram reply passes sync_after=False and
+        """Log the breath and its words, then commit the home. A reply passes sync_after=False and
         syncs after sending, so a slow sync cannot hold the reply back. The breath has run, so nothing here may
         raise: its caller would take that for a breath that failed."""
         u = res.usage or {}
@@ -839,25 +870,22 @@ class Body:
             daylog.append("body", f"self sync has failed {self.sync_failures} times in a row: {result[:200]}")
 
     def flush_unsent(self, at_once: bool = False) -> None:
-        """The replies on their way to Operator: the new one, and any that Telegram would not take before."""
-        if not self.tg:
-            return
-        for how, it in self.outbox.flush(self.tg.send, datetime.now(), at_once):
+        """The replies on their way to Operator: the new one, and any that could not be sent before."""
+        for how, it in self.outbox.flush(self.channels, datetime.now(), at_once) if self.channels else ():
             if how == "kept":
                 log.error("send failed: %s; the reply is kept and sent again after %s", it["why"], it["next"][11:16])
             elif how == "sent":
                 if it["tries"] > 1:
                     log.info("the reply written %s has reached Operator after %d tries", it["written"], it["tries"])
                 if self.cfg.voice_every_message and not it.get("notice"):    # it is written down as sent: this takes a while
-                    folder = self.cfg.home / "memory" / "telegram" / "media" / "voice-out"
-                    log.info("the voice of it:%s", self.tg.speak(it["text"], None, folder, self.cfg.voice) or " nothing to say")
+                    log.info("the voice of it:%s", self.channels.speak(it["text"], it.get("to", "")) or " nothing to say")
             elif it.get("notice"):
-                log.error("Telegram refused the body's own notice (%s): %s", it["why"], it["text"][:200])
+                log.error("the body's own notice was refused (%s): %s", it["why"], it["text"][:200])
             else:
-                self.outbox.add(f"[body] Telegram won't take the reply Agent wrote at {it['written'][11:16]} ({it['why'][:120]}). "
+                self.outbox.add(f"[body] The reply Agent wrote at {it['written'][11:16]} can't be sent ({it['why'][:120]}). "
                                 "Agent's daily log has it.", datetime.now(), notice=True)
                 with may_fail("the daily log"):
-                    daylog.append("body", f"Telegram refused the reply written {it['written'][11:16]} ({it['why']}); it stands in this log")
+                    daylog.append("body", f"the reply written {it['written'][11:16]} was refused ({it['why']}); it stands in this log")
 
     def on_failed_reply(self, rows: list[dict], why: str, began: bool) -> None:
         """The breath answering Operator broke off for a reason of its own. A message is tried again, twice, the last
@@ -865,7 +893,7 @@ class Body:
         its own three: one that came while an older one was failing is not closed with it."""
         now, spent = datetime.now(), []
         for m in rows:
-            key = f"message {m['update_id']}"
+            key = f"message {m['id']}"
             tries = self.owed.get(key).get("tries", 0) + 1
             if tries > len(REPLY_AGAIN_AFTER):
                 spent.append(m)
@@ -877,14 +905,14 @@ class Body:
             self.give_up_messages(spent, why)
 
     def give_up_messages(self, rows: list[dict], why: str) -> None:
-        self.close([m["update_id"] for m in rows], error=why[:300])
+        self.close([m["id"] for m in rows], error=why[:300])
         with may_fail("the daily log"):
             daylog.append("body", f"the reply to Operator failed {len(REPLY_AGAIN_AFTER) + 1} times and was given up: {why[:200]}")
-        for m in rows if self.tg else ():
+        for m in rows:
             words = " ".join(m["text"].split())
             self.outbox.add(f"[body] Agent's reply to \"{words[:60]}{'…' if len(words) > 60 else ''}\" failed "
                             f"{len(REPLY_AGAIN_AFTER) + 1} times ({why[:200]}). Your message is in the log; write again and "
-                            "Agent will see both.", datetime.now(), notice=True)
+                            "Agent will see both.", datetime.now(), notice=True, to=m.get("channel") or "")
         with may_fail("telling Operator"):
             self.flush_unsent(at_once=True)
 
@@ -898,8 +926,8 @@ class Body:
         log.warning("%s can't be reached (%s, try %d): %s", self.session.engine.mind, e.kind, self.outage.tries, str(e)[:200].replace("\n", " "))
         if first:
             daylog.append("body", f"{plain(e.kind)}; messages, drives and wake-ups wait until it is back")
-        if self.tg and e.kind not in self._outage_told() and (for_operator or e.kind == "signin"):
-            if self.tg.send("[body] " + tell(e.kind))[0]:
+        if self.channels and e.kind not in self._outage_told() and (for_operator or e.kind == "signin"):
+            if self.channels.send("[body] " + tell(e.kind))[0]:
                 self._outage_told(self._outage_told() | {e.kind})
 
     def _outage_told(self, now: set[str] | None = None) -> set[str]:
@@ -924,7 +952,7 @@ class Body:
             return
         text = (f"{notice[1]}. Before that, at the computer, run: {self.session.engine.SIGN_IN}. If it runs out first, nothing is lost, "
                 "but Agent sleeps until you do.")
-        if self.tg and not self.tg.send("[body] " + text)[0]:
+        if self.channels and not self.channels.send("[body] " + text)[0]:
             return                                  # said again at the next pass
         self.signin_told = f"{stamp} {notice[0]}"
         daylog.append("body", text)
@@ -947,8 +975,8 @@ class Body:
             # Once per CAP_NOTICE_EVERY: a line in the daily log, so the day's record says why it is
             # empty, and the same line to Operator, with the send's outcome logged either way.
             daylog.append("body", f"usage cap on both minds{hint}; Agent is asleep until it lifts and drives are snoozed")
-            if self.tg:
-                ok, detail = self.tg.send(f"[body] Agent's usage cap is reached{hint}. "
+            if self.channels:
+                ok, detail = self.channels.send(f"[body] Agent's usage cap is reached{hint}. "
                                           f"Your messages are kept and will be answered when it lifts.")
                 log.info("cap notice to Operator: %s (%s)", "sent" if ok else "NOT sent", detail)
             self.last_cap_notice = datetime.now()
@@ -1015,7 +1043,7 @@ class Body:
         """Approved proposals that carry replacement files get applied, tested, committed; restart if code changed."""
         try:
             from body import apply
-            results = apply.apply_approved(self.cfg, notify=(self.tg.send if self.tg else None), tell=(self.tg.tell if self.tg else None))
+            results = apply.apply_approved(self.cfg, notify=self.channels.send, tell=lambda said, answers: self.channels.tell(said, answers=answers))
         except Exception:  # noqa: BLE001
             log.exception("applying proposals crashed")
             return
@@ -1077,11 +1105,11 @@ class Body:
 
     def run(self, once: bool = False) -> int:
         threading.Thread(target=self._heartbeat_loop, name="heartbeat", daemon=True).start()
-        if self.tg and not once:
-            threading.Thread(target=self.poll_loop, name="telegram-poller", daemon=True).start()
-            log.info("Telegram inbound live (chat %s)", self.cfg.telegram_chat_id)
-        elif not self.tg:
-            log.warning("Telegram NOT configured: the body can act but not hear or speak on Telegram")
+        for ch in () if once else self.channels:
+            threading.Thread(target=self.listen_loop, args=(ch,), name=f"{ch.name}-listener", daemon=True).start()
+            log.info("listening on %s", ch.label)
+        if not self.channels:
+            log.warning("no channel is set up: the body can act, but not hear or speak")
         with may_fail("picking up what the last body was doing"):
             self.recover()
         with may_fail("the look at what has changed in the runtime"):

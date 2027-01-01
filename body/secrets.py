@@ -77,6 +77,8 @@ SURE = [
     (_shape(rb"gh[pousr]_[A-Za-z0-9]{36,251}|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}"), "github token"),
     (_shape(rb"sk-ant-[a-z]+[0-9]{2}-[A-Za-z0-9_-]{80,}|sk-(?:proj|svcacct|or-v1)-[A-Za-z0-9_-]{40,}"), "api key"),
     (_shape(rb"(?:AKIA|ASIA)(?![A-Z0-9]{9}EXAMPLE)[A-Z0-9]{16}"), "aws key id"),
+    (_shape(rb"[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}"), "discord bot token"),
+    (_shape(rb"syt_[A-Za-z0-9+/=_-]{4,200}_[A-Za-z]{20}_[A-Za-z0-9]{6}"), "matrix token"),
     (_shape(rb"xox[abeoprs]-[0-9]{8,}-[A-Za-z0-9-]{16,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}"), "access token"),
 ]
 

@@ -6,7 +6,7 @@ the engine can take a second message between two tool calls (Can.hears), the bod
 What counts as answered is measured, never assumed:
   - the CLI says at which moment the mind reads each message; until then it is unread;
   - in a reply to Operator, the final text is delivered, so it answers everything read before it;
-  - in a drive, the final text goes to the log only, so a message is answered when a send_telegram or send_voice
+  - in a drive, the final text goes to the log only, so a message is answered when a send_message or send_voice
     that came after the reading reports it was sent.
 Anything read but not answered, or never read, stays in the inbox and opens its own breath as it always did. A
 message can therefore be answered late, but not lost.
@@ -18,14 +18,14 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 
-ANSWERING_TOOLS = ("mcp__agent__send_telegram", "mcp__agent__send_voice")
+ANSWERING_TOOLS = ("mcp__agent__send_message", "mcp__agent__send_voice")
 SENT = re.compile(r'\W*(?:result\W+)?Sent\b')      # how both tools begin when it went; anything else leaves it unanswered
 
 IN_A_DRIVE = ("(This reached you mid-breath. Your final text in this breath goes to the log, not to Operator, so answer "
-              "him with send_telegram now, then carry on with what you were doing unless he asks for something else. If "
+              "him with send_message now, then carry on with what you were doing unless he asks for something else. If "
               "you send nothing, the message comes back as its own breath when this one ends.)")
 IN_A_REPLY = ("(This reached you while you were answering him. Your final text goes to him and is the answer to this "
-              "message too. If the work still has long to run, send him a short word with send_telegram first.)")
+              "message too. If the work still has long to run, send him a short word with send_message first.)")
 
 
 @dataclass
@@ -64,8 +64,8 @@ class Mail:
             return None
         if not rows:
             return None
-        text = self.compose(rows, IN_A_REPLY if self.kind == "telegram" else IN_A_DRIVE)
-        note = Note(ids=[r["update_id"] for r in rows], text=text)
+        text = self.compose(rows, IN_A_REPLY if self.kind == "conversation" else IN_A_DRIVE)
+        note = Note(ids=[r["id"] for r in rows], text=text)
         self.notes.append(note)
         return note
 
@@ -92,7 +92,7 @@ class Mail:
                 self._settle("sent mid-breath")
 
     def wrote_final(self) -> None:
-        if self.kind == "telegram":
+        if self.kind == "conversation":
             for n in self.notes:
                 if n.read and not n.answered:
                     n.answered = True
@@ -100,11 +100,11 @@ class Mail:
 
     # ---- the body's side
     def left_over(self) -> dict[int, bool]:
-        """Handed over and not answered: {update_id: whether it was read}."""
+        """Handed over and not answered: {its number: whether it was read}."""
         return {i: n.read for n in self.notes if not n.answered for i in n.ids}
 
-    def unread(self, update_id: int) -> bool:
-        return not any(n.read and update_id in n.ids for n in self.notes)
+    def unread(self, number: int) -> bool:
+        return not any(n.read and number in n.ids for n in self.notes)
 
     def start_again(self) -> None:
         """The breath is being run a second time (the fallback mind after a cap): whatever was not answered is

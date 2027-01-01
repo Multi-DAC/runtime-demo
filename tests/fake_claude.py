@@ -57,7 +57,7 @@ def result(text, **kw):
            "total_cost_usd": 1.0, "usage": {"output_tokens": 5}, **kw})
 
 
-SEND = "mcp__agent__send_telegram"
+SEND = "mcp__agent__send_message"
 if scenario == "badflag":
     sys.exit("error: unknown option '--replay-user-messages'")
 if scenario == "missing":

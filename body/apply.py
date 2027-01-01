@@ -264,7 +264,7 @@ def _left_by_a_crash(cfg, notify) -> list[tuple[str, bool, str, bool]]:
 
 
 def apply_approved(cfg, notify: Callable[[str], object] | None = None, test_cmd: list[str] | None = None,
-                   tell: Callable[[str], int | None] | None = None) -> list[tuple[str, bool, str, bool]]:
+                   tell: approvals.Send | None = None) -> list[tuple[str, bool, str, bool]]:
     """Apply every approved proposal that has files. Returns [(pid, ok, detail, needs_restart)]. `tell` sends a question to Operator and says
     under which number it arrived."""
     with alone(cfg.state_dir / "applying.lock") as mine:

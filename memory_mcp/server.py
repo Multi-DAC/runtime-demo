@@ -1,6 +1,6 @@
 """Agent's own tools, served over MCP (stdio) into each session, whichever CLI runs it.
 
-Tools: search_memory, recall_day, timeline, remember, send_telegram, body_status, wake_me, wake_on,
+Tools: search_memory, recall_day, timeline, remember, send_message, body_status, wake_me, wake_on,
 calibrate_usage, propose (from the workshop too), and the rest below.
 Started by the CLI from what Engine.files() makes of config/mcp.json; one process per session.
 """
@@ -96,7 +96,7 @@ def _result_line(r: dict) -> str:
 
 @mcp.tool()
 def recall_day(day: str) -> str:
-    """Everything recorded on one day (YYYY-MM-DD): the daily log entries and Telegram messages, in order."""
+    """Everything recorded on one day (YYYY-MM-DD): the daily log entries and imported chats, in order."""
     _catch_up()
     return index.recall_day(day)
 
@@ -111,7 +111,7 @@ def timeline(start: str, end: str = "") -> str:
 def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "", supersedes: str = "",
              feeling: str = "", questions: str = "") -> str:
     """Write a durable memory item and index it immediately. `kind` e.g. note, fact, decision, lesson.
-    `learned_from` is who or what it came from, as exactly as you can: 'Operator, Telegram 03-14 13:03', 'the peer agent, its letter of 03-12',
+    `learned_from` is who or what it came from, as exactly as you can: 'Operator, 03-14 13:03', 'the peer agent, its letter of 03-12',
     'arXiv:2612.30255, its TeX', a web address, 'measured: <the output file>', 'my own inference'. If there are several, put
     them in one line with ';' between. Name the nearest source too: what Operator passed on from someone else came
     from that person, through Operator. It is shown with the memory from then on.
@@ -147,7 +147,7 @@ def _still_true(text: str, item_id: str, olds: list[str]) -> str:
     if not rows:
         return ""
     return ("\nThe memories nearest to it, which may rest on what you just corrected. Read them; supersede or forget those that no "
-            "longer hold:\n" + "\n".join(f"- {r['ref']} ({r['date']}): {' '.join(r['text'].split())[:240]}" for r in rows))
+            "longer hold:\n" + "\n".join(f"- {r['ref']} ({r['date']}): {' '.join(r['snip'].split())[:240]}" for r in rows))
 
 
 @mcp.tool()
@@ -205,39 +205,17 @@ def _speech(text: str) -> str:
 
 
 @mcp.tool()
-def send_file(path: str, caption: str = "", kind: str = "") -> str:
-    """Send a file to Operator on Telegram: a photo, audio, voice note, video, sticker, or any document.
-    `kind` is chosen from the extension unless you set it (photo, audio, voice, video, document, sticker).
-    Limits: photos 10 MB, everything else 50 MB."""
+def send_file(path: str, caption: str = "", kind: str = "", channel: str = "") -> str:
+    """Send a file to Operator: a photo, audio, voice note, video, or any document. `kind` is chosen from the name's ending
+    unless you set it (photo, audio, voice, video, document, sticker; on Telegram `path` may then be a sticker's id).
+    It goes where Operator last wrote, unless you name a `channel`."""
+    from body.channels import Channels
     from body.config import load
-    from body.telegram import Telegram
     cfg = load()
-    if not cfg.telegram_token or not cfg.telegram_chat_id:
-        return "Telegram is not configured on this body."
-    tg = Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir)
-    ok, detail = tg.send_file(Path(path), caption=caption, kind=kind or None)
+    ok, detail = Channels(cfg).send_file(Path(path), caption, kind or None, channel)
     if ok:
         _note_outbound(cfg)
-        try:
-            from body.daylog import append as daylog_append
-            daylog_append("Agent (file)", f"{Path(path).name} {caption}".strip())
-        except Exception:  # noqa: BLE001
-            pass
-    return detail
-
-
-@mcp.tool()
-def send_sticker(sticker: str) -> str:
-    """Send a sticker to Operator: a Telegram sticker file_id, or a path to a .webp/.tgs file."""
-    from body.config import load
-    from body.telegram import Telegram
-    cfg = load()
-    if not cfg.telegram_token or not cfg.telegram_chat_id:
-        return "Telegram is not configured on this body."
-    tg = Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir)
-    ok, detail = tg.send_sticker(sticker)
-    if ok:
-        _note_outbound(cfg)
+        _daylog("Agent (file)", f"{Path(path).name} {caption}".strip())
     return detail
 
 
@@ -387,7 +365,7 @@ def calibrate_usage(meter_pct: float, since: str = "", until: str = "", note: st
 def propose(title: str, body: str, needs: str = "operator", from_workshop: bool = False) -> str:
     """Ask Operator for what only the operator can decide: a change to the body, spending, or public action
     in the operator's name. Decide everything else yourself. Write the exact change or ask so the answer can be one
-    word. Operator gets one Telegram line with the id and replies `ok`, `no`, or `later` plus the id; the body
+    word. Operator gets one message with the id and replies `ok`, `no`, or `later` plus the id; the body
     records the answer without waking you, and your next orientation shows it.
     To have an approved change to the body applied automatically, put the replacement files in a folder
     named after the proposal id, at their runtime-relative paths: e.g. proposals/runtime/<id>/body/scheduler.py.
@@ -403,7 +381,7 @@ def propose(title: str, body: str, needs: str = "operator", from_workshop: bool 
     from body import approvals
     from body.config import load
     from body.proposals import create
-    from body.telegram import Telegram
+    from body.channels import Channels
     cfg = load()
     packaged, staging = None, None
     if from_workshop:
@@ -433,9 +411,9 @@ def propose(title: str, body: str, needs: str = "operator", from_workshop: bool 
         body = f"(from the workshop: {len(packaged['files'])} file(s), tests {packaged['tests']})\n" + body
     note = f"[proposal {pid}] {title.strip()[:200]}\n{body.strip()[:400]}{'…' if len(body.strip()) > 400 else ''}"
     sent = ""
-    if cfg.telegram_token and cfg.telegram_chat_id:
-        there = approvals.tell(cfg.state_dir, pid, path.parent / pid, Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir).tell, note)
-        sent = " Operator has been told." if there else " (Telegram did not confirm that it arrived; Operator will be told when they answer.)"
+    if talk := Channels(cfg):
+        there = approvals.tell(cfg.state_dir, pid, path.parent / pid, lambda said, answers: talk.tell(said, answers=answers), note)
+        sent = " Operator has been told." if there else " (It is not certain that the message arrived; Operator will be told when they answer.)"
     try:
         from body.daylog import append as daylog_append
         daylog_append("Agent (proposal)", f"{pid}: {title.strip()}")
@@ -505,52 +483,41 @@ def cancel_wake(wake_id: str) -> str:
 
 
 @mcp.tool()
-def send_telegram(text: str, voice: bool = True) -> str:
-    """Send a message to Operator on Telegram, whenever you choose, from any breath. Text plus synthesised
-    voice by default; `voice=False` sends text only. A reply to an incoming message is delivered
-    automatically from your final response, so do not send that twice."""
+def send_message(text: str, channel: str = "", voice: bool = True) -> str:
+    """Send a message to Operator, whenever you choose, from any breath. It goes where they last wrote, unless you name a
+    `channel` (body_status lists them). Where the body speaks its messages, this one is spoken too; `voice=False` sends text
+    only. A reply to an incoming message is delivered automatically from your final response, so do not send that twice."""
+    from body.channels import Channels
     from body.config import load
-    from body.telegram import Telegram
     cfg = load()
-    if not cfg.telegram_token or not cfg.telegram_chat_id:
-        return "Telegram is not configured on this body (no token/chat id in .env)."
-    tg = Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir)
-    ok, detail = tg.send(text, voice=voice and cfg.voice_every_message,
-                         voice_dir=cfg.home / "memory" / "telegram" / "media" / "voice-out", voice_name=cfg.voice)
-    if ok:
-        _note_outbound(cfg)
-        try:
-            from body.daylog import append as daylog_append
-            daylog_append("Agent (telegram)", text)
-        except Exception:  # noqa: BLE001
-            pass
-        return f"Sent ({detail})."
-    return f"NOT sent: {detail}"
+    talk = Channels(cfg)
+    if channel and not talk.named(channel):
+        return f"NOT sent: {channel!r} is not set up here. There is: {', '.join(c.name for c in talk) or 'none'}."
+    ok, detail = talk.send(text, channel)
+    if not ok:
+        return f"NOT sent: {detail}"
+    _note_outbound(cfg)
+    _daylog("Agent (message)", text)
+    return f"Sent ({detail}{talk.speak(text, channel) if voice and cfg.voice_every_message else ''})."
 
 
 @mcp.tool()
-def send_voice(text: str, caption: str = "") -> str:
-    """Say something to Operator by voice: synthesises the text and sends it as audio on Telegram."""
+def send_voice(text: str, caption: str = "", channel: str = "") -> str:
+    """Say something to Operator by voice: speaks the text and sends it as a voice message."""
+    from body.channels import Channels
     from body.config import load
-    from body.telegram import Telegram
     from body.voice import synthesize
     cfg = load()
-    if not cfg.telegram_token or not cfg.telegram_chat_id:
-        return "Telegram is not configured on this body."
     try:
-        path = synthesize(text, cfg.home / "memory" / "telegram" / "media" / "voice-out", cfg.voice)
+        path = synthesize(text, cfg.home / "memory" / "media" / "voice-out", cfg.voice)
     except Exception as e:  # noqa: BLE001
         return f"Could not synthesise: {e}"
-    tg = Telegram(cfg.telegram_token, cfg.telegram_chat_id, cfg.state_dir)
-    ok, detail = tg.send_audio(path, caption=caption)
-    if ok:
-        try:
-            from body.daylog import append as daylog_append
-            daylog_append("Agent (voice)", text)
-        except Exception:  # noqa: BLE001
-            pass
-        return f"Sent as audio ({path.name})."
-    return f"NOT sent: {detail}"
+    ok, detail = Channels(cfg).send_file(path, caption, "voice", channel)
+    if not ok:
+        return f"NOT sent: {detail}"
+    _note_outbound(cfg)
+    _daylog("Agent (voice)", text)
+    return f"Sent as audio ({path.name})."
 
 
 def _write_flag(name: str, reason: str) -> Path:
@@ -643,7 +610,7 @@ async def publish(repo: str, message: str) -> str:
 
 @mcp.tool()
 def body_status() -> str:
-    """How this body is doing: your own process ids, session and context size, index, drives, Telegram,
+    """How this body is doing: your own process ids, session and context size, index, drives, channels,
     and the supervisor. Measured now, never recited."""
     from body.config import load
     cfg = load()
@@ -726,7 +693,7 @@ def body_status() -> str:
         lines.append(f"effort: body defaults (conversation {cfg.effort_conversation}, drives {cfg.effort_drive}); set_effort to change")
     st = index.stats()
     lines.append("index: " + (", ".join(f"{k}={v}" for k, v in st.items()) if st.get("built") else "NOT BUILT"))
-    lines.append(f"telegram: {'configured' if cfg.telegram_token else 'no token'}; chat {cfg.telegram_chat_id or '?'}")
+    lines.append(f"channels to Operator: {', '.join(cfg.channels) or 'none'}")
     try:
         from body.state import State
         with State(cfg.state_dir) as db:
@@ -738,7 +705,7 @@ def body_status() -> str:
                 lines.append(f"resting until {rs} ({db.get('rest_reason', '')}); rest('now') ends it")
             pend = db.unanswered()
             if pend:
-                lines.append(f"unanswered Telegram messages: {len(pend)}")
+                lines.append(f"unanswered messages: {len(pend)}")
             fired = db.fired_today(now.date().isoformat())
             if fired:
                 lines.append("drives today: " + ", ".join(f"{n}@{t[11:16]}({s})" for n, t, s in fired))
