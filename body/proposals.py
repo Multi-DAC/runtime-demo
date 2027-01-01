@@ -151,7 +151,7 @@ def _prose_verdict(text: str) -> str | None:
     return None
 
 
-def _settled(home: Path, pid: str, outcome: str, note: str, state_dir: Path | None, heard: int | None) -> tuple[str, str]:
+def _settled(home: Path, pid: str, outcome: str, note: str, state_dir: Path | None, heard: tuple[str, int | None] | None) -> tuple[str, str]:
     """`state_dir`: the message is Operator's own, so an approval in it goes on record there (body/approvals.py)."""
     path = find(home, pid)
     if state_dir and path and outcome != "approved":
@@ -163,12 +163,12 @@ def _settled(home: Path, pid: str, outcome: str, note: str, state_dir: Path | No
     return record_verdict(home, pid, outcome, note)
 
 
-def settle_all(home: Path, message: str, state_dir: Path | None = None, heard: int | None = None) -> tuple[list[tuple[str, str]], bool]:
+def settle_all(home: Path, message: str, state_dir: Path | None = None, heard: tuple[str, int | None] | None = None) -> tuple[list[tuple[str, str]], bool]:
     """Every verdict in `message`, applied. Returns ([(pid, outcome), ...], bookkeeping_only).
     An empty list means the message holds no verdict. bookkeeping_only is True when the message is
     nothing but a verdict with an id or the word proposal (`ok 0907-x`, `yes to both proposals`):
     the body records it and Agent is not woken. Otherwise Agent should still see it as conversation.
-    `heard` is the number of the message in the chat."""
+    `heard` is the channel and the message's place in the chat there (body/approvals.py)."""
     text = (message or "").strip()
     if not text:
         return [], False

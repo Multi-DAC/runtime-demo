@@ -1,4 +1,4 @@
-"""Small SQLite for the body's own state: kv, Telegram inbox, drive firings."""
+"""Small SQLite for the body's own state: kv, what Operator wrote and what was said to them, drive firings."""
 from __future__ import annotations
 
 import json
@@ -17,10 +17,14 @@ class State:
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS inbox(
-                update_id INTEGER PRIMARY KEY,
+                id INTEGER PRIMARY KEY,
                 received TEXT NOT NULL,
                 sender TEXT, text TEXT, meta TEXT,
-                answered_at TEXT, error TEXT
+                answered_at TEXT, error TEXT,
+                channel TEXT NOT NULL DEFAULT 'telegram', ref TEXT
+            );
+            CREATE TABLE IF NOT EXISTS said(
+                id INTEGER PRIMARY KEY, at TEXT NOT NULL, channel TEXT, text TEXT, file TEXT
             );
             CREATE TABLE IF NOT EXISTS drives(
                 name TEXT, date TEXT, fired_at TEXT, status TEXT, detail TEXT,
@@ -33,6 +37,13 @@ class State:
             );
             """
         )
+        if "update_id" in [r["name"] for r in self.conn.execute("PRAGMA table_info(inbox)")]:      # from when there was only Telegram
+            with self.conn:
+                self.conn.execute("ALTER TABLE inbox RENAME COLUMN update_id TO id")
+                self.conn.execute("ALTER TABLE inbox ADD COLUMN channel TEXT NOT NULL DEFAULT 'telegram'")
+                self.conn.execute("ALTER TABLE inbox ADD COLUMN ref TEXT")
+                self.conn.execute("UPDATE inbox SET ref = id")
+        self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS inbox_once ON inbox(channel, ref)")
 
     # kv
     def get(self, key: str, default=None):
@@ -44,24 +55,35 @@ class State:
             self.conn.execute("INSERT OR REPLACE INTO kv VALUES (?,?)", (key, str(value)))
 
     # inbox
-    def enqueue(self, update_id: int, sender: str, text: str, meta: dict) -> bool:
+    def enqueue(self, channel: str, ref: str, sender: str, text: str, meta: dict | None = None) -> int | None:
+        """The message's number in the inbox, or None when it is in already: `ref` is its own name on the channel."""
         with self.conn:
             cur = self.conn.execute(
-                "INSERT OR IGNORE INTO inbox(update_id, received, sender, text, meta) VALUES (?,?,?,?,?)",
-                (update_id, datetime.now().isoformat(timespec="seconds"), sender, text, json.dumps(meta)),
+                "INSERT OR IGNORE INTO inbox(received, sender, text, meta, channel, ref) VALUES (?,?,?,?,?,?)",
+                (datetime.now().isoformat(timespec="seconds"), sender, text, json.dumps(meta or {}), channel, str(ref)),
             )
-            return cur.rowcount > 0
+            return cur.lastrowid if cur.rowcount > 0 else None
+
+    def channel_of(self, ids: list[int]) -> str:
+        """Where the last of these messages came from: that is where its answer goes."""
+        r = self.conn.execute(f"SELECT channel FROM inbox WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id DESC LIMIT 1", list(ids)).fetchone()
+        return r["channel"] if r else ""
+
+    def said(self, channel: str, text: str, file: str = "") -> None:
+        with self.conn:
+            self.conn.execute("INSERT INTO said(at, channel, text, file) VALUES (?,?,?,?)",
+                              (datetime.now().isoformat(timespec="seconds"), channel, text, file))
 
     def unanswered(self) -> list[sqlite3.Row]:
         return self.conn.execute(
-            "SELECT * FROM inbox WHERE answered_at IS NULL ORDER BY update_id"
+            "SELECT * FROM inbox WHERE answered_at IS NULL ORDER BY id"
         ).fetchall()
 
-    def answered(self, update_id: int, error: str | None = None) -> None:
+    def answered(self, number: int, error: str | None = None) -> None:
         with self.conn:
             self.conn.execute(
-                "UPDATE inbox SET answered_at=?, error=? WHERE update_id=?",
-                (datetime.now().isoformat(timespec="seconds"), error, update_id),
+                "UPDATE inbox SET answered_at=?, error=? WHERE id=?",
+                (datetime.now().isoformat(timespec="seconds"), error, number),
             )
 
     # drives

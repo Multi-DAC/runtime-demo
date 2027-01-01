@@ -201,13 +201,13 @@ def test_kill_rules_leave_wsl_pids_alone():
 
 
 def test_telegram_chunks():
-    from body.telegram import _chunks
+    from body.channels.base import chunks
     big = "\n\n".join(f"para {i} " + "x" * 900 for i in range(12))
-    cs = _chunks(big)
+    cs = chunks(big, 4000)
     assert all(len(c) <= 4000 for c in cs)
     assert len(cs) >= 3
     assert "para 11" in cs[-1]
-    assert _chunks("short") == ["short"]
+    assert chunks("short", 4000) == ["short"]
 
 
 def test_scheduler_windows_and_snooze():
@@ -473,7 +473,7 @@ def _fake_body():
     (d / "drives.json").write_text("[]", encoding="utf-8")
     os.environ["AGENT_HOME"] = str(d)
     cfg = replace(load(), home=d, state_dir=d / "state", drives_file=d / "drives.json",
-                  telegram_token="", telegram_chat_id="", conversation_grace_s=2,
+                  channels={}, conversation_grace_s=2,
                   postbox=d / "postbox")          # not made here: a test that wants the post box makes the folder
     (d / "state").mkdir(exist_ok=True)
     b = Body(cfg)
@@ -482,36 +482,51 @@ def _fake_body():
 
 
 class _FakeTg:
+    """All that the body says to Operator, on whichever channel (body/channels/)."""
+
     def __init__(self):
         self.sent = []
-        self.inbound_fault = None
-        self.inbound_ok_again = False
-        self.webhooks_deleted = 0
 
-    def from_operator(self, update):
-        return True
-
-    def send(self, text, chat_id=None):
+    def send(self, text, to=""):
         self.sent.append(text)
         return True, "1 message(s)"
 
-    def delete_webhook(self):
-        self.webhooks_deleted += 1
+    def tell(self, text, to="", answers=()):
+        self.sent.append(text)
+        return to or "telegram", 50
+
+    def named(self, name):
+        return None
+
+    def limit(self, to=""):
+        return 4000
+
+
+class _Line:
+    """One channel, as the thread that listens on it sees it. What is heard is a number or a Heard."""
+    name, label, approves = "telegram", "Telegram", True
+    inbound_fault, inbound_ok_again, reclaimed = None, False, 0
+
+    def reclaim(self, fault):
+        self.reclaimed += 1
+        return "Deleted the webhook." if "webhook" in fault else ""
+
+    def from_operator(self, raw):
         return True
 
 
 def test_busy_notice_once_per_drive_and_never_during_reply():
     b = _fake_body()
-    b.tg = _FakeTg()
+    b.channels = _FakeTg()
     b.busy = None
     b._maybe_busy_notice()
-    assert b.tg.sent == []                       # idle: no notice
+    assert b.channels.sent == []                       # idle: no notice
     b.busy = ("drive", "making"); b.busy_notified = False
     b._maybe_busy_notice(); b._maybe_busy_notice()
-    assert len(b.tg.sent) == 1 and "making" in b.tg.sent[0]   # one line per drive, not per message
-    b.busy = ("telegram", "msg 1"); b.busy_notified = False
+    assert len(b.channels.sent) == 1 and "making" in b.channels.sent[0]   # one line per drive, not per message
+    b.busy = ("conversation", "msg 1"); b.busy_notified = False
     b._maybe_busy_notice()
-    assert len(b.tg.sent) == 1                   # composing a reply to him: no notice
+    assert len(b.channels.sent) == 1                   # composing a reply to him: no notice
 
 
 def test_conversation_grace_waits_then_releases():
@@ -624,14 +639,14 @@ def test_wakeups_and_day_of_month():
 def test_inbox_coalesces_split_messages():
     from body.main import compose_inbox_prompt
     now = datetime(2026, 9, 7, 10, 0)
-    one = [{"update_id": 5, "sender": "Operator", "received": "2026-09-07T09:59:50", "text": "hello"}]
+    one = [{"id": 5, "sender": "Operator", "received": "2026-09-07T09:59:50", "text": "hello"}]
     p, label = compose_inbox_prompt(one, now)
     assert p.endswith("\n\nhello") and label == "msg 5" and "late" not in p
-    late = [{"update_id": 5, "sender": "Operator", "received": "2026-09-07T09:30:00", "text": "hello"}]
+    late = [{"id": 5, "sender": "Operator", "received": "2026-09-07T09:30:00", "text": "hello"}]
     assert "answered late" in compose_inbox_prompt(late, now)[0]
-    many = [{"update_id": 7, "sender": "Operator", "received": "2026-09-07T09:59:50", "text": "part one"},
-            {"update_id": 8, "sender": "Operator", "received": "2026-09-07T09:59:51", "text": "part two"},
-            {"update_id": 9, "sender": "Operator", "received": "2026-09-07T09:59:58", "text": "and a third"}]
+    many = [{"id": 7, "sender": "Operator", "received": "2026-09-07T09:59:50", "text": "part one"},
+            {"id": 8, "sender": "Operator", "received": "2026-09-07T09:59:51", "text": "part two"},
+            {"id": 9, "sender": "Operator", "received": "2026-09-07T09:59:58", "text": "and a third"}]
     p, label = compose_inbox_prompt(many, now)
     assert "3 messages" in p and "[09:59] part one" in p and "and a third" in p and label == "msgs 7-9"
     assert p.index("part one") < p.index("part two") < p.index("and a third")
@@ -767,7 +782,7 @@ def test_apply_approved_proposal_with_files():
     folder = home / "proposals" / "runtime" / pid / "config"
     folder.mkdir(parents=True)
     (folder / "thing.json").write_text('{"v": 2}', encoding="utf-8")
-    approvals.tell(cfg.state_dir, pid, folder.parent, lambda _: 1, "x")
+    approvals.tell(cfg.state_dir, pid, folder.parent, lambda *_: ("telegram", 1), "x")
     assert apply.apply_approved(cfg) == []                                        # not approved yet
     pr.settle(home, f"ok {pid}", cfg.state_dir)
     test_cmd = [PY, str(rt / "tests" / "test_body.py"), str(rt / "config" / "thing.json")]
@@ -782,7 +797,7 @@ def test_apply_approved_proposal_with_files():
     pid2, _ = pr.create(home, "Break the thing", "Set v to 3.")
     f2 = home / "proposals" / "runtime" / pid2 / "config"; f2.mkdir(parents=True)
     (f2 / "thing.json").write_text('{"v": 3}', encoding="utf-8")
-    approvals.tell(cfg.state_dir, pid2, f2.parent, lambda _: 1, "x")
+    approvals.tell(cfg.state_dir, pid2, f2.parent, lambda *_: ("telegram", 1), "x")
     pr.settle(home, f"ok {pid2}", cfg.state_dir)
     res2 = apply.apply_approved(cfg, notify=sent.append, test_cmd=test_cmd)
     assert res2[0][1] is False and (rt / "config" / "thing.json").read_text(encoding="utf-8") == '{"v": 2}'
@@ -790,7 +805,7 @@ def test_apply_approved_proposal_with_files():
     # a proposal aiming outside the allowed tree is refused
     pid3, _ = pr.create(home, "Steal env", "…")
     (home / "proposals" / "runtime" / pid3).mkdir(); (home / "proposals" / "runtime" / pid3 / ".env").write_text("x", encoding="utf-8")
-    approvals.tell(cfg.state_dir, pid3, home / "proposals" / "runtime" / pid3, lambda _: 1, "x")
+    approvals.tell(cfg.state_dir, pid3, home / "proposals" / "runtime" / pid3, lambda *_: ("telegram", 1), "x")
     pr.settle(home, f"ok {pid3}", cfg.state_dir)
     assert apply.apply_approved(cfg, test_cmd=test_cmd)[0][2].startswith("refused")
 
@@ -1049,52 +1064,57 @@ def test_apply_runs_between_breaths():
     assert calls == []                       # not while a restart is pending
 
 
+def _telegram():
+    from body.channels.telegram import Telegram
+    return Telegram({"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "1"}, Path(tempfile.mkdtemp()), whisper_model=None)
+
+
 def test_a_streak_of_refused_polls_becomes_one_fault_then_recovers():
-    from body.telegram import FAULT_AFTER, Telegram
-    tg = Telegram("t", "1", Path(tempfile.mkdtemp()))
-    for _ in range(FAULT_AFTER - 1):
-        tg._note_fault("Conflict: webhook is active")
-    assert tg.inbound_fault is None                  # a short streak is a transient, not an outage
-    tg._note_fault("Conflict: webhook is active")
-    assert tg.inbound_fault == "Conflict: webhook is active"
-    tg.inbound_fault = None
-    tg._note_fault("Conflict: webhook is active")
-    assert tg.inbound_fault is None                  # raised once, not once per poll
-    tg._note_healthy()
+    from unittest import mock
+    from body.channels import base
+    tg, up = _telegram(), False
+
+    def hear(mark):
+        if not up:
+            raise base.Refused("Conflict: webhook is active")
+        return []
+    tg._hear = hear
+    with mock.patch.object(base.time, "sleep"):
+        for _ in range(base.FAULT_AFTER - 1):
+            assert tg.listen(None) == []
+        assert tg.inbound_fault is None                  # a short streak is a transient, not an outage
+        tg.listen(None)
+        assert tg.inbound_fault == "Conflict: webhook is active"
+        tg.inbound_fault = None
+        tg.listen(None)
+        assert tg.inbound_fault is None                  # raised once, not once per poll
+        up = True
+        tg.listen(None)
     assert tg.inbound_ok_again and tg._fault_streak == 0
 
 
-def test_a_media_download_rides_out_a_stall_and_gives_up_after_its_tries():
+def test_a_download_rides_out_a_stall_and_gives_up_after_its_tries():
+    from unittest import mock
     import httpx
-    from body import telegram as tgmod
-    real_sleep = tgmod.time.sleep
-    tgmod.time.sleep = lambda s: None
-    try:
-        tg = tgmod.Telegram("t", "1", Path(tempfile.mkdtemp()))
-        tries = []
+    from body.channels import base
+    tg, tries = _telegram(), []
 
-        def stalls_twice(*a):
+    def stalls(times):
+        def fetch():
             tries.append(1)
-            if len(tries) <= 2:
+            if len(tries) <= times:
                 raise httpx.ReadTimeout("The read operation timed out")
-            return "C:/media/photo_160138.jpg"
-        tg._download_once = stalls_twice
-        assert tg._download("f", "photo", "image/jpeg") == "C:/media/photo_160138.jpg"
-        assert len(tries) == 3                           # two stalls, then the photo
+            yield b"a photo"
+        return fetch
+    with mock.patch.object(base.time, "sleep"):
+        got = Path(tg.take_file("photo", stalls(2), None, ".jpg"))
+        assert len(tries) == 3 and got.read_bytes() == b"a photo" and got.suffix == ".jpg"       # two stalls, then the photo
         tries.clear()
-
-        def dead(*a):
-            tries.append(1)
-            raise httpx.ReadTimeout("down")
-        tg._download_once = dead
-        try:
-            tg._download("f", "photo", "image/jpeg")
-            raise AssertionError("a dead link must still fail, so normalize() can say so")
-        except httpx.ReadTimeout:
-            pass
-        assert len(tries) == tg.DOWNLOAD_TRIES
-    finally:
-        tgmod.time.sleep = real_sleep
+        assert "could not be fetched" in tg.take_file("photo", stalls(99), None, ".jpg") and len(tries) == base.TRIES
+    tries.clear()
+    with mock.patch.object(base, "MAX_DOWNLOAD", 3):                                             # and one without an end is not taken
+        assert "larger than" in tg.take_file("photo", stalls(0), "x.jpg") and len(tries) == 1
+    assert [p.name for p in tg.media_dir.rglob("*") if p.is_file()] == [got.name]
 
 
 def test_a_wake_consumed_but_not_run_survives_a_stop():
@@ -1130,60 +1150,61 @@ def test_a_wake_consumed_but_not_run_survives_a_stop():
     assert len(ran) == 1 and left == [w for w in ("w1", "w2") if f"wake {w}" not in ran], (ran, left)
 
 
-def test_a_slow_reply_to_sendmessage_is_not_sent_twice():
+def test_a_slow_answer_to_a_message_does_not_send_it_twice():
+    from unittest import mock
     import httpx
-    from body import telegram as tgmod
-    real_sleep = tgmod.time.sleep
-    tgmod.time.sleep = lambda s: None
-    try:
-        tg = tgmod.Telegram("t", "1", Path(tempfile.mkdtemp()))
-        posts = []
+    from body.channels import base
+    tg, posts = _telegram(), []
 
-        class OK:
-            def json(self):
-                return {"ok": True}
+    class OK:
+        def json(self):
+            return {"ok": True, "result": {"message_id": 7}}
 
-        def slow_reply(*a, **k):
+    def post(first, error):
+        def call(*a, **k):
             posts.append(1)
-            if len(posts) == 1:
-                raise httpx.ReadTimeout("The read operation timed out")
+            if len(posts) <= first:
+                raise error
             return OK()
-        tg.client.post = slow_reply
-        ok, _ = tg._send_text("hello")
-        assert ok and len(posts) == 1                    # delivered once, never re-posted
+        return call
+    with mock.patch.object(base.time, "sleep"):
+        tg.client.post = post(1, httpx.ReadTimeout("The read operation timed out"))
+        assert tg.send("hello")[0] and len(posts) == 1                   # delivered once, never posted again
         posts.clear()
-
-        def no_connect(*a, **k):                         # nothing reached Telegram: retrying is safe and still happens
-            posts.append(1)
-            if len(posts) <= 2:
-                raise httpx.ConnectTimeout("_ssl.c:993: The handshake operation timed out")
-            return OK()
-        tg.client.post = no_connect
-        ok, _ = tg._send_text("hello")
-        assert ok and len(posts) == 3
-    finally:
-        tgmod.time.sleep = real_sleep
+        assert tg.tell("hello") is None                                  # but it isn't certain that they have seen it
+        posts.clear()
+        tg.client.post = post(2, httpx.ConnectTimeout("_ssl.c:993: The handshake operation timed out"))
+        assert tg.tell("hello") == 7 and len(posts) == 3                 # nothing reached Telegram: trying again is safe
+        posts.clear()
+        tg.once = True                                                   # a service that drops the second copy
+        tg.client.post = post(1, httpx.ReadTimeout("slow"))
+        assert tg.tell("hello") == 7 and len(posts) == 2
 
 
-def test_inbound_block_is_announced_on_the_channel_that_still_works():
+def test_a_channel_that_hears_nothing_is_announced():
     b = _fake_body()
-    b.tg = _FakeTg()
-    b.tg.inbound_fault = "Conflict: can't use getUpdates method while webhook is active"
-    b._check_inbound_health()
-    assert b.tg.webhooks_deleted == 1                        # a named webhook is reclaimed
-    assert len(b.tg.sent) == 1 and "not receiving" in b.tg.sent[0]
-    assert b.tg.inbound_fault is None                        # consumed, so it is not re-announced
-    b.tg.sent.clear()
-    b.tg.inbound_fault = "Conflict: blocked again"
-    b._check_inbound_health()
-    assert b.tg.sent == [] and b.tg.webhooks_deleted == 1     # rate-limited: a flap is not a stream
-    b.tg.inbound_ok_again = True
-    b._check_inbound_health()
-    assert len(b.tg.sent) == 1 and "working again" in b.tg.sent[0]
+    b.channels, ch = _FakeTg(), _Line()
+    ch.inbound_fault = "Conflict: can't use getUpdates method while webhook is active"
+    b._check_inbound_health(ch)
+    assert ch.reclaimed == 1                                  # a webhook that is named is taken off
+    assert len(b.channels.sent) == 1 and "not receiving Telegram" in b.channels.sent[0] and "Deleted the webhook" in b.channels.sent[0]
+    assert ch.inbound_fault is None                           # consumed, so it is not re-announced
+    b.channels.sent.clear()
+    ch.inbound_fault = "Conflict: blocked again"
+    b._check_inbound_health(ch)
+    assert b.channels.sent == [] and ch.reclaimed == 1        # rate-limited: a flap is not a stream
+    ch.inbound_ok_again = True
+    b._check_inbound_health(ch)
+    assert len(b.channels.sent) == 1 and "working again" in b.channels.sent[0]
+    other = _Line()
+    other.name, other.label, other.inbound_fault = "discord", "Discord", "no such host"
+    b._check_inbound_health(other)
+    assert "Discord" in b.channels.sent[1]                    # one that is quiet doesn't hide another
 
 
-def test_poller_settles_verdicts_and_wakes_the_loop():
-    from body import approvals, proposals as pr
+def test_listening_settles_verdicts_and_wakes_the_loop():
+    from body import proposals as pr
+    from body.channels import Heard
     from body.state import State
     b = _fake_body()
     p1, f1 = pr.create(b.cfg.home, "First", "…")
@@ -1192,38 +1213,35 @@ def test_poller_settles_verdicts_and_wakes_the_loop():
     (f3.parent / p3 / "docs").mkdir(parents=True)
     (f3.parent / p3 / "docs" / "a.md").write_text("x", encoding="utf-8")
 
-    class Tg(_FakeTg):
+    class Line(_Line):
         calls = 0
 
-        def tell(self, text):
-            self.sent.append(text)
-            return 50
-
-        def get_updates(self, offset, timeout=0):
-            Tg.calls += 1
-            if Tg.calls > 1:
+        def listen(self, mark):
+            self.calls += 1
+            if self.calls > 1:
                 b.stop.set()
                 return []
-            return [{"update_id": 11, "text": f"ok {p1}"},
-                    {"update_id": 12, "text": f"Later for {p2}, please. Also, my weekend was good."},
-                    {"update_id": 13, "text": "no worries, take your time"}, *({"update_id": u, "message_id": n, "text": f"ok {p3}"} for u, n in ((14, 48), (15, 49)))]
+            said = [(11, None, f"ok {p1}"), (12, None, f"Later for {p2}, please. Also, my weekend was good."), (13, None, "no worries, take your time"),
+                    (14, 48, f"ok {p3}"), (15, 49, f"ok {p3}")]
+            return [(str(n), Heard(ref=str(n), order=order, text=text)) for n, order, text in said]
 
-        def normalize(self, u):
-            return {"message_id": None, **u, "chat_id": "", "sender": "Operator", "media": []}
+        def read(self, raw):
+            return raw
 
-    b.tg = Tg()
-    b.poll_loop()
+    b.channels = _FakeTg()
+    b.listen_loop(Line())
     assert b.wake.is_set()                                            # the main loop is nudged to apply
     assert pr.status_of(f1) == "approved" and pr.status_of(f2) == "later"
     with State(b.cfg.state_dir) as db:
-        pending = [r["update_id"] for r in db.unanswered()]
-    assert pending == [12, 13]                                        # `ok <id>` is bookkeeping; the rest is conversation
-    assert [s for s in b.tg.sent if s.startswith("[body] proposal")] == [f"[body] proposal {p1}: approved.",
-                                                                        f"[body] proposal {p2}: later."]
+        pending = [r["ref"] for r in db.unanswered()]
+        assert db.get("heard telegram") == "15" and db.get("last_channel") == "telegram"
+    assert pending == ["12", "13"]                                    # `ok <id>` is bookkeeping; the rest is conversation
+    assert [s for s in b.channels.sent if s.startswith("[body] proposal")] == [f"[body] proposal {p1}: approved.",
+                                                                              f"[body] proposal {p2}: later."]
     # two that were on their way together: the second came before its files were named, too
-    told = [s for s in b.tg.sent if "NOT approved yet" in s]
+    told = [s for s in b.channels.sent if "NOT approved yet" in s]
     assert len(told) == 2 and all("docs/a.md" in s for s in told) and "came before" in told[1] and pr.status_of(f3) == "open"
-    assert pr.settle_all(b.cfg.home, f"ok {p3}", b.cfg.state_dir, 51)[0] == [(p3, "approved")]
+    assert pr.settle_all(b.cfg.home, f"ok {p3}", b.cfg.state_dir, ("telegram", 51))[0] == [(p3, "approved")]
 
 
 def test_git_never_prompts_or_hangs():
@@ -1354,12 +1372,12 @@ def test_the_hit_your_limit_wording_is_a_cap():
         S.engines.base.run_once = _FakeClaude(capped, failed)
         try:
             try:
-                s.breathe("hello", kind="telegram", label="m1")
+                s.breathe("hello", kind="conversation", label="m1")
                 raise AssertionError("the Fable-limit wording should raise CapError")
             except S.CapError as e:
                 assert e.reset_hint.startswith("6pm"), e.reset_hint
             try:
-                s.breathe("hello", kind="telegram", label="m2")
+                s.breathe("hello", kind="conversation", label="m2")
                 raise AssertionError("an ordinary failure should raise BreathError")
             except S.CapError:
                 raise AssertionError("an ordinary failure must not be read as a cap")
@@ -1376,7 +1394,7 @@ def test_a_cap_on_a_new_sessions_first_breath_does_not_wedge_it():
         S.engines.base.run_once = fake = _FakeClaude(_FakeClaude.CAP, _FakeClaude.ok())
         try:
             try:
-                s.breathe("hello", kind="telegram", label="m1")
+                s.breathe("hello", kind="conversation", label="m1")
                 raise AssertionError("the cap should have been raised")
             except S.CapError:
                 pass
@@ -1385,7 +1403,7 @@ def test_a_cap_on_a_new_sessions_first_breath_does_not_wedge_it():
             closed = json.loads((Path(tmp) / "sessions.jsonl").read_text(encoding="utf-8").strip())
             assert closed["created"] is True and closed["breaths"] == 0
             assert s.state.get("id") is None
-            assert s.breathe("hello", kind="telegram", label="m1").ok      # the fallback retry
+            assert s.breathe("hello", kind="conversation", label="m1").ok      # the fallback retry
             assert fake.calls == ["--session-id", "--session-id"]
             assert fake.sids[0] != fake.sids[1], "the retry must not re-use the refused session"
             assert s.state["breaths"] == 1
@@ -1402,7 +1420,7 @@ def test_b_a_session_stranded_before_its_first_breath_heals_itself():
         real = S.engines.base.run_once
         S.engines.base.run_once = fake = _FakeClaude(_FakeClaude.IN_USE, _FakeClaude.ok())
         try:
-            assert s.breathe("hello", kind="telegram", label="m2").ok
+            assert s.breathe("hello", kind="conversation", label="m2").ok
             assert fake.calls == ["--session-id", "--session-id"]
             assert s.state["id"] != "9b764e71-17a8-46ae-b314-dfcad28ee591"
             assert s.state["created"] is True and s.state["breaths"] == 1
@@ -1417,7 +1435,7 @@ def test_c_a_session_with_breaths_behind_it_is_resumed_not_discarded():
         real = S.engines.base.run_once
         S.engines.base.run_once = fake = _FakeClaude(_FakeClaude.IN_USE, _FakeClaude.ok())
         try:
-            assert s.breathe("hello", kind="telegram", label="m3").ok
+            assert s.breathe("hello", kind="conversation", label="m3").ok
             assert fake.calls == ["--session-id", "--resume"]
             assert s.state["id"] == "abc" and s.state["breaths"] == 10
         finally:
@@ -1572,12 +1590,12 @@ def _home_with_log(entries: dict) -> Path:
 def test_since_handoff_carries_what_the_handoff_cannot():
     from body.boot import since_handoff
     home = _home_with_log({
-        "2026-09-23": [("22:50:00", "C", "before the handoff"), ("23:30:00", "C", "late last night, after it")],
+        "2026-09-23": [("22:50:00", "Operator", "before the handoff"), ("23:30:00", "Operator", "late last night, after it")],
         "2026-09-24": [("08:30:04", "drive morning", "Morning. Orient from the handoff…"),
-                       ("09:33:45", "C", "How are you doing Agent?"),
+                       ("09:33:45", "Operator", "How are you doing Agent?"),
                        ("10:00:00", "body", "context compacted (auto)"),
                        ("10:05:00", "Agent", "The review is back.\n\n**What held:** most of it\n- one item"),
-                       ("11:34:05", "C", "x" * 900)],
+                       ("11:34:05", "Operator", "x" * 900)],
     })
     out = "\n".join(since_handoff(home, datetime(2026, 9, 23, 23, 0), datetime(2026, 9, 24, 12, 0)))
     assert "before the handoff" not in out
@@ -1592,7 +1610,7 @@ def test_since_handoff_carries_what_the_handoff_cannot():
 def test_since_handoff_keeps_operators_words_when_the_budget_runs_out():
     from body import boot
     from body.boot import since_handoff
-    rows = [(f"09:{m:02d}:00", "Agent", "y" * 300) for m in range(40)] + [("08:00:00", "C", "the one that matters")]
+    rows = [(f"09:{m:02d}:00", "Agent", "y" * 300) for m in range(40)] + [("08:00:00", "Operator", "the one that matters")]
     home = _home_with_log({"2026-09-24": sorted(rows)})
     out = "\n".join(since_handoff(home, datetime(2026, 9, 24, 4, 0), datetime(2026, 9, 24, 12, 0)))
     assert "08:00 Operator: the one that matters" in out
@@ -1606,7 +1624,7 @@ def test_orientation_after_compaction_points_at_the_handoff_instead_of_repeating
     from body.boot import compose
     now = datetime.now().replace(microsecond=0)
     said = now - timedelta(minutes=30)
-    home = _home_with_log({said.date().isoformat(): [(said.strftime("%H:%M:%S"), "C", "How are you doing Agent?")]})
+    home = _home_with_log({said.date().isoformat(): [(said.strftime("%H:%M:%S"), "Operator", "How are you doing Agent?")]})
     (home / "memory" / "handoff.md").write_text("## NOW: apply refuter round 134", encoding="utf-8")
     os.utime(home / "memory" / "handoff.md", ((now - timedelta(hours=3)).timestamp(),) * 2)
     runtime = Path(tempfile.mkdtemp())
@@ -1901,7 +1919,7 @@ def test_a_reply_and_a_drive_carry_the_post_box_note_and_the_look_cannot_stop_th
 
     def message(n):
         with State(b.cfg.state_dir) as db:
-            db.enqueue(n, "C", "hello", {})
+            db.enqueue("telegram", n, "Operator", "hello")
             db.conn.execute("UPDATE inbox SET received='2026-01-01T00:00:00'")
             db.conn.commit()
 
@@ -2145,21 +2163,21 @@ def test_a_telegram_reply_goes_out_before_the_sync():
     order = []
 
     class Tg(_FakeTg):
-        def send(self, text, chat_id=None, **kw):
+        def send(self, text, to="", **kw):
             order.append("send")
             return True, "1 message(s)"
 
         def speak(self, *a, **kw):
             return ""
 
-    b.tg = Tg()
+    b.channels = Tg()
     b._breathe = lambda prompt, **kw: Result(text="the reply", ok=True, session_id="s", model="m")
     real = M.sync.sync_self
     M.sync.sync_self = lambda home, label="": order.append("sync") or "committed and pushed"
     try:
         from body.state import State
         with State(b.cfg.state_dir) as db:
-            db.enqueue(1, "C", "hello", {})
+            db.enqueue("telegram", 1, "Operator", "hello")
             db.conn.execute("UPDATE inbox SET received='2026-01-01T00:00:00'")
             db.conn.commit()
         b.answer_inbox()
@@ -2518,7 +2536,7 @@ def test_memory_alarm_reads_real_memory_and_reports_a_heavy_process_once():
     assert procs.heavy(2 ** 50) == []
 
     b = _fake_body()
-    b.tg = _FakeTg()
+    b.channels = _FakeTg()
     real = procs.heavy, procs.running
     rows, alive = [], {4242}
     procs.heavy = lambda limit: [r for r in rows if r[2] >= limit]
@@ -2528,18 +2546,18 @@ def test_memory_alarm_reads_real_memory_and_reports_a_heavy_process_once():
         rows[:] = [(4242, "python.exe", int(n_gb * gb), 111)]
         b.watch_memory()
         for _ in range(40):                                  # the send runs on its own thread
-            if len(b.tg.sent) >= sent:
+            if len(b.channels.sent) >= sent:
                 break
             time.sleep(0.05)
         time.sleep(0.1)
-        assert len(b.tg.sent) == sent, (n_gb, b.tg.sent)
+        assert len(b.channels.sent) == sent, (n_gb, b.channels.sent)
 
     try:
         watch(23.9, 0)                                       # under the alarm: nothing said
         assert M.memory_note == "" and "memory" not in M.header(datetime.now(), "drive")
         watch(30, 1)
-        assert "pid 4242" in b.tg.sent[0] and "30 GB" in b.tg.sent[0] and "not under Agent's body" in b.tg.sent[0]
-        assert "Nothing has been stopped" in b.tg.sent[0]
+        assert "pid 4242" in b.channels.sent[0] and "30 GB" in b.channels.sent[0] and "not under Agent's body" in b.channels.sent[0]
+        assert "Nothing has been stopped" in b.channels.sent[0]
         assert "memory: python.exe pid 4242 at 30 GB" in M.header(datetime.now(), "drive")
         watch(30, 1)                                         # the same process is not reported twice
         watch(59, 1)                                         # nor for growth short of double
@@ -2923,7 +2941,7 @@ class _Streaming:
         import body.session as S
         self.M, self.S = M, S
         self.b = _fake_body()
-        self.b.tg = _VoiceTg()
+        self.b.channels = _VoiceTg()
         self.scenarios, self.says = list(scenarios), says
         self.args: list[list[str]] = []
         self.plain = []                  # what the one-JSON path returns, when a test expects it to be used
@@ -2957,12 +2975,12 @@ class _Streaming:
     def message(self, uid, text):
         from body.state import State
         with State(self.b.cfg.state_dir) as db:
-            db.enqueue(uid, "Operator", text, {})
+            db.enqueue("telegram", uid, "Operator", text)
         if self.b.mail:
             self.b.mail.arrived.set()
 
     def waiting(self):
-        return [m["update_id"] for m in self.b._pending()]
+        return [int(m["ref"]) for m in self.b._pending()]
 
     def drive(self):
         return self.b._breathe("work", kind="drive", label="making")
@@ -2978,7 +2996,7 @@ def test_a_message_reaches_a_running_drive_and_counts_as_answered_only_when_some
             res = t.drive()
             assert res.text == "heard: and another thing", (scenario, res.text)     # it got there, mid-breath
             assert t.waiting() == left, (scenario, t.waiting())
-            assert t.b.read_unanswered == ({7} if left and scenario != "never_read" else set()), scenario
+            assert t.b.read_unanswered == ({1} if left and scenario != "never_read" else set()), scenario
             assert t.b.mail is None
 
 
@@ -2986,18 +3004,18 @@ def test_the_note_carries_his_words_its_time_and_where_an_answer_goes():
     from body.main import compose_mid_breath
     from body.midbreath import IN_A_DRIVE
     now = datetime(2026, 12, 21, 18, 5)
-    one = [{"update_id": 1, "received": "2026-12-21T18:04:50", "sender": "Operator", "text": "line one\nline two"}]
+    one = [{"id": 1, "channel": "telegram", "received": "2026-12-21T18:04:50", "sender": "Operator", "text": "line one\nline two"}]
     text = compose_mid_breath(one, IN_A_DRIVE, now)
     assert text.startswith("[2026-12-21 Mon 18:05") and "Telegram from Operator, while you are working" in text
-    assert "line one\nline two" in text and text.endswith(IN_A_DRIVE) and "send_telegram" in IN_A_DRIVE
-    two = one + [{**one[0], "update_id": 2, "text": "second"}]
+    assert "line one\nline two" in text and text.endswith(IN_A_DRIVE) and "send_message" in IN_A_DRIVE
+    two = one + [{**one[0], "id": 2, "text": "second"}]
     assert "[18:04] line one" in compose_mid_breath(two, IN_A_DRIVE, now) and "[18:04] second" in compose_mid_breath(two, IN_A_DRIVE, now)
 
 
 def test_a_burst_is_handed_over_whole():
     from body.midbreath import Mail
-    rows, settled = [{"update_id": 1}, {"update_id": 2}], [False, True, True]
-    m = Mail("drive", [], lambda known: ([r for r in rows if r["update_id"] not in known], settled.pop(0)),
+    rows, settled = [{"id": 1}, {"id": 2}], [False, True, True]
+    m = Mail("drive", [], lambda known: ([r for r in rows if r["id"] not in known], settled.pop(0)),
              lambda r, how: f"{len(r)} rows", lambda ids, how: None)
     assert m.take() is None                      # still landing
     note = m.take()
@@ -3011,7 +3029,7 @@ def _mail_with(kind="drive", *batches):
     """A Mail whose inbox gives one batch of ids per look, and the list of what it reported answered."""
     from body.midbreath import Mail
     left, told = [list(b) for b in batches], []
-    m = Mail(kind, [], lambda known: ([{"update_id": i} for i in left.pop(0)] if left else [], True),
+    m = Mail(kind, [], lambda known: ([{"id": i} for i in left.pop(0)] if left else [], True),
              lambda rows, how: "x", lambda ids, how: told.append(ids))
     notes = []
     for _ in batches:
@@ -3021,7 +3039,7 @@ def _mail_with(kind="drive", *batches):
 
 
 def test_a_send_begun_before_the_message_was_read_does_not_answer_it():
-    send = "mcp__agent__send_telegram"
+    send = "mcp__agent__send_message"
     m, (note,), told = _mail_with("drive", [7])
     m.tool_called("t1", send)                    # on its way to Operator already
     m.saw(note.uuid)
@@ -3038,7 +3056,7 @@ def test_of_two_messages_a_send_answers_only_the_one_that_was_read():
     m.tool_called("t1", "mcp__agent__send_voice")
     m.tool_returned("t1", "Sent (1 message(s)).", False)
     assert told == [[7]] and m.left_over() == {8: False} and m.unread(8) and not m.unread(7)
-    m, (first, second), told = _mail_with("telegram", [7], [8])     # and so does a reply's final text
+    m, (first, second), told = _mail_with("conversation", [7], [8])     # and so does a reply's final text
     m.saw(first.uuid)
     m.wrote_final()
     assert m.by_final == [7] and m.left_over() == {8: False}
@@ -3049,7 +3067,7 @@ def test_a_message_during_a_reply_is_answered_by_the_final_text_or_by_a_turn_of_
         with _Streaming(scenario) as t:
             t.message(6, "first question")
             t.b.answer_inbox()
-            assert t.b.tg.sent == [sent], (scenario, t.b.tg.sent)
+            assert t.b.channels.sent == [sent], (scenario, t.b.channels.sent)
             assert t.waiting() == [], (scenario, t.waiting())
 
 
@@ -3057,20 +3075,20 @@ def test_a_message_a_reply_never_read_gets_its_own_breath():
     with _Streaming("never_read", "quiet") as t:
         t.message(6, "first question")
         t.b.answer_inbox()
-        assert t.b.tg.sent == ["heard: and another thing", "done"] and t.waiting() == [] and len(t.args) == 2
+        assert t.b.channels.sent == ["heard: and another thing", "done"] and t.waiting() == [] and len(t.args) == 2
 
 
 def test_a_cap_mid_breath_offers_the_message_again_unless_it_was_answered():
     with _Streaming("cap", "ignores") as t:          # the fallback mind is handed it afresh
         t.message(6, "first question")
         t.b.answer_inbox()
-        assert t.b.tg.sent == ["heard: and another thing"] and t.waiting() == [] and len(t.args) == 2
+        assert t.b.channels.sent == ["heard: and another thing"] and t.waiting() == [] and len(t.args) == 2
     with _Streaming("answers_then_cap", "quiet") as t:   # answered before the cap: not answered twice
         assert t.drive().text == "done" and t.waiting() == []
     with _Streaming("cap", "cap") as t:              # both minds capped: everything waits
         t.message(6, "first question")
         t.b.answer_inbox()
-        assert t.waiting() == [6, 7] and len(t.b.tg.sent) == 1 and "usage cap" in t.b.tg.sent[0]
+        assert t.waiting() == [6, 7] and len(t.b.channels.sent) == 1 and "usage cap" in t.b.channels.sent[0]
 
 
 def test_what_a_breath_reads_is_never_taken_for_the_clis_own_failure():
@@ -3131,31 +3149,31 @@ def test_the_busy_line_is_held_back_while_the_message_can_still_be_read():
     import time
     from body.midbreath import Mail
     b = _fake_body()
-    b.tg, real = _FakeTg(), __import__("body.main", fromlist=["x"]).UNREAD_NOTICE_S
+    b.channels, real = _FakeTg(), __import__("body.main", fromlist=["x"]).UNREAD_NOTICE_S
     import body.main as M
     M.UNREAD_NOTICE_S = 0.2
     try:
         for read, lines in ((True, 0), (False, 1)):
-            b.tg.sent, b.busy, b.busy_notified = [], ("drive", "making"), False
-            b.mail = Mail("drive", [], lambda k: ([{"update_id": 7}], True), lambda r, h: "x", lambda i, h: None)
+            b.channels.sent, b.busy, b.busy_notified = [], ("drive", "making"), False
+            b.mail = Mail("drive", [], lambda k: ([{"id": 7}], True), lambda r, h: "x", lambda i, h: None)
             note = b.mail.take()
             b._maybe_busy_notice(7)
-            assert b.tg.sent == []
+            assert b.channels.sent == []
             if read:
                 b.mail.saw(note.uuid)
             time.sleep(0.5)
-            assert len(b.tg.sent) == lines, (read, b.tg.sent)
-        b.tg.sent, b.busy_notified = [], False
+            assert len(b.channels.sent) == lines, (read, b.channels.sent)
+        b.channels.sent, b.busy_notified = [], False
         b._maybe_busy_notice(7)
         b.mail = None                                # the breath ended first: its answer is on the way
         time.sleep(0.5)
-        assert b.tg.sent == []
+        assert b.channels.sent == []
     finally:
         M.UNREAD_NOTICE_S = real
 
 
 class _VoiceTg(_FakeTg):
-    def send(self, text, chat_id=None, **kw):
+    def send(self, text, to="", **kw):
         return super().send(text)
 
     def speak(self, text, *a, **kw):
@@ -3189,7 +3207,7 @@ class _Failing:
         from body.session import Result
         self.M, self.O, self.outcomes, self.prompts = M, O, list(outcomes), []
         self.b = b = _fake_body()
-        b.tg = _VoiceTg()
+        b.channels = _VoiceTg()
         b.conversation_grace = b.apply_proposals = b.check_requests = lambda *a, **k: None
         self.online, self.credentials, self.asked = True, 1.0, 0
         self.wakes = b.scheduler.state_dir / "wakeups.json"
@@ -3210,7 +3228,7 @@ class _Failing:
         """The body has ended, however it ended, and the next one starts on what it left."""
         old = self.b
         self.b = b = self.M.Body(old.cfg)
-        b.tg, b.session.breathe = old.tg, self.breathe
+        b.channels, b.session.breathe = old.channels, self.breathe
         b.conversation_grace = b.apply_proposals = b.check_requests = lambda *a, **k: None
         b.recover()
         return self
@@ -3248,7 +3266,7 @@ class _Failing:
     def message(self, uid=1, text="hello"):
         from body.state import State
         with State(self.b.cfg.state_dir) as db:
-            db.enqueue(uid, "Operator", text, {})
+            db.enqueue("telegram", uid, "Operator", text)
 
     def drive(self, **more):
         """The rhythm is one drive that began two minutes ago. It is a drive of that
@@ -3270,7 +3288,7 @@ class _Failing:
         return sorted(w["id"] for w in json.loads(self.wakes.read_text(encoding="utf-8")))
 
     def waiting(self):
-        return [m["update_id"] for m in self.b._pending()]
+        return [int(m["ref"]) for m in self.b._pending()]
 
     def log(self):
         return "".join(p.read_text(encoding="utf-8") for p in (self.b.cfg.home / "memory").glob("????-??-??.md"))
@@ -3320,7 +3338,7 @@ def test_an_outage_is_told_from_a_failure_on_both_paths():
         try:
             for kind in ("network", "signin"):
                 try:
-                    s.breathe("hello", kind="telegram", label="m")
+                    s.breathe("hello", kind="conversation", label="m")
                     raise AssertionError("no error")
                 except S.OutageError as e:
                     assert e.kind == kind, e.kind
@@ -3359,7 +3377,7 @@ def test_a_wake_whose_breath_fails_is_tried_twice_more_and_then_written_down():
         assert f.tick(later=3) == 2 and "broke off" in f.prompts[1] and "Tool failed" in f.prompts[1]
         assert f.tick(later=10) == 2 and f.tick(later=11) == 3
         assert f.scheduled() == [] and "do w1" in f.log() and "given up" in f.log(), f.log()
-        assert f.b.tg.sent == []                       # mine to read in the log, not Operator's to hear about
+        assert f.b.channels.sent == []                       # mine to read in the log, not Operator's to hear about
     with _Failing(boom, "done", wakes=[_wake("loop", every_min=30)]) as f:
         f.tick()
         assert f.scheduled() == ["loop"] and f.tick(later=6) == 1      # a loop has its own next time
@@ -3399,28 +3417,28 @@ def test_a_message_is_kept_through_an_outage_and_answered_after_it():
     with _Failing(_outage("network"), _outage("network"), "here I am") as f:
         f.message()
         f.tick()
-        assert f.waiting() == [1] and len(f.b.tg.sent) == 1 and "kept" in f.b.tg.sent[0], f.b.tg.sent
+        assert f.waiting() == [1] and len(f.b.channels.sent) == 1 and "kept" in f.b.channels.sent[0], f.b.channels.sent
         f.online = False
         f.message(2, "are you there?")
         assert f.tick(later=30) == 1 and f.asked       # the network is asked before a breath is spent on it
         f.online = True
         assert f.tick() == 2 and f.waiting() == [1, 2]
-        assert len(f.b.tg.sent) == 1                   # one line for one outage
+        assert len(f.b.channels.sent) == 1                   # one line for one outage
         assert f.tick(later=1) == 2                    # the second wait is longer than the first
         assert f.tick(later=2) == 3 and f.waiting() == []
-        assert f.b.tg.sent[1:] == ["here I am"] and "reached again" in f.log() and f.b.outage is None
+        assert f.b.channels.sent[1:] == ["here I am"] and "reached again" in f.log() and f.b.outage is None
 
 
 def test_signed_out_is_told_at_once_and_ends_with_the_login():
     with _Failing(_outage("signin"), "back", wakes=[_wake()]) as f:
         f.tick()
-        assert len(f.b.tg.sent) == 1 and "claude auth login" in f.b.tg.sent[0]     # nobody else can fix this one
+        assert len(f.b.channels.sent) == 1 and "claude auth login" in f.b.channels.sent[0]     # nobody else can fix this one
         assert f.tick(later=5) == 1
         f.credentials = 2.0
         assert f.tick() == 2 and f.scheduled() == [] and f.asked == 0
     with _Failing(_outage("network"), wakes=[_wake()]) as f:
         f.tick()
-        assert f.b.tg.sent == []                       # nothing of his is waiting, so nothing to tell him yet
+        assert f.b.channels.sent == []                       # nothing of his is waiting, so nothing to tell him yet
 
 
 def test_an_outage_that_changes_its_kind_says_so_once():
@@ -3429,7 +3447,7 @@ def test_an_outage_that_changes_its_kind_says_so_once():
         f.tick()
         f.tick(later=2)
         f.tick(later=60)
-        assert len(f.b.tg.sent) == 2 and "auth login" in f.b.tg.sent[1], f.b.tg.sent
+        assert len(f.b.channels.sent) == 2 and "auth login" in f.b.channels.sent[1], f.b.channels.sent
 
 
 def test_a_message_whose_breath_fails_is_tried_twice_more_and_then_he_is_told():
@@ -3438,18 +3456,18 @@ def test_a_message_whose_breath_fails_is_tried_twice_more_and_then_he_is_told():
     with _Failing(boom, "second time lucky") as f:
         f.message()
         f.tick()
-        assert f.waiting() == [1] and f.b.tg.sent == [] and f.tick() == 1
+        assert f.waiting() == [1] and f.b.channels.sent == [] and f.tick() == 1
         assert f.tick(later=2) == 2 and not any("broke off" in p for p in f.prompts)     # it had not begun
-        assert f.waiting() == [] and f.b.tg.sent == ["second time lucky"] and f.b.owed.items == {}
+        assert f.waiting() == [] and f.b.channels.sent == ["second time lucky"] and f.b.owed.items == {}
     with _Failing(boom, boom, boom, "the next one") as f:
         f.message()
         f.tick(); f.tick(later=2); f.tick(later=2)
         assert len(f.prompts) == 2
         f.tick(later=4)
-        assert len(f.prompts) == 3 and f.waiting() == [] and len(f.b.tg.sent) == 1 and "3 times" in f.b.tg.sent[0]
+        assert len(f.prompts) == 3 and f.waiting() == [] and len(f.b.channels.sent) == 1 and "3 times" in f.b.channels.sent[0]
         f.message(2, "try this")
         f.tick()
-        assert f.b.tg.sent[1] == "the next one" and "broke off" not in f.prompts[3]
+        assert f.b.channels.sent[1] == "the next one" and "broke off" not in f.prompts[3]
     boom.began = True
     with _Failing(boom, "second time lucky") as f:
         f.message(); f.tick(); f.tick(later=2)
@@ -3488,14 +3506,14 @@ def test_a_reply_telegram_would_not_take_is_sent_when_it_will():
     class Tg(_VoiceTg):
         answers = []
 
-        def send(self, text, chat_id=None, **kw):
+        def send(self, text, to="", **kw):
             ok, detail = self.answers.pop(0) if self.answers else (True, "1 message(s)")
             if ok:
                 self.sent.append(text)
             return ok, detail
 
     with _Failing("the first reply", "the second reply") as f:
-        f.b.tg = tg = Tg()
+        f.b.channels = tg = Tg()
         tg.answers = [(False, "ConnectError (after 0 chunk(s))")]
         f.message()
         f.tick()
@@ -3509,13 +3527,13 @@ def test_a_reply_telegram_would_not_take_is_sent_when_it_will():
         assert [t.rsplit("\n", 1)[-1] for t in tg.sent] == ["the first reply", "the second reply"], tg.sent
         assert "until now" in tg.sent[0] and _unsent(f) == [] and len(f.prompts) == 2
     with _Failing("no thanks") as f:
-        f.b.tg = tg = Tg()
-        tg.answers = [(False, "Bad Request: chat not found (after 0 chunk(s))")] * 3
+        f.b.channels = tg = Tg()
+        tg.answers = [(False, "refused: chat not found (after 0 chunk(s))")] * 3
         f.message()
         f.tick(); f.tick(later=2); f.tick(later=3)
         assert [it["notice"] for it in _unsent(f)] == [True] and "refused" in f.log()
         f.tick()
-        assert _unsent(f) == [] and len(tg.sent) == 1 and "won't take" in tg.sent[0] and not getattr(tg, "spoken", [])
+        assert _unsent(f) == [] and len(tg.sent) == 1 and "can't be sent" in tg.sent[0] and not getattr(tg, "spoken", [])
 
 
 def _unsent(f):
@@ -3531,7 +3549,7 @@ class _PickyTg(_VoiceTg):
         super().__init__()
         self.answers, self.tried = list(answers), []
 
-    def send(self, text, chat_id=None, **kw):
+    def send(self, text, to="", **kw):
         self.tried.append(text)
         ok, detail = self.answers.pop(0) if self.answers else (True, "1 message(s)")
         if ok:
@@ -3542,20 +3560,25 @@ class _PickyTg(_VoiceTg):
 def test_a_long_reply_is_never_sent_twice_over():
     """It goes in pieces; whatever has arrived is not sent again, on the first try or on a later one."""
     from body.outbox import Outbox
-    from body.telegram import _chunks
+    from body.channels.base import chunks
     text = "\n\n".join(f"@{n} " + "word " * 700 for n in "abcd")
-    pieces = _chunks(text)
+    pieces = chunks(text, 4000)
     assert len(pieces) == 4
     now = datetime.now()
     with tempfile.TemporaryDirectory() as tmp:
         got = []
 
         def telegram(limit):
-            def send(whole):
-                parts = _chunks(whole)
+            def send(whole, to=""):
+                parts = chunks(whole, 4000)
                 got.extend(parts[:limit])
                 return len(parts) <= limit, f"gave up after retries (after {min(limit, len(parts))} chunk(s))"
-            return send
+            return line(send)
+
+        def line(send):
+            tg = _FakeTg()
+            tg.send = send
+            return tg
         box = Outbox(Path(tmp))
         box.add(text, now)
         assert [h for h, _ in box.flush(telegram(1), now)] == ["kept"]
@@ -3565,21 +3588,21 @@ def test_a_long_reply_is_never_sent_twice_over():
         words = "".join(got)
         assert [words.count(f"@{n} word") for n in "abcd"] == [1, 1, 1, 1] and words.count("word") == 2800
         box.add(text, now)                             # everything arrived and only the confirmation was lost
-        assert [h for h, _ in box.flush(lambda t: (False, "gave up after retries (after 4 chunk(s))"), now)] == ["sent"]
+        assert [h for h, _ in box.flush(line(lambda t, to: (False, "gave up after retries (after 4 chunk(s))")), now)] == ["sent"]
         assert box.items == [] == Outbox(Path(tmp)).items
         box.file.path.write_text("not json", encoding="utf-8")
-        assert list(Outbox(Path(tmp)).flush(lambda t: (True, ""), now)) == []
+        assert list(Outbox(Path(tmp)).flush(line(lambda t, to: (True, "")), now)) == []
 
 
 def test_one_refused_reply_does_not_hold_up_the_next():
-    refused, away = (False, "Bad Request: message text is wrong (after 0 chunk(s))"), (False, "gave up after retries (after 0 chunk(s))")
+    refused, away = (False, "refused: message text is wrong (after 0 chunk(s))"), (False, "gave up after retries (after 0 chunk(s))")
     with _Failing("the first", "the second") as f:
-        f.b.tg = tg = _PickyTg(refused, refused)
+        f.b.channels = tg = _PickyTg(refused, refused)
         f.message(); f.tick()
         f.message(2); f.tick()
         assert tg.sent == ["the second"] and len(f.b.outbox.items) == 1, tg.sent
     with _Failing("the first", "the second") as f:
-        f.b.tg = tg = _PickyTg(away, away)
+        f.b.channels = tg = _PickyTg(away, away)
         f.message(); f.tick()
         f.message(2); f.tick()
         assert tg.sent == [] and len(tg.tried) == 2    # it can't be reached: the second is not tried after the first
@@ -3592,7 +3615,7 @@ def test_a_reply_outlives_a_disk_that_will_not_be_written():
     with _Failing("the answer", "another") as f:
         real, X.write_json = X.write_json, _raises       # body/store.py
         try:
-            f.b.tg = tg = _PickyTg((False, "gave up after retries (after 0 chunk(s))"))
+            f.b.channels = tg = _PickyTg((False, "gave up after retries (after 0 chunk(s))"))
             f.message(); f.tick()
             assert f.waiting() == [] and tg.sent == []
             f.tick(later=2)
@@ -3602,7 +3625,7 @@ def test_a_reply_outlives_a_disk_that_will_not_be_written():
         finally:
             X.write_json = real
     with _Failing("the answer") as f:                  # a send that breaks is a send that failed
-        f.b.tg = tg = _PickyTg()
+        f.b.channels = tg = _PickyTg()
         ok, tg.send = tg.send, _raises
         f.message(); f.tick()
         tg.send = ok
@@ -3612,7 +3635,7 @@ def test_a_reply_outlives_a_disk_that_will_not_be_written():
 
 def test_a_reply_is_kept_before_its_message_is_closed():
     with _Failing("the answer") as f:
-        f.b.tg = _PickyTg()
+        f.b.channels = _PickyTg()
         seen, add = [], f.b.outbox.add
         f.b.outbox.add = lambda *a, **k: (seen.append(f.waiting()), add(*a, **k))
         f.message(); f.tick()
@@ -3633,8 +3656,8 @@ def test_a_breath_that_always_ends_in_an_outages_words_does_not_hold_up_the_rest
                 f.tick(later=10)
             assert loops() >= 15, loops()
             assert f.waiting() == [] and f.b.outage is None, f.waiting()
-            told = [t for t in f.b.tg.sent if "failed 3 times" in t]
-            assert len(told) == 1 and "the one that always" in told[0] and "done" in f.b.tg.sent, f.b.tg.sent
+            told = [t for t in f.b.channels.sent if "failed 3 times" in t]
+            assert len(told) == 1 and "the one that always" in told[0] and "done" in f.b.channels.sent, f.b.channels.sent
         with _Failing(wakes=[_wake("bad", note="always"), _wake("loop", every_min=30)]) as f:
             f.how, f.mind = lambda prompt, mind: err if "always" in prompt else "done", True
             for _ in range(60):
@@ -3652,11 +3675,11 @@ def test_nothing_is_given_up_while_no_breath_gets_through():
             for _ in range(40):
                 f.tick(later=10)
             assert f.waiting() == [1] and f.scheduled() == ["w1"], (f.waiting(), f.scheduled())
-            assert len(f.b.tg.sent) <= 2, f.b.tg.sent      # an outage is one line; a cap one every six hours
+            assert len(f.b.channels.sent) <= 2, f.b.channels.sent      # an outage is one line; a cap one every six hours
             assert f.log().count("wait until it is back") <= 1
             f.how = lambda prompt, mind: "back"
             f.tick(later=61); f.tick()
-            assert f.waiting() == [] and f.scheduled() == [] and f.b.tg.sent[-1] == "back" and f.b.owed.items == {}
+            assert f.waiting() == [] and f.scheduled() == [] and f.b.channels.sent[-1] == "back" and f.b.owed.items == {}
         with _Failing() as f:                          # and with the mind away altogether, as long as it takes
             f.how = lambda prompt, mind: err
             f.message(); f.message(2, "are you there?")
@@ -3665,7 +3688,7 @@ def test_nothing_is_given_up_while_no_breath_gets_through():
             assert f.waiting() == [1, 2] and f.probes >= 7
             n, f.how = len(f.prompts), lambda prompt, mind: "at last"
             f.tick(later=61)
-            assert f.waiting() == [] and f.b.tg.sent[-1] == "at last" and len(f.prompts) == n + 1    # both in one breath
+            assert f.waiting() == [] and f.b.channels.sent[-1] == "at last" and len(f.prompts) == n + 1    # both in one breath
     with _Failing(*[_outage("service")] * 5, "handed off") as f:      # yesterday's session waits for its handoff too
         f.b.session.state = {"id": "y", "day": "2026-01-01", "breaths": 3}
         rotated, f.mind = [], True
@@ -3705,10 +3728,10 @@ def test_a_clerical_drive_that_meets_a_cap_waits_by_itself():
         try:
             assert f.tick() == 1 and tried == [1] and f.scheduled() == []     # the wake ran in the same pass
             f.message()
-            assert f.tick(later=1) == 2 and f.b.tg.sent == ["the answer"] and tried == [1]
+            assert f.tick(later=1) == 2 and f.b.channels.sent == ["the answer"] and tried == [1]
             for _ in range(12):
                 f.tick(later=10)
-            assert len(tried) == 4 and not any("cap" in t for t in f.b.tg.sent) and f.b.owed.items == {}
+            assert len(tried) == 4 and not any("cap" in t for t in f.b.channels.sent) and f.b.owed.items == {}
             with State(f.b.cfg.state_dir) as db:
                 assert [r["status"] for r in db.conn.execute("SELECT status FROM drives WHERE name='weekly'")] == ["ok"]
         finally:
@@ -3838,9 +3861,9 @@ def test_a_breath_the_body_died_in_is_run_again_with_a_word_and_has_an_end():
             setup(f)
             die(f); die(f); die(f)
             assert f.waiting() == [] and f.scheduled() == [] and "given up" in f.log() and f.b.owed.items == {}
-            assert [t for t in f.b.tg.sent if '"hello there" failed 3 times' in t] == f.b.tg.sent
+            assert [t for t in f.b.channels.sent if '"hello there" failed 3 times' in t] == f.b.channels.sent
             f.message(5, "now this"); f.tick()
-            assert f.b.tg.sent[-1] == "the next thing" and "broke off" not in f.prompts[-1]
+            assert f.b.channels.sent[-1] == "the next thing" and "broke off" not in f.prompts[-1]
     with _Failing(kill(), "the turn it owed", wakes=[_wake("loop", every_min=1440)]) as f:
         die(f)
         assert f.tick() == 2 and "broke off" in f.prompts[1] and f.scheduled() == ["loop"]
@@ -3848,7 +3871,7 @@ def test_a_breath_the_body_died_in_is_run_again_with_a_word_and_has_an_end():
         f.message()
         die(f)
         f.tick()
-        assert "broke off" in f.prompts[1] and f.b.tg.sent == ["the reply"]
+        assert "broke off" in f.prompts[1] and f.b.channels.sent == ["the reply"]
 
 
 def test_what_had_begun_is_remembered_by_the_next_body():
@@ -3889,7 +3912,7 @@ def test_the_line_about_the_sign_in_is_sent_once_and_stops_nothing():
             f.message(); f.tick(); f.tick(); f.tick()
         finally:
             daylog.append, f.M.in_quiet_hours = real, quiet
-        assert sum("sign-in" in t for t in f.b.tg.sent) == 1 and "the answer" in f.b.tg.sent, f.b.tg.sent
+        assert sum("sign-in" in t for t in f.b.channels.sent) == 1 and "the answer" in f.b.channels.sent, f.b.channels.sent
     with _Failing("the answer", "the next") as f:
         with State(f.b.cfg.state_dir) as db:
             db.set("signin_ends", (now + timedelta(days=4)).astimezone().isoformat())
@@ -3897,10 +3920,10 @@ def test_the_line_about_the_sign_in_is_sent_once_and_stops_nothing():
         try:
             f.tick()
             f.next_body().tick(); f.tick()             # and not again by the next body
-            assert sum("sign-in" in t for t in f.b.tg.sent) == 1
+            assert sum("sign-in" in t for t in f.b.channels.sent) == 1
             real, f.b.flush_unsent = f.b.flush_unsent, lambda at_once=False: real(at_once) if at_once else _raises()
             f.message(); f.tick()
-            assert f.b.tg.sent[-1] == "the answer" and f.waiting() == []
+            assert f.b.channels.sent[-1] == "the answer" and f.waiting() == []
         finally:
             f.M.in_quiet_hours = quiet
 
@@ -3926,10 +3949,10 @@ def test_how_long_a_breath_set_apart_waits_and_what_ends_it():
             f.tick(later=wait - 2)
             assert len(f.prompts) == k and f.scheduled() == ["bad", "next"]      # and it waits its time out
         f.message(text="hello"); f.tick()                              # a breath gets through, so it need not wait
-        assert f.b.tg.sent[-1] == "done" and "always" in f.prompts[-1] and f.b.owed.get("wake bad")["tries"] == 1
+        assert f.b.channels.sent[-1] == "done" and "always" in f.prompts[-1] and f.b.owed.get("wake bad")["tries"] == 1
         assert near(until(f, "wake bad"), RETRY_AFTER[0]) and not f.b.owed.get("wake bad").get("apart")
         f.message(2, text="hello again"); f.tick(later=1)              # but the wait after a try that counted stands
-        assert "always" not in f.prompts[-1] and f.b.tg.sent[-1] == "done" and f.scheduled() == ["bad", "next"]
+        assert "always" not in f.prompts[-1] and f.b.channels.sent[-1] == "done" and f.scheduled() == ["bad", "next"]
     with _Failing() as f:                              # yesterday's session waits by itself too, before its handoff
         f.b.session.state = {"id": "y", "day": "2026-01-01", "breaths": 3}
         f.how, f.mind = lambda prompt, mind: bad, True
@@ -3952,15 +3975,15 @@ def test_a_message_that_keeps_failing_goes_by_itself_from_then_on():
                     f.tick(later=61)
             assert f.b._new_messages(set())[0] == [] and f.waiting() == [1, 2]     # nor is it handed to a running breath
             f.ahead += __import__("datetime").timedelta(minutes=61)                # not even when its wait is over
-            assert 1 not in [m["update_id"] for m in f.b._new_messages(set())[0]]
+            assert 1 not in [m["id"] for m in f.b._new_messages(set())[0]]
             f.message(3, "a new one")
-            assert [m["update_id"] for m in f.b._new_messages(set())[0]] == [3]
+            assert [m["id"] for m in f.b._new_messages(set())[0]] == [3]
             f.tick(later=61)
             assert any("a new one" in p and "the bad one" not in p for p in f.prompts), f.prompts
             for _ in range(8):
                 f.message(9 + _, "and another"); f.tick(later=61)
-            assert f.waiting() == [] and "done" in f.b.tg.sent and sum("failed 3 times" in t for t in f.b.tg.sent) >= 1
-            assert not any("a new one" in t and "failed" in t for t in f.b.tg.sent)
+            assert f.waiting() == [] and "done" in f.b.channels.sent and sum("failed 3 times" in t for t in f.b.channels.sent) >= 1
+            assert not any("a new one" in t and "failed" in t for t in f.b.channels.sent)
 
 
 def test_the_record_of_what_is_owed():
@@ -4036,30 +4059,33 @@ def test_wake_me_understands_a_time_with_an_offset():
         assert json.loads(f.wakes.read_text(encoding="utf-8"))[0]["at"] == then.isoformat(timespec="minutes")
 
 
-def _polling(f, updates, trouble, passes=40, normalize=None):
-    """The thread that takes Operator's messages in, against a Telegram that gives again what is not confirmed.
-    `trouble(uid)` runs before each goes in. Returns the pass numbers at which each was asked for."""
-    class Tg(_VoiceTg):
+def _polling(f, updates, trouble, passes=40, read=None):
+    """The thread that takes Operator's messages in, against a channel that gives again what is not confirmed.
+    `trouble(n)` runs before each goes in. Returns the channel, with what it gave at each look."""
+    from body.channels import Heard
+
+    class Line(_Line):
         n, given = 0, []
 
-        def get_updates(self, offset, timeout=0):
+        def listen(self, mark):
             self.n += 1
             if self.n > passes:
                 f.b.stop.set()
                 return []
-            out = [u for u in updates if offset is None or u >= offset]
+            out = [u for u in updates if mark is None or u >= int(mark)]
             self.given.append(out)
-            return [{"update_id": u} for u in out]
+            return [(str(u + 1), u) for u in out]
 
-        def normalize(self, u):
-            trouble(u["update_id"])
-            return normalize(u) if normalize else {"update_id": u["update_id"], "chat_id": "", "sender": "Operator", "text": f"message {u['update_id']}", "media": []}
-    f.b.tg = tg = Tg()
-    tg.given = []
+        def read(self, u):
+            trouble(u)
+            return read(u) if read else Heard(ref=str(u), text=f"message {u}")
+    f.b.channels, line = _VoiceTg(), Line()
+    line.given = []
     f.b.stop.wait = lambda timeout=None: f.b.stop.is_set()
-    f.b.poll_loop()
+    f.b.listen_loop(line)
     f.b.stop.clear()
-    return tg
+    line.sent = f.b.channels.sent
+    return line
 
 
 def test_the_thread_that_hears_operator_outlives_every_trouble():
@@ -4096,7 +4122,7 @@ def test_the_thread_that_hears_operator_outlives_every_trouble():
                 raise KeyError("what is this")
         tg = _polling(f, [1, 2, 3], trouble)
         assert f.waiting() == [1, 3] and len(tg.sent) == 1 and "send it again" in tg.sent[0]
-        assert "could not be taken in: {'update_id': 2}" in f.log()
+        assert "could not be taken in: 2" in f.log()
         assert tg.given.count([2, 3]) == f.M.TAKE_IN_TRIES - 1 and tg.given[-1] == []      # the first time it came with 1
     with _Failing() as f:                              # a trouble that passes costs nothing
         bad = {1: 3, 2: 3}
@@ -4134,14 +4160,14 @@ def test_a_breath_that_gets_through_ends_the_wait_after_a_cap():
         f.tick()
         assert len(f.prompts) == 2 and f.b.scheduler.snoozed(f.M.datetime.now() + timedelta(minutes=6))
         f.message(); f.tick(later=6)
-        assert f.b.tg.sent[-1] == "the answer" and f.scheduled() == [] and len(f.prompts) == 4
+        assert f.b.channels.sent[-1] == "the answer" and f.scheduled() == [] and len(f.prompts) == 4
 
 
 def test_what_operator_is_told_waits_for_telegram_too():
     from body.session import BreathError
     boom, away = BreathError("claude exit 1: Tool failed"), (False, "gave up after retries (after 0 chunk(s))")
     with _Failing(boom, boom, boom) as f:
-        f.b.tg = tg = _PickyTg(away, away)
+        f.b.channels = tg = _PickyTg(away, away)
         f.message()
         f.tick(); f.tick(later=2); f.tick(later=6)
         assert f.waiting() == [] and len(tg.tried) == 1 and tg.sent == []
@@ -4151,7 +4177,7 @@ def test_what_operator_is_told_waits_for_telegram_too():
 
 def test_a_reply_that_has_gone_is_not_sent_again_by_the_next_body():
     with _Failing("the answer") as f:                  # it went, and that could not be written down just then
-        f.b.tg = tg = _PickyTg()
+        f.b.channels = tg = _PickyTg()
         stuck, send = _Stuck("unsent.json"), tg.send
         tg.send = lambda *a, **k: (stuck.__enter__(), send(*a, **k))[1]
         f.message(); f.tick()
@@ -4164,7 +4190,7 @@ def test_a_reply_that_has_gone_is_not_sent_again_by_the_next_body():
         assert tg.sent == ["the answer"]
     from dataclasses import replace
     with _Failing("the answer") as f:                  # the voice takes a while, and the body may end meanwhile
-        f.b.tg = tg = _PickyTg()
+        f.b.channels = tg = _PickyTg()
         f.b.cfg = replace(f.b.cfg, voice_every_message=True)
         at_voice = []
         tg.speak = lambda text, *a, **k: at_voice.append((text, _unsent(f))) or ""
@@ -4175,7 +4201,7 @@ def test_a_reply_that_has_gone_is_not_sent_again_by_the_next_body():
 
 def test_replies_the_last_body_could_not_send_are_read_late_rather_than_lost():
     with _Failing("the first", "the second") as f:
-        f.b.tg = tg = _PickyTg((False, "gave up after retries (after 0 chunk(s))"))
+        f.b.channels = tg = _PickyTg((False, "gave up after retries (after 0 chunk(s))"))
         f.message(); f.tick()
         with _Stuck("unsent.json", only=True):
             f.next_body()
@@ -4184,7 +4210,7 @@ def test_replies_the_last_body_could_not_send_are_read_late_rather_than_lost():
         f.tick(); f.tick(later=1)
         assert [t.rsplit("\n", 1)[-1] for t in tg.sent] == ["the second", "the first"] and _unsent(f) == []
     with _Failing("the first") as f:                   # and with nothing new to write either
-        f.b.tg = tg = _PickyTg((False, "gave up after retries (after 0 chunk(s))"))
+        f.b.channels = tg = _PickyTg((False, "gave up after retries (after 0 chunk(s))"))
         f.message(); f.tick()
         with _Stuck("unsent.json", reads=True):
             f.next_body().tick(later=2)
@@ -4266,19 +4292,19 @@ def test_claude_code_missing_for_a_while_is_an_outage():
             f.message()
             for _ in range(6):
                 f.tick(later=11)
-            assert f.waiting() == [1] and f.b.tg.sent == ["[body] " + O.tell("program")], f.b.tg.sent
+            assert f.waiting() == [1] and f.b.channels.sent == ["[body] " + O.tell("program")], f.b.channels.sent
         finally:
             S.engines.base.subprocess.Popen = real
         f.b.session.breathe, f.how = f.breathe, lambda prompt, mind: "here I am"
         f.tick(later=11)
-        assert f.waiting() == [] and f.b.tg.sent[-1] == "here I am"
+        assert f.waiting() == [] and f.b.channels.sent[-1] == "here I am"
 
 
 def test_a_message_that_waits_is_not_handed_to_the_breath_that_runs():
     from body.session import BreathError
     with _Failing(BreathError("claude exit 1: Tool failed")) as f:
         f.message(); f.tick(); f.message(2)
-        assert [m["update_id"] for m in f.b._new_messages(set())[0]] == [2]
+        assert [m["id"] for m in f.b._new_messages(set())[0]] == [2]
 
 
 def _files_free_up(f, names, when):
@@ -4302,13 +4328,12 @@ def test_a_verdict_that_cannot_be_settled_costs_no_message():
     words = "Later for the proposals. Also: please move the backup to Saturday."
 
     def poll(f, *texts, passes=12):
-        def normalize(u):
-            return {"update_id": u["update_id"], "chat_id": "", "sender": "Operator", "text": texts[u["update_id"] - 1], "media": []}
-        return _polling(f, list(range(1, len(texts) + 1)), lambda u: None, passes, normalize)
+        from body.channels import Heard
+        return _polling(f, list(range(1, len(texts) + 1)), lambda u: None, passes, lambda u: Heard(ref=str(u), text=texts[u - 1]))
     for wrong in (UnicodeDecodeError("utf-8", b"x", 0, 1, "invalid start byte"), PermissionError(13, "read-only"), KeyError("x")):
         with _Failing() as f:
             pid, path = pr.create(f.b.cfg.home, "First", "…")
-            approvals.tell(f.b.cfg.state_dir, pid, path.parent / pid, lambda _: 1, "x")
+            approvals.tell(f.b.cfg.state_dir, pid, path.parent / pid, lambda *_: ("telegram", 1), "x")
             real, pr._set_status = pr._set_status, lambda *a, w=wrong: (_ for _ in ()).throw(w)
             try:
                 tg = poll(f, words, f"no {pid}", "hello?")
@@ -4318,7 +4343,7 @@ def test_a_verdict_that_cannot_be_settled_costs_no_message():
             assert f.waiting() == [1, 2, 3] and f.log().count("the backup") == 1, (wrong, f.waiting())
     with _Failing() as f:                              # the inbox is in use for a while: given once, said once
         pid, path = pr.create(f.b.cfg.home, "First", "…")
-        approvals.tell(f.b.cfg.state_dir, pid, path.parent / pid, lambda _: 1, "x")
+        approvals.tell(f.b.cfg.state_dir, pid, path.parent / pid, lambda *_: ("telegram", 1), "x")
         real, n, gave = State.enqueue, [], []
         keep, pr.record_verdict = pr.record_verdict, lambda *a: gave.append(a[1]) or keep(*a)
 
@@ -4370,7 +4395,7 @@ def test_a_late_read_in_the_middle_of_a_pass_is_acted_on_too():
         with _Stuck("owed.json", reads=True):
             f.next_body().tick()
         f.tick(); f.tick(later=1)
-        assert f.b.tg.sent == ["the answer"] and f.b.owed.items == {} and "given up" not in f.log() and len(f.prompts) == 1
+        assert f.b.channels.sent == ["the answer"] and f.b.owed.items == {} and "given up" not in f.log() and len(f.prompts) == 1
 
 
 def test_a_broken_list_is_heard_of():
@@ -4483,7 +4508,7 @@ def test_work_that_had_begun_is_named_before_it_is_done_again():
             f.message()
             f.tick()
             f.tick(later=61)
-            assert "broke off" in f.prompts[-1] and f.b.owed.items == {} and f.b.tg.sent[-1] == "the reply"
+            assert "broke off" in f.prompts[-1] and f.b.owed.items == {} and f.b.channels.sent[-1] == "the reply"
         with _Failing(*seq, "a dream") as f:
             f.drive(window_min=90)
             f.tick()
@@ -4559,7 +4584,7 @@ def test_a_breath_that_ran_is_not_run_again_because_a_file_was_in_use():
             f.tick(); f.tick(later=6); f.tick(later=21)
             assert len(f.prompts) == 2 and f.scheduled() == [] and marks, f.prompts
             f.message(); f.tick(); f.tick(later=2)
-            assert len(f.prompts) == 3 and f.b.tg.sent == ["the reply"] and f.waiting() == []
+            assert len(f.prompts) == 3 and f.b.channels.sent == ["the reply"] and f.waiting() == []
         finally:
             M.daylog.append, State.mark_drive, State.answered, State.record_breath = daylog, mark_drive, answered, record
             Path.replace = real_replace
@@ -4575,10 +4600,10 @@ def test_whatever_breaks_a_reply_is_counted_and_said():
     gone = FileNotFoundError(2, "claude.exe not found")       # it is replaced on disk when Claude Code updates
     with _Failing(gone, "here again") as f:
         f.message(); f.tick(); f.tick(later=2)
-        assert f.b.tg.sent == ["here again"] and f.waiting() == []
+        assert f.b.channels.sent == ["here again"] and f.waiting() == []
     with _Failing(gone, gone, gone) as f:
         f.message(); f.tick(); f.tick(later=2); f.tick(later=6)
-        assert f.waiting() == [] and len(f.b.tg.sent) == 1 and "3 times" in f.b.tg.sent[0]
+        assert f.waiting() == [] and len(f.b.channels.sent) == 1 and "3 times" in f.b.channels.sent[0]
 
 
 def test_a_message_that_joins_a_failing_one_keeps_its_own_three_tries():
@@ -4590,9 +4615,9 @@ def test_a_message_that_joins_a_failing_one_keeps_its_own_three_tries():
         assert "the second" in f.prompts[2] and "the first" not in f.prompts[2] and f.waiting() == [1, 2]
         f.how = lambda prompt, mind: boom if "the first" in prompt else "to the second"
         f.tick(later=2)
-        assert f.b.tg.sent == ["to the second"] and f.waiting() == [1]
+        assert f.b.channels.sent == ["to the second"] and f.waiting() == [1]
         f.tick(later=5)
-        assert f.waiting() == [] and '"the first" failed 3 times' in f.b.tg.sent[1] and f.b.owed.items == {}
+        assert f.waiting() == [] and '"the first" failed 3 times' in f.b.channels.sent[1] and f.b.owed.items == {}
 
 
 def test_wakes_outlive_an_error_between_breaths_and_the_body_itself():
@@ -4652,13 +4677,13 @@ def test_one_outage_is_one_line_of_each_kind_over_a_restart_too():
             f.tick(later=61)
             if i in (2, 5):                            # a new body, in the same outage
                 f.b.outage = f.b.outage_told = None
-        assert len(f.b.tg.sent) == 2, f.b.tg.sent
+        assert len(f.b.channels.sent) == 2, f.b.channels.sent
         f.b.outage = f.b.outage_told = None            # and the body that sees its end is a new one too
         f.tick(later=61)
-        assert f.b.tg.sent[2:] == ["back"]
+        assert f.b.channels.sent[2:] == ["back"]
         f.message(2)
         f.tick()
-        assert len(f.b.tg.sent) == 4 and "kept" in f.b.tg.sent[3]      # the next outage is news again
+        assert len(f.b.channels.sent) == 4 and "kept" in f.b.channels.sent[3]      # the next outage is news again
 
 
 @only("windows")                 # elsewhere a file that is open can be replaced
@@ -4775,7 +4800,7 @@ def test_the_end_of_the_sign_in_is_said_beforehand():
     from body.state import State
     import os
     b = _fake_body()
-    b.tg = _VoiceTg()
+    b.channels = _VoiceTg()
     noon = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
     ends = noon + timedelta(days=11)                   # so it can end from day 8 on
     stamp = ends.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -4784,21 +4809,21 @@ def test_the_end_of_the_sign_in_is_said_beforehand():
     told = []
     for days, hour in ((0, 12), (4, 3), (4, 12), (5, 12), (8, 3), (8, 9), (8, 10), (8, 13), (9, 12), (11, 13)):
         b.watch_signin((noon + timedelta(days=days)).replace(hour=hour))
-        told.append(len(b.tg.sent))
+        told.append(len(b.channels.sent))
     assert told == [0, 0, 1, 1, 1, 2, 2, 3, 3, 3], told    # five days and one day before the earlier date, then once from it on
-    assert "claude auth login" in b.tg.sent[0] and "any time now" in b.tg.sent[2], b.tg.sent
-    assert f"between {ends - timedelta(days=3):%A %d %B} and {ends:%A %d %B}" in b.tg.sent[0], b.tg.sent[0]
+    assert "claude auth login" in b.channels.sent[0] and "any time now" in b.channels.sent[2], b.channels.sent
+    assert f"between {ends - timedelta(days=3):%A %d %B} and {ends:%A %d %B}" in b.channels.sent[0], b.channels.sent[0]
     with State(b.cfg.state_dir) as db:
         db.set("signin_told", "")
     b.signin_told = None
     b.watch_signin(noon + timedelta(days=12))
-    assert len(b.tg.sent) == 3                         # once it is over, the outage says it (body/outage.py)
+    assert len(b.channels.sent) == 3                         # once it is over, the outage says it (body/outage.py)
     with State(b.cfg.state_dir) as db:                 # he logs in: the next breath carries the new date
         db.set("signin_ends", (ends + timedelta(days=30)).astimezone(timezone.utc).isoformat())
     b.watch_signin(noon + timedelta(days=9))
-    assert len(b.tg.sent) == 3
+    assert len(b.channels.sent) == 3
     b.watch_signin(noon + timedelta(days=34))
-    assert len(b.tg.sent) == 4                         # and the next end is said too
+    assert len(b.channels.sent) == 4                         # and the next end is said too
     old = os.environ.get("AGENT_STATE_DIR")
     os.environ["AGENT_STATE_DIR"] = str(b.cfg.state_dir)
     try:
@@ -4838,7 +4863,7 @@ def test_an_older_proposal_cannot_undo_a_newer_one():
                 folder = home / "proposals" / "runtime" / pid
                 got = workshop.package(live, sys.executable, folder, folder.with_suffix(".diff"), ws=ws)
                 (folder / apply.REPLACES).write_text(json.dumps(got["replaces"]), encoding="utf-8")
-                approvals.tell(cfg.state_dir, pid, folder, lambda _: 1, "x")
+                approvals.tell(cfg.state_dir, pid, folder, lambda *_: ("telegram", 1), "x")
                 pids[name] = pid
                 for f in (live / "body" / "a.py", folder / "body" / "a.py"):
                     os.utime(f, (1.7e9, 1.7e9))        # one size and one second: git takes such a file for unchanged

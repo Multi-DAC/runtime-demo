@@ -88,14 +88,19 @@ def _of(state_dir: Path, pid: str) -> dict:
     return store.read_json(state_dir / FILE, {}).get(pid, {})
 
 
-def tell(state_dir: Path, pid: str, folder: Path, send: Callable[[str], int | None], text: str, then: str = "") -> bool:
-    """Send Operator `text` with all the files named under it. `send` returns the number that the message has in the chat, or None when it did not
-    arrive; then they have been told nothing."""
+Send = Callable[[str, tuple[str, ...]], tuple[str, int] | None]
+
+
+def tell(state_dir: Path, pid: str, folder: Path, send: Send, text: str, then: str = "") -> bool:
+    """Send Operator `text` with all the files named under it. `send(text, answers)` returns the channel and the place that the message has in the
+    chat there, or None when it did not arrive where a yes counts; then they have been told nothing."""
     now, said = look(folder)
-    number = send(f"{text.strip()}\nWhat it would change, as the body reads it: {said}.\n{then or f'Reply: ok {pid} · no {pid} · later {pid}'}")
-    if number is None:
+    at = send(f"{text.strip()}\nWhat it would change, as the body reads it: {said}.\n{then or f'Reply: ok {pid} · no {pid} · later {pid}'}",
+              tuple(f"{word} {pid}" for word in ("ok", "no", "later")))
+    if at is None:
         return False
-    _change(state_dir, pid, told=now, told_in=number)
+    row = _of(state_dir, pid)
+    _change(state_dir, pid, told=now, told_in={**(row.get("told_in", {}) if row.get("told") == now else {}), at[0]: at[1]})
     return True
 
 
@@ -104,14 +109,20 @@ def was_told(state_dir: Path, pid: str) -> bool:
     return "told" in _of(state_dir, pid)
 
 
-def give(state_dir: Path, pid: str, folder: Path, heard: int | None = None) -> str | None:
-    """Operator has said yes, in the message with the number `heard`. None when that is on record; otherwise why it isn't. The caller then tells
-    them of what lies there now."""
+def give(state_dir: Path, pid: str, folder: Path, heard: tuple[str, int | None] | None = None) -> str | None:
+    """Operator has said yes, on the channel and at the place in the chat that `heard` names; no place when it isn't certain that they wrote it.
+    None when the yes is on record; otherwise why it isn't. The caller then tells them of what lies there now."""
     now, row = digest(folder), _of(state_dir, pid)
     if now and now != row.get("told"):
         return f"{NOT_YET}, because " + ("its files have changed since it was sent to you" if row.get("told") else "you had not been told which files it carries")
-    if now and heard is not None and heard <= row.get("told_in", 0):
-        return f"{NOT_YET}, because your yes came before the message that named its files"
+    if now and heard is not None:
+        channel, place = heard
+        if place is None:
+            return f"{NOT_YET}, because what comes that way can't be proven to be from you"
+        if channel not in row.get("told_in", {}):
+            return f"{NOT_YET}, because its files were named to you elsewhere, and a yes counts only where you could see them"
+        if place <= row["told_in"][channel]:
+            return f"{NOT_YET}, because your yes came before the message that named its files"
     _change(state_dir, pid, approved=now, at=datetime.now().isoformat(timespec="seconds"))
     return None
 
@@ -130,7 +141,7 @@ def given(state_dir: Path, pid: str, folder: Path) -> bool:
     return bool(now) and _of(state_dir, pid).get("approved") == now
 
 
-def ask(state_dir: Path, pid: str, folder: Path, send: Callable[[str], int | None]) -> bool:
+def ask(state_dir: Path, pid: str, folder: Path, send: Send) -> bool:
     """Ask Operator about a proposal that is marked approved and was not approved by them: once for each state of its files."""
     now = digest(folder)
     if _of(state_dir, pid).get("asked") == now or not tell(

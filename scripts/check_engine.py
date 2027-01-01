@@ -59,7 +59,7 @@ results: list[tuple[str, str]] = []
 
 
 def ask(text: str, **kw):
-    return session.breathe(text, kind="telegram", label="check", effort=a.effort, timeout=300, **kw)
+    return session.breathe(text, kind="conversation", label="check", effort=a.effort, timeout=300, **kw)
 
 
 def check(name):
@@ -205,9 +205,9 @@ def _():
     if not engine.can.hears:
         return "(not on this engine: it waits for the breath to end)"
     rows, answered = [], []
-    mail = Mail("telegram", [], lambda known: ([m for m in rows if m["update_id"] not in known], True),
+    mail = Mail("conversation", [], lambda known: ([m for m in rows if m["id"] not in known], True),
                 lambda new, how: f"[from Operator, while you work] {new[0]['text']}\n\n{how}", lambda ids, how: answered.extend(ids))
-    threading.Timer(6, lambda: (rows.append({"update_id": 7, "text": "Also say the word PELICAN in your answer.", "sender": "Operator",
+    threading.Timer(6, lambda: (rows.append({"id": 7, "text": "Also say the word PELICAN in your answer.", "sender": "Operator",
                                              "received": "2020-01-01T10:00:00"}), mail.arrived.set())).start()
     r = ask("Run three separate shell commands one after the other, each waiting eight seconds, then answer with the word done.", mail=mail)
     assert "PELICAN" in r.text.upper(), r.text

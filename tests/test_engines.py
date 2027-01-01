@@ -36,7 +36,7 @@ def _cfg(name: str, **more):
     (d / "state").mkdir()
     (d / "drives.json").write_text("[]", encoding="utf-8")
     with mock.patch.dict(os.environ, {"AGENT_ENGINE": name, "AGENT_HOME": str(d / "home"), "AGENT_STATE_DIR": str(d / "state")}):
-        return replace(load(), drives_file=d / "drives.json", telegram_token="", telegram_chat_id="", postbox=d / "none", **more)
+        return replace(load(), drives_file=d / "drives.json", channels={}, postbox=d / "none", **more)
 
 
 @contextmanager
@@ -56,7 +56,7 @@ def _agy(*scenarios, **more):
 
 
 def _say(s, text="hello", **kw):
-    return s.breathe(text, kind="telegram", label="m1", **kw)
+    return s.breathe(text, kind="conversation", label="m1", **kw)
 
 
 # ------------------------------------------------------------------ every engine
@@ -218,7 +218,7 @@ def test_a_session_is_full_by_size_or_by_compactions():
 def test_a_full_session_writes_its_handoff_before_it_closes():
     from body.main import Body
     b = Body(_cfg("stub", rotate_at_tokens=5))
-    b._breathe("a prompt of more than twenty letters", kind="telegram", label="m")
+    b._breathe("a prompt of more than twenty letters", kind="conversation", label="m")
     old, prompts, real = b.session.id, [], b.session.breathe
     b.session.breathe = lambda p, **kw: prompts.append((p, kw["label"])) or real(p, **kw)
     b.maybe_rotate_when_full(datetime.now())
@@ -607,7 +607,7 @@ def test_the_whole_body_runs_with_no_mind_at_all():
     with mock.patch.dict(os.environ, env), mock.patch("body.main.INBOX_SETTLE_S", 0), mock.patch("body.sync.sync_self", lambda *a: "x"):
         b = Body(replace(cfg, conversation_grace_s=0))
         with State(cfg.state_dir) as db:
-            db.enqueue(1, "Operator", "good morning", {})
+            db.enqueue("telegram", 1, "Operator", "good morning")
         assert b.tick(datetime.now()) == 1
         assert b._pending() == [] and b.session.id is None                    # answered; and the handoff closed the session
         log = "".join(p.read_text(encoding="utf-8") for p in (cfg.home / "memory").glob("????-??-??.md"))
@@ -883,7 +883,7 @@ def test_pushes_that_fail_are_tried_less_and_less_often():
 
 def test_a_correction_shows_what_else_may_rest_on_the_old_fact():
     from memory_mcp import server
-    rows = [{"ref": r, "date": "2026-11-01", "text": f"text of {r}", **m} for r, m in (
+    rows = [{"ref": r, "date": "2026-11-01", "snip": f"text of {r}", **m} for r, m in (
         ("itm_new", {}), ("itm_old", {}), ("itm_done", {"superseded_by": "itm_x"}), ("itm_a", {}), ("itm_b", {}))]
     with mock.patch.object(server.index, "remember", lambda *a, **k: "itm_new"), \
             mock.patch.object(server.index, "search", lambda *a, **k: rows):

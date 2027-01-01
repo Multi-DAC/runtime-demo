@@ -40,7 +40,7 @@ def _body(*answers, provider="custom", model="big", servers=False, autocompact="
             "AGENT_API_PROVIDER": provider, "AGENT_API_URL": f.url, "AGENT_API_KEY": "sk-secret-4711", "AGENT_FALLBACK_MODEL": "",
             "AGENT_HOUSEKEEPING_MODEL": "", "AGENT_API_WIRE": "", "AGENT_CONTEXT_TOKENS": "",
             "AGENT_API_RETRIES": "0"}):
-        cfg = replace(load(), telegram_token="", telegram_chat_id="", python_bin=sys.executable, autocompact=autocompact)
+        cfg = replace(load(), channels={}, python_bin=sys.executable, autocompact=autocompact)
         s = Session(cfg)
         if not servers:
             s.engine.tool_servers = lambda: {"mcpServers": {}}
@@ -49,7 +49,7 @@ def _body(*answers, provider="custom", model="big", servers=False, autocompact="
 
 
 def _say(s, text="hello", **kw):
-    return s.breathe(text, kind=kw.pop("kind", "telegram"), label="t", **kw)
+    return s.breathe(text, kind=kw.pop("kind", "conversation"), label="t", **kw)
 
 
 def _texts(q):
@@ -139,12 +139,12 @@ def test_the_bodys_own_tools_are_there():
         assert "ERROR: there is no tool called" in said[1], said[1]
         assert "gone did not start" in _texts(s.fake.asked[0])
         names = [t["function"]["name"] for t in s.fake.asked[0]["tools"]]
-        assert "mcp__agent__send_telegram" in names and "Bash" in names and len(names) == len(set(names))
+        assert "mcp__agent__send_message" in names and "Bash" in names and len(names) == len(set(names))
 
 
 def test_a_message_reaches_the_breath_between_two_calls():
     rows, answered = [], []
-    mail = Mail("telegram", [], lambda known: ([m for m in rows if m["update_id"] not in known], True),
+    mail = Mail("conversation", [], lambda known: ([m for m in rows if m["id"] not in known], True),
                 lambda new, how: new[0]["text"], lambda ids, how: answered.extend(ids))
 
     def second(q):
@@ -152,8 +152,8 @@ def test_a_message_reaches_the_breath_between_two_calls():
     for provider in ("custom", "anthropic"):
         rows.clear()
         with _body({"calls": [("Bash", {"command": "sleep 4"})]}, second, provider=provider) as s:
-            m = Mail("telegram", [], mail.fetch, mail.compose, mail.on_answered)
-            threading.Timer(1.5, lambda m=m: (rows.append({"update_id": 7, "text": "say PELICAN"}), m.arrived.set())).start()
+            m = Mail("conversation", [], mail.fetch, mail.compose, mail.on_answered)
+            threading.Timer(1.5, lambda m=m: (rows.append({"id": 7, "text": "say PELICAN"}), m.arrived.set())).start()
             r = _say(s, mail=m)
             assert r.text == "PELICAN seen" and r.also_answered == [7], (r.text, r.also_answered)
 

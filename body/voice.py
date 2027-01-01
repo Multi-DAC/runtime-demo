@@ -42,7 +42,7 @@ def speech_text(text: str) -> str:
 
 def run_sync(coro_factory) -> None:
     """Run a coroutine to completion from synchronous code, whether or not an event loop is already
-    running in this thread. Inside the MCP tool server (send_telegram, send_voice) a loop IS running,
+    running in this thread. Inside the MCP tool server (send_message, send_voice) a loop IS running,
     and asyncio.run() refuses; there the coroutine runs on a fresh thread with its own loop."""
     try:
         asyncio.get_running_loop()

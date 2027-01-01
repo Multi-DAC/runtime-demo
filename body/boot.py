@@ -66,7 +66,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
         with State(state) as db:
             pend = db.unanswered()
             if pend:
-                lines.append(f"Unanswered Telegram messages from Operator: {len(pend)} (they arrive next).")
+                lines.append(f"Unanswered messages from Operator: {len(pend)} (they arrive next).")
             snooze = db.get("snooze_until")
             if snooze and snooze > now.isoformat():
                 lines.append(f"Usage cap: drives snoozed until {snooze[:16]}.")
@@ -191,7 +191,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
         lines.append(u[0].upper() + u[1:])
     except Exception:  # noqa: BLE001
         pass
-    lines.append("Tools: search_memory, recall_day, timeline, remember, send_telegram, body_status (MCP) plus those of " + engine.cli + ".")
+    lines.append("Tools: search_memory, recall_day, timeline, remember, send_message, body_status (MCP) plus those of " + engine.cli + ".")
     try:
         lines.extend(version_lines(state))
     except Exception:  # noqa: BLE001
@@ -277,13 +277,13 @@ def since_handoff(home: Path, since: datetime, now: datetime, from_handoff: bool
                 text = text[:entry_cap] + " …"
             if used + len(text) > total_cap:
                 break
-            kept.append((t, "Operator" if who == "C" else who, text))
+            kept.append((t, who, text))
             used += len(text)
         return kept
 
-    operator = [e for e in entries if e[1] == "C"]
+    operator = [e for e in entries if e[1] == "Operator"]
     kept = pick(operator, SINCE_OPERATOR_ENTRY, SINCE_OPERATOR_CHARS) + pick(
-        [e for e in entries if e[1] != "C"], SINCE_OTHER_ENTRY, SINCE_OTHER_CHARS)
+        [e for e in entries if e[1] != "Operator"], SINCE_OTHER_ENTRY, SINCE_OTHER_CHARS)
     kept.sort()
     start = f"the handoff ({since.strftime('%a %H:%M')})" if from_handoff else since.strftime("%a %H:%M")
     head = f"## Since {start}, from the daily log"

@@ -9,7 +9,7 @@ from pathlib import Path
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RUNTIME))
 
-from body import engines, paths  # noqa: E402
+from body import channels, engines, paths  # noqa: E402
 from body.config import load  # noqa: E402
 from body.machine import WINDOWS  # noqa: E402
 from body.secrets import KEYS  # noqa: E402
@@ -30,10 +30,14 @@ def main() -> int:
         bad.append(trouble)
     if not Path(cfg.python_bin).is_file():
         bad.append(f"{cfg.python_bin} is not here: run {'setup.cmd' if WINDOWS else 'sh setup.sh'}")
-    if not (cfg.telegram_token and cfg.telegram_chat_id):
-        print("telegram not set in .env: the body can act, but not hear or speak")
-    elif not cfg.telegram_chat_id.isdigit():
-        bad.append("TELEGRAM_CHAT_ID is not a person's number: the body listens only to a private chat, since in a group others could speak for you")
+    for name, have in cfg.channels.items():
+        kind = channels.find(name)
+        print(f"channel  {kind.label}" + ("" if kind.approves else "; a yes to a change in the runtime doesn't count there"))
+        bad += [f"{kind.label} lacks {k}" for k in kind.missing(have)]
+    if not cfg.channels:
+        print("channel  none: the body can act, but not hear or speak")
+    elif not any(channels.find(n).approves for n in cfg.channels):
+        print("without  a channel where a yes counts: a proposal can't be approved")
     if held := sorted(KEYS & {k for k, v in paths._read(paths.ENV_FILE).items() if v}):
         print(f"open     {', '.join(held)} in {paths.ENV_FILE}, where the agent may read and search: the setup moves keys to a place of their own")
     if loose := sorted(k for k in KEYS if os.environ.get(k) and k not in os.environ.get("AGENT_FROM_ENV_FILE", "").split(",") and not paths.from_file().get(k)):

@@ -435,7 +435,7 @@ def the_home(ask: Asker) -> dict[str, str]:
 # ------------------------------------------------------------------ Telegram
 def telegram(ask: Asker, wait_s: int = 300) -> dict[str, str]:
     from body import paths
-    from body.telegram import Telegram
+    from body.channels.telegram import Telegram
     now = paths.get("TELEGRAM_CHAT_ID")
     if now and paths.get("TELEGRAM_BOT_TOKEN") and not ask.yes("telegram", "Telegram is set up. Change it?"):
         return {}
@@ -448,7 +448,7 @@ def telegram(ask: Asker, wait_s: int = 300) -> dict[str, str]:
     if not re.fullmatch(r"\d{6,}:[\w-]{30,}", token):
         raise Stop("that doesn't look like a bot's token (numbers, a colon, then 35 letters and numbers)")
     os.environ["TELEGRAM_BOT_TOKEN"] = token                          # so that no message below can show it
-    tg = Telegram(token, "", Path(tempfile.gettempdir()))
+    tg = Telegram({"TELEGRAM_BOT_TOKEN": token, "TELEGRAM_CHAT_ID": ""}, Path(tempfile.gettempdir()))
     me = _bot(tg, "getMe")
     if hook := _bot(tg, "getWebhookInfo").get("url"):
         print(f"NOTE  Another program receives this bot's messages, at {hook}. If that isn't yours, somebody else has the token:\n"
@@ -474,9 +474,10 @@ def telegram(ask: Asker, wait_s: int = 300) -> dict[str, str]:
                 print("That came from a group. Write to the bot itself: in a group, others could speak with your voice.")
                 continue
             _bot(tg, "getUpdates", offset=offset, timeout=0)            # taken in: the agent must not find it in its inbox
-            tg.send("This is the body of your agent. It hears you.", chat_id=str(m["chat"]["id"]))
+            tg.have["TELEGRAM_CHAT_ID"] = str(m["chat"]["id"])
+            tg.send("This is the body of your agent. It hears you.")
             print(f"Heard {(m.get('from') or {}).get('first_name') or 'you'}. Nobody else will be listened to.")
-            return {"TELEGRAM_BOT_TOKEN": token, "TELEGRAM_CHAT_ID": str(m["chat"]["id"])}
+            return {"TELEGRAM_BOT_TOKEN": token, "TELEGRAM_CHAT_ID": tg.chat_id}
     raise Stop("the number did not come")
 
 

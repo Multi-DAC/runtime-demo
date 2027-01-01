@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
-from . import engines, paths
+from . import channels, engines, paths
 from .machine import venv_python
 
 RUNTIME = Path(__file__).resolve().parent.parent
@@ -26,13 +26,12 @@ class Config:
     housekeeping_model: str
     effort_conversation: str
     effort_drive: str
-    telegram_token: str
-    telegram_chat_id: str
     quiet_start: int           # hour, local
     quiet_end: int
     breath_timeout_conversation: int
     breath_timeout_drive: int
 
+    channels: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)      # where Operator can be reached, the usual one first; the keys are in it
     drives_file: Path = RUNTIME / "config" / "drives.json"
     voice: str = "en-GB-RyanNeural"
     whisper_model: str = "small"
@@ -68,8 +67,7 @@ def load() -> Config:
         housekeeping_model=e("AGENT_HOUSEKEEPING_MODEL") or engine.default_mind or e("AGENT_SELF_MODEL", ""),
         effort_conversation=e("EFFORT_CONVERSATION", "xhigh"),
         effort_drive=e("EFFORT_DRIVE", "high"),
-        telegram_token=e("TELEGRAM_BOT_TOKEN", "").strip(),
-        telegram_chat_id=(paths.from_file().get("TELEGRAM_CHAT_ID") or e("TELEGRAM_CHAT_ID", "")).strip(),      # whose word counts
+        channels={n: channels.settings(n) for n in channels.chosen()},
         quiet_start=int(e("QUIET_START_HOUR", "23")),
         quiet_end=int(e("QUIET_END_HOUR", "8")),
         breath_timeout_conversation=int(e("BREATH_TIMEOUT_CONVERSATION", "0")),  # 0 = no limit

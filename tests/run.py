@@ -97,7 +97,7 @@ def main() -> int:
         n, args = int(args[1]), args[2:]
     t, there = time.monotonic(), set(os.listdir(HERE.parent)) | {"state"}
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1", "RUNTIME_TESTS_RUNNING": "1"}
-    env = {k: v for k, v in env.items() if not k.startswith(("AGENT_", "TELEGRAM_"))}
+    env = {k: v for k, v in env.items() if not k.startswith(("AGENT_", "TELEGRAM_", "DISCORD_", "SLACK_", "MATRIX_", "SIGNAL_", "EMAIL_"))}
     with tempfile.TemporaryDirectory(prefix="agent-tests-", ignore_cleanup_errors=True) as tmp:
         ps = [subprocess.Popen([sys.executable, __file__, "--worker", str(k), str(n), *args], stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, env=env | _nowhere(Path(tmp) / str(k))) for k in range(n)]
