@@ -460,7 +460,7 @@ class Body:
         new = None
         if not bookkeeping:
             with State(self.cfg.state_dir) as db:
-                new = db.enqueue(ch.name, h.ref, h.sender, text, {"order": h.order, "media": h.media})
+                new = db.enqueue(ch.name, h.ref, h.sender, text, {"order": h.order, "media": h.media, "own": h.text if h.proven else ""})
         with may_fail("noting where Operator wrote last"), State(self.cfg.state_dir) as db:
             db.set("last_channel", ch.name)
         if not (new or verdicts):

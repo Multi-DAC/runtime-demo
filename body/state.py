@@ -74,6 +74,21 @@ class State:
             self.conn.execute("INSERT INTO said(at, channel, text, file) VALUES (?,?,?,?)",
                               (datetime.now().isoformat(timespec="seconds"), channel, text, file))
 
+    def wrote(self, words: str) -> dict | None:
+        """The last message in which Operator wrote these very words themselves: not what they forwarded, nor what came with
+        the key for programs. Line breaks and capitals don't matter."""
+        plain = lambda t: " ".join(str(t).split()).casefold()
+        if len(want := plain(words)) < 2:
+            return None
+        for r in self.conn.execute("SELECT id, received, channel, meta FROM inbox ORDER BY id DESC"):
+            try:
+                own = json.loads(r["meta"] or "{}").get("own") or ""
+            except ValueError:
+                continue
+            if want in plain(own):
+                return {"number": r["id"], "at": r["received"], "channel": r["channel"]}
+        return None
+
     def unanswered(self) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM inbox WHERE answered_at IS NULL ORDER BY id"

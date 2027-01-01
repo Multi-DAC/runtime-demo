@@ -40,20 +40,22 @@ def _daylog(speaker: str, text: str) -> None:
 
 @mcp.tool()
 def search_memory(query: str, k: int = 10, since: str = "", until: str = "", sources: str = "",
-                  as_of: str = "", include_faded: bool = False) -> str:
+                  as_of: str = "", include_faded: bool = False, also: str = "") -> str:
     """Search Agent's memory: daily logs, session records (what you thought and did inside breaths),
     Telegram history and transcribed voice notes, memory items, documents, and the
     repositories.
-    Use the words the memory would have used. `since`/`until` are YYYY-MM-DD.
+    Use the words the memory would have used, and give one or two other wordings of the same question in `also`, one per line:
+    they are searched together. If what comes back doesn't settle it, search once more with what you have learned from it, and
+    open the best one whole with open_memory. `since`/`until` are YYYY-MM-DD.
     `sources` is a comma list from: daily, session, telegram, item, store, doc, repo.
     `as_of` (YYYY-MM-DD) answers "what did I know or believe on that day": only entries from on or
     before it, with later corrections ignored. Without it, corrected items are shown with the id that
     superseded them. Memories you let fade (forget) are left out unless `include_faded`.
     A memory item says who or what it came from ("· from …") if that was written down.
-    Today is included up to this minute, matched by its words only (its meanings, and its tool calls, are indexed
-    tonight)."""
+    Today is included up to this minute (its tool calls from tonight on)."""
     srcs = [s.strip() for s in sources.split(",") if s.strip()] or None
-    filt = dict(since=since or None, until=until or None, as_of=as_of or None, include_faded=include_faded)
+    filt = dict(since=since or None, until=until or None, as_of=as_of or None, include_faded=include_faded,
+                also=[" ".join(a.split()) for a in also.splitlines() if a.strip()][:4])
     _catch_up()
     rows = index.search(query, k=max(1, min(k, 40)), sources=srcs, **filt)
     why = getattr(embed.REMOTE, "lexical", None)        # set when a search that could be hybrid was lexical
@@ -89,9 +91,16 @@ def _result_line(r: dict) -> str:
     when = f"{r['date'] or '????-??-??'} {r['time'] or ''}".strip()
     tag = f" ⟶ superseded by {r['superseded_by']} on {r.get('superseded_at')}" if r.get("superseded_by") else ""
     via = " (via its questions)" if r.get("via_questions") else ""
-    who = index.learned_from(r["ref"]) if r["source"] == "item" else ""
-    who = f" · from {who[:120]}{' …' if len(who) > 120 else ''}" if who else ""
+    who = index.origin(index.item(r["ref"])) if r["source"] == "item" else ""
+    who = f" · {who}" if who else ""
     return f"- {when} [{r['source']}/{r['kind']}] {r['ref']}{who}{via}{tag}\n  {r['snip']}"
+
+
+@mcp.tool()
+def open_memory(ref: str, around: int = 2) -> str:
+    """One entry whole, with the `around` entries before and after it: what was said just then. `ref` is the reference that
+    search_memory shows, such as itm_0469ed or memory/2026-03-01.md#12."""
+    return index.entry(ref, max(0, min(around, 20)))
 
 
 @mcp.tool()
@@ -109,12 +118,16 @@ def timeline(start: str, end: str = "") -> str:
 
 @mcp.tool()
 def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "", supersedes: str = "",
-             feeling: str = "", questions: str = "") -> str:
+             feeling: str = "", questions: str = "", quote: str = "", outside: bool = False, holds_until: str = "") -> str:
     """Write a durable memory item and index it immediately. `kind` e.g. note, fact, decision, lesson.
     `learned_from` is who or what it came from, as exactly as you can: 'Operator, 03-14 13:03', 'the peer agent, its letter of 03-12',
     'arXiv:2612.30255, its TeX', a web address, 'measured: <the output file>', 'my own inference'. If there are several, put
     them in one line with ';' between. Name the nearest source too: what Operator passed on from someone else came
     from that person, through Operator. It is shown with the memory from then on.
+    `quote`: when it rests on something Operator wrote, their own words, exactly as they stand in the message. They are looked up in
+    what the body received and kept with the time, so that you see later what was said, and not only what you made of it.
+    `outside=True` when it comes from where a stranger could have put it (a page, a mail, a file, another's message): it is
+    shown with that mark. `holds_until` (YYYY-MM-DD) for what will stop being true.
     `supersedes` is a comma list of earlier item ids this one corrects or replaces (e.g. 'itm_0469ed'):
     they stay retrievable, labelled as superseded, and as_of searches still find them. `feeling` is
     how it felt, in your words, if that matters; it is indexed, so you can later search for what mattered.
@@ -125,13 +138,26 @@ def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "
     if not who:
         return ("Nothing was written: `learned_from` is empty. Say who or what this came from (Operator, another agent, a paper, a page, "
                 "a measurement, your own inference) and call it again.")
+    said = None
+    if words := " ".join(quote.split()):
+        from body.config import load
+        from body.state import State
+        with State(load().state_dir) as db:
+            said = db.wrote(words)
+        if not said:
+            return ("Nothing was written: Operator has not written these words in any message that the body received. Quote a passage exactly "
+                    "as it stands, without your own changes, or leave `quote` empty and say in `learned_from` how you know.")
+        said["words"] = words
+    if holds_until and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", holds_until):
+        return f"Nothing was written: holds_until={holds_until!r} is not a date like 2026-10-19."
     kws = [k.strip() for k in keywords.split(",") if k.strip()]
     olds = [s.strip() for s in supersedes.split(",") if s.strip()]
     qs = [q.strip() for q in questions.splitlines() if q.strip()]
     item_id = index.remember(text, kind=kind, keywords=kws, supersedes=olds, feeling=feeling, questions=qs,
-                             learned_from=who)
+                             learned_from=who, said=said, outside=outside, holds_until=holds_until)
     near = _still_true(text, item_id, olds) if olds else ""
     return (f"Remembered as {item_id} (memory/items/{item_id}.json), learned from {who}"
+            + (f", resting on Operator's words of {said['at'][:16]}" if said else "")
             + (f", superseding {', '.join(olds)}" if olds else "")
             + (f", with {len(qs)} questions" if qs else "") + "." + near)
 

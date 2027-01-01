@@ -78,6 +78,7 @@ class Page(Channel):
         self.server: ThreadingHTTPServer | None = None
         self.signed_in: dict[str, float] = {}            # token -> until when. Only in memory: a new body asks again
         self.wrong, self.not_before = 0, 0.0
+        self.finder = _Finder()
 
     @property
     def port(self) -> int:
@@ -110,6 +111,7 @@ class Page(Channel):
         log.info("the page is at %s", self.address)
 
     def close(self) -> None:
+        self.finder.close()
         if self.server:
             self.server.shutdown()
             self.server.server_close()
@@ -237,6 +239,48 @@ class Page(Channel):
                            "on": describe_event(w["on"]) if w.get("on") else "", "every": w.get("every_min") or 0} for w in wakes],
                 "breaths": breaths, "busy": self.busy()}
 
+    def memories(self, query: str) -> list[dict]:
+        """What is found for it, as the agent finds it; the newest memories when nothing is asked."""
+        from memory_mcp import index
+        if query.strip():
+            found = self.finder.search(query, 20)
+        else:
+            conn = index.connect()
+            try:
+                found = [dict(r) for r in conn.execute("SELECT source, ref, date, time, kind, text FROM docs WHERE source='item' AND kind NOT IN "
+                                                       "('faded','expansion','faded expansion') ORDER BY date DESC, time DESC LIMIT 50")]
+            finally:
+                conn.close()
+        rows = []
+        for r in found:
+            it = index.item(r["ref"]) if r["source"] == "item" else {}
+            rows.append({"ref": r["ref"], "at": f"{r['date'] or ''} {(r['time'] or '')[:5]}".strip(), "kind": r["kind"], "own": bool(it),
+                         "text": it.get("content") or r.get("snip") or r.get("text") or "", "origin": index.origin(it), "later": r.get("superseded_by") or ""})
+        return rows
+
+    def mend(self, what: str, ref: str, text: str) -> str:
+        """Operator's hand in the memory: a thing to keep, a correction, one that may fade, one that is erased. Returns what was done."""
+        from memory_mcp import index
+        said = {"at": datetime.now().isoformat(timespec="seconds"), "channel": self.name, "words": text}
+        if what == "keep" and text:
+            done = f"{index.remember(text, learned_from='Operator, on the page', said=said)} kept"
+        elif not index.item(ref):
+            return ""
+        elif what == "correct" and text:
+            new = index.remember(text, kind=index.item(ref).get("type") or "note", learned_from="Operator, on the page", said=said, supersedes=[ref])
+            done = f"{ref} corrected: see {new}"
+        elif what == "fade":
+            index.forget(ref, "by Operator, on the page")
+            done = f"{ref} fades"
+        elif what == "erase":
+            index.erase(ref)
+            done = f"{ref} erased"
+        else:
+            return ""
+        from .. import daylog
+        daylog.append("body", f"memory: by Operator, on the page: {done}")
+        return done
+
     def event(self, name: str, text: str) -> str:
         """Something outside calls the agent. It is woken with what came, marked as nobody's instruction."""
         p = self.state_dir / "wakeups.json"
@@ -249,6 +293,35 @@ class Page(Channel):
             items.append({"id": wid, "at": datetime.now().isoformat(timespec="minutes"), "event": name, "note": text[:MAX_EVENT]})
             store.write_json(p, items)
         return wid
+
+
+class _Finder:
+    """The search by meaning, in a process of its own as the agent's tools have it, for as long as somebody searches here."""
+    REST_S = 300
+
+    def __init__(self):
+        self.one_at_a_time, self.worker, self.end = threading.Lock(), None, None
+
+    def search(self, query: str, k: int) -> list[dict]:
+        from memory_mcp import dense_client, embed, index
+        with self.one_at_a_time:
+            if self.end:
+                self.end.cancel()
+            if self.worker is None or getattr(self.worker, "failed", None):
+                there = embed.read_stamp(index.DB.parent)
+                self.worker = dense_client.start(index.DB.parent, index.DB) if there else dense_client.Lexical("no vectors here")
+            embed.REMOTE = self.worker               # without it, a search would load the models into the body
+            self.end = threading.Timer(self.REST_S, self.close)
+            self.end.daemon = True
+            self.end.start()
+            index.catch_up()
+            return index.search(query, k=k)
+
+    def close(self) -> None:
+        with self.one_at_a_time:
+            if (proc := getattr(self.worker, "proc", None)) is not None:
+                proc.kill()
+            self.worker = None
 
 
 def _changes(old: Path, new: Path) -> list[str]:
@@ -371,6 +444,16 @@ def _door(page: Page) -> type[BaseHTTPRequestHandler]:
                 return one
             if (method, path) == ("GET", "/api/plan"):
                 return page.plan()
+            if (method, path) == ("GET", "/api/memory"):
+                return page.memories(ask.get("q", "")[:500])
+            if (method, path) == ("GET", "/api/entry"):
+                from memory_mcp import index
+                return {"text": index.entry(ask.get("ref", ""), 3)}
+            if (method, path) == ("POST", "/api/memory"):
+                got = self._json()
+                if not (done := page.mend(str(got.get("do")), str(got.get("ref") or ""), str(got.get("text") or "").strip())):
+                    raise _No(404, "there is no such memory, or nothing to do with it")
+                return {"done": done}
             raise _No(404, "there is nothing here")
 
         def _chat(self, ask: dict) -> dict:

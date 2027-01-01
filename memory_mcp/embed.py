@@ -8,7 +8,10 @@ Vectors are L2-normalised, so a dot product is the cosine.
 Documents are embedded with no prompt; queries carry the model's own query prompt, chosen by the recall battery.
 Models load from the local Hugging Face cache only: a breath never waits on the hub.
 Search is exact (brute force) with filters applied as a mask, so a filtered query is never short.
-Docs written after the last build (remember) have no vector until the next build; lexical search still finds them.
+Docs written after the last build get their vectors at the next search (`Dense.fresh`), some at a time.
+
+A second model reads what the two rankings found, each passage together with the question, and puts the best on top
+(`Dense.rerank`). It is slow without a graphics card, so there it runs only when it is asked for (AGENT_RERANK=1).
 """
 from __future__ import annotations
 
@@ -28,6 +31,9 @@ MODELS = {
 }
 MODEL = "qwen3"
 MAX_SEQ = 512
+RERANKER = "Qwen/Qwen3-Reranker-0.6B"
+RERANK_SEQ = 640
+FRESH = 128              # texts since the build that one search may embed, newest first; on a processor a quarter of it
 
 
 def cache_path(index_dir: Path, model: str = MODEL) -> Path:
@@ -62,6 +68,15 @@ def load_model(model: str = MODEL, device: str | None = None):
     kw = {"model_kwargs": {"torch_dtype": torch.float16}} if device == "cuda" else {}
     m = SentenceTransformer(MODELS[model][0], device=device, **kw)
     m.max_seq_length = MAX_SEQ
+    return _reads_once(m)
+
+
+def _reads_once(m):
+    """These models descend from ones that write, and keep what the next word would need: here only memory, and more than
+    they take themselves."""
+    for part in m.modules():
+        if getattr(getattr(part, "config", None), "use_cache", False):
+            part.config.use_cache = False
     return m
 
 
@@ -74,16 +89,21 @@ def open_cache(index_dir: Path, model: str = MODEL) -> sqlite3.Connection:
 
 def fill_cache(conn: sqlite3.Connection, index_dir: Path, model: str = MODEL, st_model=None, chunk: int = 2048,
                batch_size: int = 64, log=print) -> dict:
-    """Embed every distinct docs.text the cache lacks. Longest first, so memory trouble shows at once."""
+    """Embed every distinct docs.text the cache lacks. Longest first, so memory trouble shows at once. What is in no
+    file any more leaves the cache as well: a vector tells much about its text."""
     import numpy as np
     cache = open_cache(index_dir, model)
     try:
         have = {r[0] for r in cache.execute("SELECT key FROM vec")}
         todo: dict[str, str] = {}
+        there = set()
         for (text,) in conn.execute("SELECT DISTINCT text FROM docs"):
             k = text_key(text)
+            there.add(k)
             if k not in have:
                 todo[k] = text
+        with cache:
+            cache.executemany("DELETE FROM vec WHERE key=?", [(k,) for k in have - there])
         items = sorted(todo.items(), key=lambda kv: -len(kv[1]))
         log(f"{model}: {len(have)} cached, {len(items)} to embed")
         if not items:
@@ -148,6 +168,42 @@ class Dense:
         self.prompt = MODELS[model][1]
         self.st = load_model(model, self.device)
         self.pos = {int(i): n for n, i in enumerate(self.ids)}
+        self.index_dir, self.judge = index_dir, None
+        self.built_to = int(self.ids[-1]) if len(self.ids) else 0
+
+    def fresh(self, conn: sqlite3.Connection) -> int:
+        """Vectors for what was written since the build: a day is otherwise found by its words only until its night."""
+        import numpy as np
+        import torch
+        new = [r[0] for r in conn.execute("SELECT id FROM docs WHERE id > ? ORDER BY id DESC", (self.built_to,)) if r[0] not in self.pos]
+        new = new[:FRESH if self.device == "cuda" else FRESH // 4]
+        if not new:
+            return 0
+        rows = conn.execute("SELECT id, text FROM docs WHERE id IN (%s)" % ",".join("?" * len(new)), new).fetchall()
+        vecs = self.st.encode([r[1] for r in rows], batch_size=16, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
+        cache = open_cache(self.index_dir)                     # the night need not do them again
+        try:
+            with cache:
+                cache.executemany("INSERT OR REPLACE INTO vec(key, v) VALUES (?,?)",
+                                  [(text_key(r[1]), v.astype(np.float16).tobytes()) for r, v in zip(rows, vecs)])
+        finally:
+            cache.close()
+        for r in rows:
+            self.pos[int(r[0])] = len(self.pos)
+        self.ids = np.concatenate([self.ids, np.array([r[0] for r in rows], dtype=np.int64)])
+        self.M = torch.cat([self.M, torch.from_numpy(vecs).to(self.M.device, self.M.dtype)])
+        return len(rows)
+
+    def rerank(self, query: str, texts: list[str]) -> list[float] | None:
+        """How well each text answers the query, higher is better. None: not on this computer, or not installed."""
+        if not reranks(self.device):
+            return None
+        if self.judge is None:
+            import torch
+            from sentence_transformers import CrossEncoder
+            kw = {"model_kwargs": {"torch_dtype": torch.float16}} if self.device == "cuda" else {}
+            self.judge = _reads_once(CrossEncoder(RERANKER, device=self.device, max_length=RERANK_SEQ, **kw))
+        return [float(s) for s in self.judge.predict([(query, t) for t in texts], batch_size=32, show_progress_bar=False)]
 
     def encode(self, query: str):
         return self.st.encode([query], prompt=self.prompt, normalize_embeddings=True, convert_to_tensor=True)[0]
@@ -171,6 +227,12 @@ class Dense:
         return [int(self.ids[i]) for i in top]
 
 
+def reranks(device: str) -> bool:
+    from body import paths
+    said = paths.get("AGENT_RERANK").strip().lower()
+    return said not in ("0", "off", "no") if said else device == "cuda"
+
+
 _DENSE: dict = {}
 _FAILED = object()
 _LOCK = threading.Lock()
@@ -192,6 +254,10 @@ def warm(index_dir: Path, db: Path, model: str = MODEL) -> None:
         except Exception as e:  # noqa: BLE001
             print(f"embed: warm-up failed: {e!r}", file=sys.stderr)
     threading.Thread(target=run, name="embed-warm", daemon=True).start()
+
+
+def any_dense() -> Dense | None:
+    return next((d for d in _DENSE.values() if isinstance(d, Dense)), None)
 
 
 REMOTE = None   # the MCP server sets a dense_client.Client here: its dense search runs in a worker process

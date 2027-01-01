@@ -80,6 +80,7 @@ def _with_its_parent():
 class Client:
     def __init__(self, index_dir: Path, db: Path, log: Path | None = None, worker: Path | None = None):
         self.index_dir = index_dir
+        self.no_rerank = False
         self.lexical: str | None = None          # why the last search was lexical when it could have been hybrid
         env = dict(os.environ, HF_HUB_OFFLINE="1", PYTHONIOENCODING="utf-8", HF_HUB_DISABLE_PROGRESS_BARS="1",
                    TRANSFORMERS_VERBOSITY="error", TQDM_DISABLE="1")
@@ -173,22 +174,24 @@ class Client:
 
     def rank(self, stamp: str, query: str, depth: int, allowed, exclude) -> list[int]:
         try:
-            return self._rank(stamp, query, depth, allowed, exclude)
+            msg = self._ask({"stamp": stamp, "query": query, "depth": depth,
+                             "allowed": sorted(allowed) if allowed is not None else None,
+                             "exclude": sorted(exclude) if exclude else None}, ANSWER_WAIT_S)
+            if msg["ids"] is None:
+                raise RuntimeError(msg.get("why") or "no vectors for this build")
+            return msg["ids"]
         except Exception as e:  # noqa: BLE001
             self.lexical = f"dense ranking failed ({e})"
             raise
 
-    def _rank(self, stamp: str, query: str, depth: int, allowed, exclude) -> list[int]:
+    def _ask(self, req: dict, wait_s: float) -> dict:
         with self._lock:
             if self.failed:
                 raise RuntimeError(self.failed)
             self._next += 1
             rid = self._next
-            req = {"id": rid, "stamp": stamp, "query": query, "depth": depth,
-                   "allowed": sorted(allowed) if allowed is not None else None,
-                   "exclude": sorted(exclude) if exclude else None}
-            self._out.put((json.dumps(req) + "\n").encode("utf-8"))
-            deadline = time.monotonic() + ANSWER_WAIT_S
+            self._out.put((json.dumps({"id": rid, **req}) + "\n").encode("utf-8"))
+            deadline = time.monotonic() + wait_s
             with self._cv:
                 while rid not in self._answers and self.failed is None:
                     left = deadline - time.monotonic()
@@ -198,13 +201,11 @@ class Client:
                 msg = self._answers.pop(rid, None)
             if msg is None:
                 if self.failed is None:
-                    self._fail(f"no answer in {ANSWER_WAIT_S:.0f} s")
+                    self._fail(f"no answer in {wait_s:.0f} s")
                 raise RuntimeError(self.failed)
         if "error" in msg:
             raise RuntimeError(f"dense worker: {msg['error']}")
-        if msg["ids"] is None:
-            raise RuntimeError(msg.get("why") or "no vectors for this build")
-        return msg["ids"]
+        return msg
 
 
 class Remote:
@@ -218,6 +219,14 @@ class Remote:
 
     def rank(self, q: str, depth: int, allowed: set[int] | None = None, exclude: set[int] | None = None) -> list[int]:
         return self.client.rank(self.stamp, q, depth, allowed, exclude)
+
+    def rerank(self, query: str, texts: list[str]) -> list[float] | None:
+        """None: this computer doesn't, and isn't asked again."""
+        if self.client.no_rerank:
+            return None
+        scores = self.client._ask({"rerank": query, "texts": texts}, READY_WAIT_S)["scores"]      # the first one loads the model
+        self.client.no_rerank = scores is None
+        return scores
 
 
 class Lexical:

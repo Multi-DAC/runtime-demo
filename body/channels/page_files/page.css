@@ -22,6 +22,8 @@ section { max-width: 52rem; margin: 0 auto; padding: 1rem; }
 #rows li.body { align-self: center; border-style: dashed; color: var(--soft); font-size: .9rem; }
 small { display: block; color: var(--soft); font-size: .78rem; }
 #say { display: grid; grid-template-columns: 1fr auto auto; gap: .5rem; align-items: end; }
+#look, #keep { display: grid; grid-template-columns: 1fr auto; gap: .5rem; margin-bottom: .5rem; }
+.item textarea { margin: .5rem 0; }
 #file { position: absolute; opacity: 0; width: 1px; height: 1px; }
 #trouble, #wrong { color: var(--warn); min-height: 1.5em; margin: .3rem 0 0; }
 pre { overflow: auto; padding: .7rem; border: 1px solid var(--line); border-radius: 6px; font: 13px/1.45 ui-monospace, Consolas, monospace; }

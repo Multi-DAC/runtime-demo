@@ -203,7 +203,7 @@ CHANGES_SHOWN = 10
 
 
 def resurfacing_line(r: dict) -> str:
-    who = f", from {r['learned_from']}" if r.get("learned_from") else ""
+    who = f", {r['origin']}" if r.get("origin") else ""
     return f"- {r['when']} ({r['date']}, {r['source']}/{r['kind']}{who}): {r['text']}"
 
 

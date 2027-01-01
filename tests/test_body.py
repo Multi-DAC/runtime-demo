@@ -2404,6 +2404,10 @@ for line in sys.stdin:
     r = json.loads(line)
     if MODE == "die-on-request":
         sys.exit(4)
+    if "rerank" in r:                    # the more words of the question, the better
+        scores = None if MODE == "no-rerank" else [sum(w in t for w in r["rerank"].split()) for t in r["texts"]]
+        print(json.dumps({"id": r["id"], "scores": scores}), flush=True)
+        continue
     allowed = set(r["allowed"]) if r["allowed"] is not None else None
     ex = set(r["exclude"] or [])
     ids = [i for i in order if (allowed is None or i in allowed) and i not in ex][: r["depth"]]
@@ -2436,6 +2440,8 @@ def test_dense_search_runs_in_a_worker_and_falls_back_to_lexical():
         rows = ix.search("river", k=4, conn=conn, since="2026-10-01")
         assert {r["ref"] for r in rows} <= {"itm_c", "itm_d"}, rows  # the filter binds the worker's side too
         assert embed.REMOTE.lexical is None                         # the hybrid searches said nothing
+        assert ix.search("Another note lighthouse mailed Halifax", k=1, conn=conn)[0]["ref"] == "itm_a"     # read again, and put first
+        assert not embed.REMOTE.no_rerank
         p = embed.REMOTE.proc
         p.stdin.close()
         p.wait(10)                                                  # EOF on its stdin ends the worker
@@ -2443,6 +2449,9 @@ def test_dense_search_runs_in_a_worker_and_falls_back_to_lexical():
         embed.REMOTE = client("ok")
         assert embed.get(ix.DB.parent, "2000-01-01T00:00:00") is None
         assert "another index build" in embed.REMOTE.lexical, embed.REMOTE.lexical
+        embed.REMOTE.proc.stdin.close()
+        embed.REMOTE = client("no-rerank")                          # a computer without a card: it is asked once
+        assert ix.search("dwelling household", k=3, conn=conn)[0]["ref"] == "itm_b" and embed.REMOTE.no_rerank and embed.REMOTE.lexical is None
         embed.REMOTE.proc.stdin.close()
         for mode in ("fail", "die", "die-on-request"):
             embed.REMOTE = client(mode)
@@ -2610,7 +2619,7 @@ def test_search_memory_shows_the_item_tier_beside_the_general_results():
         assert "itm_top" in general and "itm_top" not in tier, out          # nothing shown twice
         assert "(2 not above)" in tier, out
         assert calls[1] == (server.ITEM_TIER, ["item"], {"since": "2026-11-01", "until": None, "as_of": "2026-11-20",
-                                                         "include_faded": False}), calls  # filters bind the tier
+                                                         "include_faded": False, "also": []}), calls  # filters bind the tier
         calls.clear()
         out = server.search_memory("which city is home", sources="daily")    # an explicit source list is honoured
         assert "Memory items for" not in out and len(calls) == 1, (out, calls)
@@ -2711,7 +2720,7 @@ def test_without_questions_search_is_unchanged():
         filt = dict(since=None, until=None, sources=None, as_of=None, include_faded=False)
         for k in (1, 3, 5):
             for q in queries:
-                want = ix._fuse(q, k, embed._DENSE[key], conn, filt)
+                want = ix._fuse([q], k, embed._DENSE[key], conn, filt)
                 ix._mark_superseded(want, conn, None)
                 assert ix.search(q, k=k) == want, (q, k)
         conn.close()
@@ -2858,7 +2867,7 @@ def test_a_memory_says_who_it_came_from():
         (items / f"{iid}.json").write_text("{ broken", encoding="utf-8")     # a file that can't be read costs the field, not the search
         assert iid in server.search_memory("ferry dawn winter")
         (items / "itm_list.json").write_text("[]", encoding="utf-8")
-        assert ix.learned_from(iid) == ix.learned_from("itm_list") == ix.learned_from("itm_gone") == ""
+        assert ix.item(iid) == ix.item("itm_list") == ix.item("itm_gone") == ix.item("../items/itm_a") == {} and ix.origin({}) == ""
     finally:
         _restore_home()
 
@@ -2875,9 +2884,9 @@ def test_the_morning_says_who_a_memory_came_from():
             encoding="utf-8")
         ix.build()
         rs = [r for r in ix.resurface(date.today()) if r["ref"] == "itm_a"]
-        assert rs and rs[0]["learned_from"] == "Operator, Telegram", rs
+        assert rs and rs[0]["origin"] == "from Operator, Telegram", rs
         assert "item/fact, from Operator, Telegram): The lighthouse" in boot.resurfacing_line(rs[0]), boot.resurfacing_line(rs[0])
-        rs[0]["learned_from"] = ""
+        rs[0]["origin"] = ""
         assert "item/fact): The lighthouse" in boot.resurfacing_line(rs[0])
     finally:
         _restore_home()
