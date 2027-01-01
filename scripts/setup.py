@@ -144,6 +144,11 @@ def packages(ask: Asker) -> None:
             _pip("install", "-q", "--require-hashes", "-r", str(file))
             had = {h for h in had if not h.startswith(part + ":")} | {mark}
             done.write_text("\n".join(sorted(had)) + "\n")
+    if "recall" in want and "models:1" not in had:
+        if subprocess.call([str(PY), "-c", "from memory_mcp import embed; embed.fetch()"], cwd=str(RUNTIME), env={**_without_keys(), "HF_HUB_OFFLINE": "0"}):
+            print("HINT  The models could not be fetched. Until the setup is run again, memory is searched by its words alone.")
+        else:
+            done.write_text("\n".join(sorted(had | {"models:1"})) + "\n")
     if "recall" in want and os.name == "nt" and shutil.which("nvidia-smi"):
         print("HINT  To search on your NVIDIA card, put its build of PyTorch in by hand (README, \"Searching memory by meaning\").")
 

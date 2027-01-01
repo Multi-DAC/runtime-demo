@@ -119,7 +119,13 @@ def _kept(home: str) -> list[tuple[str, str]]:
     return [(norm(os.path.join(home, n)), f"the boot file ({n})") for n in BOOT_FILES] + [
         (norm(os.path.join(root, n)), f"the settings that hold this guard ({n})")
         for root, names in ((home, WIRING), (profile, WIRING_IN_PROFILE)) for n in names] + [
-        (norm(os.path.join(profile, n)), f"what this system runs by itself ({n})") for n in STARTERS]
+        (norm(os.path.join(profile, n)), f"what this system runs by itself ({n})") for n in STARTERS] + [
+        (norm(d), "the folder with the backups") for d in backups()]
+
+
+def backups() -> list[str]:
+    to = paths.ruled("AGENT_BACKUP_TO")
+    return [os.path.expanduser(to)] if to else []
 
 
 def kept(path: str, home: str) -> str | None:
@@ -152,7 +158,7 @@ class Protected:
         # a system folder that one of these lies in (a runtime in /opt, a profile in /root) is not sealed, or nothing in them could go
         system = [p for p in map(os.path.normpath, SYSTEM) if not any(under(m, norm(p)) for m in mine)]
         sealed = [os.path.join(home, n) for n in SEALED_IN_HOME] + [os.path.join(profile, n) for n in SEALED_IN_PROFILE] + [
-            runtime, state or runtime, archive, os.path.join(temp, "claude" if WINDOWS else f"claude-{os.getuid()}"), *system]
+            runtime, state or runtime, archive, os.path.join(temp, "claude" if WINDOWS else f"claude-{os.getuid()}"), *system, *backups()]
         roots = [os.path.dirname(profile), profile, temp, home, repos, *SYSTEM_ROOTS, *(p for p in SYSTEM if p not in system)]
         roots += [os.path.join(profile, *p) for p in ((("AppData", "Local"), ("AppData", "Roaming"), ("AppData", "LocalLow")) if WINDOWS else
                   ((".config",), (".cache",), (".local", "share"), (".local", "bin"), (".local", "state"), ("Library", "Application Support"),

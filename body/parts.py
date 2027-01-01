@@ -1,0 +1,114 @@
+"""What the body adds around the mind that a stronger one may not need. Each piece can be taken away.
+
+There are two kinds of structure in this runtime. One holds whichever mind is there: who may order what, the keys, the limits,
+the state that outlives a crash, the record of what was done. It has no switch, and a better mind makes none of it superfluous.
+The other makes up for what a mind did not do by itself when the piece was written: it reminds, sums up, lays things out. All of
+that kind is in PARTS, with the reason it is there. It costs tokens in every session, and it ages: a mind that no longer needs a
+piece can do worse for having it.
+
+parts.json in the home says what is off, for all minds or for one (the agent may change it; nothing here keeps it in bounds):
+
+    {"*": {"resurfacing": false}, "claude-opus-5-6": {"*": false, "goals": true}}
+
+The narrower word wins: a mind's own entry over "*", a part's own name over "*". Patterns such as "claude-opus-*" are fine.
+scripts/trial.py shows what each piece costs now and finds out whether a mind does as well without it."""
+from __future__ import annotations
+
+import fnmatch
+import json
+import logging
+from dataclasses import dataclass
+
+from . import paths
+
+log = logging.getLogger("body.parts")
+
+
+@dataclass(frozen=True)
+class Part:
+    name: str
+    what: str
+    why: str                # what went wrong without it, or what it was hoped to do
+    shown: str              # that this was seen to help, and with which mind; "" when nobody has looked
+
+
+PARTS = [
+    Part("since_handoff", "the orientation quotes the day's log from the handoff on",
+         "a session that opened in the middle of a day, or was compacted, knew nothing of the hours before", "seen in daily use, minds of autumn 2026"),
+    Part("standing", "the orientation quotes memory/standing.md whole: what Operator wants kept to, in their words",
+         "a rule given in a talk is lost when the talk is compacted or the day ends", ""),
+    Part("goals", "the orientation quotes memory/goals.md whole", "without it, what a free hour was spent on changed with the last message", ""),
+    Part("timeline", "the orientation has one line for each of the last seven days", "questions about last week were answered without a look at the log", ""),
+    Part("resurfacing", "the orientation brings back one memory each from a week, a month and a year ago",
+         "a memory that is only searched is found by those who know to look", ""),
+    Part("self_report", "the orientation says how the index, the usage and the CLI are doing", "the agent acted on figures that it remembered", ""),
+    Part("nearest", "after a correction, `remember` shows the memories nearest to it", "other memories that rested on the old fact stayed as they were", ""),
+    Part("item_tier", "each search also shows the best memories by themselves", "logs, a hundred times as many, pushed them off the list", ""),
+    Part("summaries", "a clerk sums up each day, week and month at night", "the timeline and questions about a long time live on them", ""),
+    Part("skill_mining", "a clerk looks for habits in the week's log that could become skills", "work was worked out anew each time", ""),
+]
+NAMES = {p.name for p in PARTS}
+FILE = "parts.json"
+
+
+def mind() -> str:
+    """The one that the next breath is asked for."""
+    from . import engines
+    engine = engines.active()
+    try:
+        row = json.loads((paths.state() / "model.json").read_text(encoding="utf-8"))
+        if row.get("model") and row.get("engine", "claude_code") == engine.name:
+            return str(row["model"])
+    except (OSError, ValueError, AttributeError):
+        pass
+    return paths.get("AGENT_SELF_MODEL") or engine.default_mind
+
+
+def _said() -> tuple[dict, str]:
+    """(what parts.json says, what is wrong with it)."""
+    try:
+        got = json.loads((paths.home() / FILE).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}, ""
+    except (OSError, ValueError, RecursionError) as e:
+        return {}, f"{FILE} can't be read, so every part is on: {str(e)[:150]}"
+    if not isinstance(got, dict) or any(not isinstance(v, dict) for v in got.values()):
+        return {}, f'{FILE} has to look like {{"*": {{"timeline": false}}}}, so every part is on'
+    strange = sorted({str(k) for v in got.values() for k in v} - NAMES - {"*"})
+    return got, f"{FILE} names parts that there are not: {', '.join(strange)[:150]}" if strange else ""
+
+
+def switches(who: str | None = None) -> dict[str, bool]:
+    """Each part, and whether it is on for this mind."""
+    said, _ = _said()
+    who = mind() if who is None else who
+    out = dict.fromkeys(NAMES, True)
+    for pattern in sorted((p for p in said if fnmatch.fnmatchcase(who, p)), key=lambda p: (p == who, len(p))):
+        rule = said[pattern]
+        if "*" in rule:
+            out = dict.fromkeys(NAMES, bool(rule["*"]))
+        out |= {k: bool(v) for k, v in rule.items() if k in NAMES}
+    return out
+
+
+def on(name: str) -> bool:
+    if name not in NAMES:
+        raise KeyError(name)
+    try:
+        return switches()[name]
+    except Exception:  # noqa: BLE001 — a part is never worth a breath
+        log.exception("whether %s is on can't be told; it is", name)
+        return True
+
+
+def trouble() -> str:
+    return _said()[1]
+
+
+def tried(who: str) -> dict | None:
+    """The last trial of this mind (scripts/trial.py), or None."""
+    try:
+        rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((paths.state() / "trials").glob("*.json"))]
+        return next((r for r in reversed(rows) if r.get("mind") == who), None)
+    except (OSError, ValueError, AttributeError):
+        return None

@@ -1,7 +1,8 @@
 """Compose the orientation that opens a session. Measured now, small, no gauges.
 
 Target: under ~3,000 tokens. Everything here is either measured at call time or a pointer
-to a file Agent can read. Nothing here is a stamp that can rot.
+to a file Agent can read. Nothing here is a stamp that can rot. Much of it can be switched off for a mind that looks
+for itself (body/parts.py).
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
-from body import engines, paths  # noqa: E402
+from body import engines, parts, paths  # noqa: E402
 from body.machine import git  # noqa: E402
 from body.secrets import keyless  # noqa: E402
 from memory_mcp import index  # noqa: E402
@@ -128,11 +129,21 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
     else:
         lines.append("## Handoff\n(none written yet)")
 
+    # what Operator wants kept to: after a compaction too, for a summary seldom keeps the words
+    standing = home / "memory" / "standing.md"
+    if standing.exists() and parts.on("standing"):
+        lines.append("")
+        lines.append("## What Operator wants you to keep to (memory/standing.md)")
+        lines.append(standing.read_text(encoding="utf-8", errors="replace").strip())
+
     # the daily log since the handoff was written
     try:
+        if not parts.on("since_handoff"):
+            lines += ["", f"The day's log, which the body writes as things happen: memory/{now.date().isoformat()}.md."]
         since = handoff_at if handoff_at and now - handoff_at <= timedelta(hours=SINCE_MAX_HOURS) else now - timedelta(hours=24)
-        lines.append("")
-        lines.extend(since_handoff(home, since, now, handoff_at is not None and since == handoff_at))
+        if parts.on("since_handoff"):
+            lines.append("")
+            lines.extend(since_handoff(home, since, now, handoff_at is not None and since == handoff_at))
     except Exception as e:  # noqa: BLE001
         lines.append(f"(the daily log since the handoff could not be read: {e})")
 
@@ -141,7 +152,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
 
     # resurfacing: memory is partly what one is reminded of
     try:
-        rs = index.resurface(now.date())
+        rs = index.resurface(now.date()) if parts.on("resurfacing") else []
         if rs:
             lines.append("")
             lines.append("## Resurfacing")
@@ -152,30 +163,36 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
 
     # skill drafts
     drafts = home / "tools" / "skill-drafts"
-    if drafts.exists():
+    if drafts.exists() and parts.on("skill_mining"):
         n = len([p for p in drafts.iterdir() if p.is_dir() and (p / "SKILL.md").exists()])
         if n:
             lines.append("")
             lines.append(f"Skill drafts mined from your week, awaiting your review: {n} in tools/skill-drafts/.")
 
     # timeline
-    lines.append("")
-    lines.append(f"## Last {TIMELINE_DAYS} days (timeline tool for more)")
-    try:
-        start = (now.date() - timedelta(days=TIMELINE_DAYS)).isoformat()
-        lines.append(index.timeline(start, now.date().isoformat()))
-    except Exception as e:  # noqa: BLE001
-        lines.append(f"(timeline unavailable: {e})")
+    if parts.on("timeline"):
+        lines.append("")
+        lines.append(f"## Last {TIMELINE_DAYS} days (timeline tool for more)")
+        try:
+            start = (now.date() - timedelta(days=TIMELINE_DAYS)).isoformat()
+            lines.append(index.timeline(start, now.date().isoformat()))
+        except Exception as e:  # noqa: BLE001
+            lines.append(f"(timeline unavailable: {e})")
 
     # goals, if Agent keeps a board: whole, never cut
     gp = home / "memory" / "goals.md"
-    if gp.exists():
+    if gp.exists() and parts.on("goals"):
         g = gp.read_text(encoding="utf-8", errors="replace").strip()
         lines.append("")
         lines.append("## Goals (memory/goals.md)")
         lines.append(g)
 
+    if wrong := parts.trouble():
+        lines += ["", wrong]
+
     # body
+    if not parts.on("self_report"):
+        return "\n".join(lines)
     lines.append("")
     lines.append("## Body")
     st = index.stats()

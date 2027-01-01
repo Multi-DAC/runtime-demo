@@ -21,7 +21,7 @@ sys.path.insert(0, str(RUNTIME))
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
-from body import engines, paths  # noqa: E402
+from body import engines, parts, paths  # noqa: E402
 from body.store import read_json, write_json  # noqa: E402
 from memory_mcp import embed, index  # noqa: E402
 
@@ -61,7 +61,7 @@ def search_memory(query: str, k: int = 10, since: str = "", until: str = "", sou
     why = getattr(embed.REMOTE, "lexical", None)        # set when a search that could be hybrid was lexical
     note = f" (lexical only: {why})" if why else ""
     tier = []
-    if srcs is None and ITEM_TIER:                      # the curated tier, searched on its own, beside the rest
+    if srcs is None and ITEM_TIER and parts.on("item_tier"):                      # the curated tier, searched on its own, beside the rest
         seen = {r["ref"] for r in rows}
         tier = [r for r in index.search(query, k=ITEM_TIER, sources=["item"], **filt) if r["ref"] not in seen]
     if not rows and not tier:
@@ -155,7 +155,7 @@ def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "
     qs = [q.strip() for q in questions.splitlines() if q.strip()]
     item_id = index.remember(text, kind=kind, keywords=kws, supersedes=olds, feeling=feeling, questions=qs,
                              learned_from=who, said=said, outside=outside, holds_until=holds_until)
-    near = _still_true(text, item_id, olds) if olds else ""
+    near = _still_true(text, item_id, olds) if olds and parts.on("nearest") else ""
     return (f"Remembered as {item_id} (memory/items/{item_id}.json), learned from {who}"
             + (f", resting on Operator's words of {said['at'][:16]}" if said else "")
             + (f", superseding {', '.join(olds)}" if olds else "")
@@ -290,13 +290,15 @@ def _wake_id(items: list[dict]) -> str:
 
 
 @mcp.tool()
-def wake_me(at: str, note: str, every: str = "") -> str:
+def wake_me(at: str, note: str, every: str = "", only_if: str = "") -> str:
     """Schedule your own next breath. `at` is 'HH:MM' (today, or tomorrow if past), '+45m', '+2h', or an
     ISO datetime. `note` is what you want to do then: continue a piece of work, check on something, or
     start a conversation with Operator. The body opens a breath at that time with your note as the prompt.
     `every` (e.g. '30m', '2h') makes it a loop: after each wake it re-arms itself until you call
     cancel_wake, which is how a task that needs many breaths gets carried to completion. Several
-    wake-ups can be pending at once. You never need Operator's prompt, or a drive, to come back."""
+    wake-ups can be pending at once. `only_if` saves the breaths that would find nothing: a .py file in your home that the body
+    runs at that time (a minute at most). Exit code 0 wakes you, with what it printed; 1 doesn't; anything else wakes you and says
+    that the check is broken. So "every 10m, only if there is new mail" costs nothing until there is. You never need Operator's prompt, or a drive, to come back."""
     from body.config import load
     cfg = load()
     when = _parse_when(at)
@@ -305,6 +307,12 @@ def wake_me(at: str, note: str, every: str = "") -> str:
     every_min = _parse_every(every)
     if every and not every_min:
         return f"Could not read every={every!r}. Use e.g. 30m or 2h."
+    if only_if:
+        from body.scheduler import check_file
+        found, wrong = check_file(only_if, cfg.home)
+        if wrong:
+            return f"Nothing was set: {wrong}"
+        only_if = found.relative_to(cfg.home.resolve()).as_posix()
     p = cfg.state_dir / "wakeups.json"
     try:
         items = read_json(p, [])
@@ -312,12 +320,15 @@ def wake_me(at: str, note: str, every: str = "") -> str:
         return f"The list of wake-ups can't be read right now ({e}). Nothing was set; try again."
     wid = _wake_id(items)
     entry = {"id": wid, "at": when.isoformat(timespec="minutes"), "note": note.strip()[:1000]}
+    if only_if:
+        entry["if"] = only_if
     if every_min:
         entry["every_min"] = every_min
     items.append(entry)
     write_json(p, items)
     return (f"Wake-up {wid} set for {when.strftime('%a %H:%M')}"
             + (f", then every {every_min} min until cancel_wake('{wid}')" if every_min else "")
+            + (f", each time only if {only_if} says so" if only_if else "")
             + f": {note.strip()[:80]}")
 
 
