@@ -14,10 +14,12 @@ from pathlib import Path
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RUNTIME))
 STALE_MIN = 15
+AGAIN_S = 75               # a body beats twice a minute
 
 
-def look(state_dir: Path, say, service=None, end=None, wait_s: float = 5) -> str:
-    """What was done: "", "started" or "ended"."""
+def look(state_dir: Path, say, service=None, end=None, wait_s: float = 5, again_s: float = AGAIN_S) -> str:
+    """What was done: "", "started" or "ended". A computer that has just woken finds a heartbeat as old as its sleep was long, in a
+    body that is well. So an old one is looked at a second time, once a living body has had the time to beat."""
     from body import procs
     if service is None:
         from body import service
@@ -26,11 +28,10 @@ def look(state_dir: Path, say, service=None, end=None, wait_s: float = 5) -> str
         return ""
     pid = procs.lock_holder(state_dir)
     if pid:
-        try:
-            age = (time.time() - (state_dir / "heartbeat.json").stat().st_mtime) / 60
-        except OSError:
+        if _age_min(state_dir) <= STALE_MIN:
             return ""
-        if age <= STALE_MIN:
+        time.sleep(again_s)
+        if (age := _age_min(state_dir)) <= STALE_MIN or procs.lock_holder(state_dir) != pid:
             return ""
         say(f"HUNG: pid {pid} lives, but its heartbeat is {age:.0f} min old; it is ended")
         (end or _end)(pid)
@@ -43,6 +44,13 @@ def look(state_dir: Path, say, service=None, end=None, wait_s: float = 5) -> str
     say(f"the body is dead (it was pid {procs.locked_by(state_dir)[0] or 'none'}); it is started")
     service.start()
     return "started"
+
+
+def _age_min(state_dir: Path) -> float:
+    try:
+        return (time.time() - (state_dir / "heartbeat.json").stat().st_mtime) / 60
+    except OSError:
+        return 0
 
 
 def _end(pid: int) -> None:

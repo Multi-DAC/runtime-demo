@@ -72,7 +72,7 @@ class State:
         with self.conn:
             cur = self.conn.execute(
                 "INSERT OR IGNORE INTO inbox(received, sender, text, meta, channel, ref) VALUES (?,?,?,?,?,?)",
-                (datetime.now().isoformat(timespec="seconds"), sender, text, json.dumps(meta or {}), channel, str(ref)),
+                (datetime.now().isoformat(timespec="milliseconds"), sender, text, json.dumps(meta or {}), channel, str(ref)),
             )
             return cur.lastrowid if cur.rowcount > 0 else None
 
@@ -84,7 +84,7 @@ class State:
     def said(self, channel: str, text: str, file: str = "") -> None:
         with self.conn:
             self.conn.execute("INSERT INTO said(at, channel, text, file) VALUES (?,?,?,?)",
-                              (datetime.now().isoformat(timespec="seconds"), channel, text, file))
+                              (datetime.now().isoformat(timespec="milliseconds"), channel, text, file))      # an answer can come within the second
 
     def wrote(self, words: str) -> dict | None:
         """The last message in which Operator wrote these very words themselves, with the sentence they stand in: not what they forwarded, nor what

@@ -384,6 +384,28 @@ def test_packages_are_pinned_and_put_in_once():
     assert S.main(["--set", "x"]) == 2
 
 
+def test_an_answer_that_fits_no_question_is_refused_before_anything_is_done():
+    import re
+    with _machine() as (d, said), mock.patch.object(S.subprocess, "call", lambda *a, **k: 1 / 0), mock.patch.object(S, "packages", lambda *a: 1 / 0):
+        for given, words in (("engine=ollama", "engine=direct"), ("engin=stub", "is it engine?"), ("AGENT_API_KEY=x", "environment"), ("colour=red", "no question called colour")):
+            assert S.main(["--auto", "--set", "understood=yes", "--set", given]) == 1
+            assert words in said.getvalue().splitlines()[-1] and "Traceback" not in said.getvalue(), said.getvalue()
+        assert "AGENT_NAME is not a setting of page; there are AGENT_PAGE_HOSTS, AGENT_PAGE_PORT" in _stops(S.steps, S.Asker({"understood": "yes", "channels": "page", "AGENT_NAME": "x"}, auto=True))
+        assert S.unknown({"AGENT_PAGE_PORT": "1", "page": "yes", "engine": "Claude-Code"}) == S.unknown_settings({"channels": "page,slack", "AGENT_PAGE_PORT": "1", "SLACK_USER_ID": "U1"}) == ""
+        assert not (d / ".env").exists()
+    asked = set(re.findall(r'ask\.(?:yes|text|pick)\(\n?\s*"(\w+)"|\bone\("(\w+)"', Path(S.__file__).read_text(encoding="utf-8")))
+    assert {a or b for a, b in asked} | {"chat"} == S.NAMES
+
+
+def test_a_given_engine_keeps_the_others_from_being_looked_for():
+    with _machine() as (d, said), mock.patch.object(S, "how_it_stands", lambda n: 1 / 0), mock.patch.object(S, "_likely", lambda: 1 / 0):
+        ask = S.Asker({"understood": "yes", "engine": "stub", "home": str(d / "robin"), "AGENT_PAGE_PORT": "8999"}, auto=True)
+        assert S.steps(ask) == 0
+        out = said.getvalue()
+        assert "AGENT_PAGE_PORT=8999" in (d / ".env").read_text(encoding="utf-8") and "http://127.0.0.1:8999" in out
+        assert "It has no mind yet" in out and "writes to you first" not in out, out
+
+
 def test_a_folder_that_has_been_in_use_is_looked_through_before_its_first_commit():
     from body.machine import GIT
     with _machine() as (d, said):

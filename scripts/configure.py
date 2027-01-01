@@ -57,8 +57,10 @@ def main() -> int:
             print(f"{'written ' if str(p) in wrote else 'as it is' if p.is_file() else 'MISSING '} {p}")
     lacks = {"hears": "a message to a running breath waits until it ends", "says_compacted": "a compaction is inferred from the context's size",
              "names_sessions": "the CLI names the sessions", "guards": "NO GUARD: no tool call is checked"}
+    if e.name == "stub":
+        print("This engine answers by rule. It has no mind that could call a tool, so there is no guard either; scripts/setup.py gives it a mind")
     for what, instead in lacks.items():
-        if not getattr(e.can, what):
+        if not getattr(e.can, what) and e.name != "stub":
             print(f"without  {what}: {instead}")
     if shut := [s for s in e.users_servers() if e.foreign(s)]:
         print(f"refused  tools of {', '.join(shut)}: {e.cli} gives them to every session of this user (AGENT_OTHER_SERVERS lets them in)")

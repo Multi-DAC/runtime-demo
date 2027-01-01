@@ -46,6 +46,21 @@ SEALED_IN_PROFILE = ("Music", "Documents", "Pictures", "Videos", "Desktop", "One
                      ".claude/projects", ".local" if WINDOWS else ".local/share/claude", ".gemini", ".codex",
                      *(("Movies", "Library/Keychains", "Library/Mobile Documents", "Library/LaunchAgents") if MAC else
                        (".config/systemd", ".local/share/keyrings") if not WINDOWS else ()))
+# This user's own keys and sign-ins. The programs that need one open it themselves, so there is no call to show or to send it
+PRIVATE = (".ssh", ".gnupg", ".aws/credentials", ".aws/sso", ".aws/cli", ".azure", ".kube/config", ".docker/config.json", ".netrc", "_netrc", ".git-credentials",
+           ".config/git/credentials", ".config/gh/hosts.yml", ".config/rclone", ".config/gcloud", ".pypirc", ".npmrc", ".cargo/credentials.toml", ".password-store",
+           ".terraform.d/credentials.tfrc.json", ".claude/.credentials.json", ".codex/auth.json", ".gemini/oauth_creds.json", ".qwen/oauth_creds.json",
+           ".grok/auth.json", ".mozilla/firefox",
+           *(f"AppData/{n}" for n in ("Roaming/gcloud", "Roaming/GitHub CLI/hosts.yml", "Roaming/Mozilla/Firefox/Profiles", "Roaming/Opera Software", "Roaming/rclone",
+                                      "Roaming/Microsoft/Credentials", "Roaming/Microsoft/Protect", "Local/Microsoft/Credentials", "Local/Microsoft/Vault",
+                                      "Local/Google/Chrome/User Data", "Local/Chromium/User Data", "Local/Microsoft/Edge/User Data", "Local/BraveSoftware", "Local/Vivaldi")
+             if WINDOWS),
+           *(f"Library/{n}" for n in ("Keychains", "Cookies", "Safari", "Containers/com.apple.Safari", "Application Support/Google/Chrome", "Application Support/Chromium",
+                                      "Application Support/Microsoft Edge", "Application Support/BraveSoftware", "Application Support/Vivaldi",
+                                      "Application Support/Arc", "Application Support/Firefox/Profiles", "Application Support/gh/hosts.yml") if MAC),
+           *(() if WINDOWS or MAC else (".local/share/keyrings", ".config/google-chrome", ".config/chromium", ".config/microsoft-edge", ".config/BraveSoftware",
+                                        ".config/vivaldi", "snap/firefox/common/.mozilla", "snap/chromium/common")))
+NO_SECRET = ("config", "config.d", "known_hosts", "known_hosts.old", "authorized_keys", "allowed_signers")         # in .ssh, with every *.pub
 SYSTEM = ("C:/Windows", "C:/Program Files", "C:/Program Files (x86)", "C:/ProgramData") if WINDOWS else (
     "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/usr", "/var/lib",
     "/var/log", "/snap", *(("/System", "/Library", "/Applications", "/private/etc", "/private/var/db", "/cores") if MAC else ()))
@@ -154,6 +169,23 @@ def kept_inside(path: str, home: str, source: str | None = None) -> str | None:
         if under(k, path) and k != path and (source is None or there(os.path.join(source, k[len(path):].lstrip(os.sep)))):
             return what
     return None
+
+
+def private(path: str) -> bool:
+    """Whether this is, or lies in, a place with keys or sign-ins of this user's. It may be a pattern."""
+    asked = names(path)
+    for root in (os.path.join(p, n) for p in names(machine.profile()) for n in PRIVATE):
+        at = norm(root)
+        for q in asked:
+            if under(q, at) and not (root.endswith(".ssh") and (q.endswith(".pub") or q[len(at):].strip(os.sep).split(os.sep)[0] in NO_SECRET)):
+                return True
+    return False
+
+
+def private_below(path: str) -> bool:
+    """Whether a folder that is gone through has one of those in it."""
+    asked = names(path)
+    return any(norm(at) != q and under(norm(at), q) and there(at) for p in names(machine.profile()) for n in PRIVATE for at in (os.path.join(p, n),) for q in asked)
 
 
 class Protected:

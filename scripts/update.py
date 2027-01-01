@@ -63,8 +63,8 @@ class Half(Exception):
 
 
 def wants(at: Path) -> dict[str, bytes]:
-    """The lists of packages, and what is in each."""
-    return {f.name: f.read_bytes() for f in sorted((at / "requirements").glob("*.txt"))}
+    """The lists of packages, and what is in each. Git may write its lines with another end in one place than in the other (core.autocrlf)."""
+    return {f.name: f.read_bytes().replace(b"\r\n", b"\n") for f in sorted((at / "requirements").glob("*.txt"))}
 
 
 def installed() -> list[str]:

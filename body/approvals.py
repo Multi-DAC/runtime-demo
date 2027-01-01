@@ -79,9 +79,8 @@ def _in_words(names: list[str]) -> str:
 
 
 def _change(state_dir: Path, pid: str, **what) -> None:
-    all_ = store.read_json(state_dir / FILE, {})
-    all_[pid] = {**all_.get(pid, {}), **what}
-    store.write_json(state_dir / FILE, all_)
+    with store.changing(state_dir / FILE, {}) as all_:          # the body and the tool server both write here
+        all_[pid] = {**all_.get(pid, {}), **what}
 
 
 def _of(state_dir: Path, pid: str) -> dict:

@@ -749,6 +749,33 @@ def _inner_commands(st: Statement, env: dict, depth: int, sure: bool = False, be
         for x in inner:
             x.guest = not x.words or not x.words[0].text.lower().endswith(".exe")       # a Windows program is one there too
         return inner
+    if v == "trap" and args and not args[0].text.startswith("-"):
+        return parse(args[0].text, "bash", st.cwd, own, depth + 1)
+    if v == "watch":
+        k = 0
+        while k < len(args) and args[k].text.startswith("-"):
+            k += 2 if args[k].text in ("-n", "--interval", "-q", "--equexit") else 1
+        return parse(" ".join(w.text for w in args[k:]), "bash", st.cwd, own, depth + 1)
+    if v == "parallel" and any(w.text == ":::" for w in args):
+        return parse(" ".join(w.text for w in args if not re.fullmatch(r":::+\+?", w.text)), "bash", st.cwd, own, depth + 1)
+    if v == "ssh":                                    # to this very computer
+        k = next((k for k, w in enumerate(args) if re.fullmatch(r"(?i)(?:ssh://)?(?:[^@/]+@)?(?:localhost|127\.\d+\.\d+\.\d+|\[?::1\]?)(?::\d+)?/?", w.text)), None)
+        return parse(" ".join(w.text for w in args[k + 1:]), "bash", st.cwd, own, depth + 1) if k is not None and args[k + 1:] else []
+    if v in ("start-process", "saps", "start") and st.mode == "ps":
+        said, k = [], 0
+        while k < len(args):
+            low = args[k].text.lower()
+            if low.startswith("-") and len(low) > 1 and not args[k].quoted:
+                takes = any(n.startswith(low[1:]) for n in ("filepath", "argumentlist", "args"))
+                if takes or any(n.startswith(low[1:]) for n in ("workingdirectory", "verb", "windowstyle", "redirectstandardoutput", "redirectstandarderror",
+                                                                "redirectstandardinput", "credential", "environment")):
+                    k += 1
+                if takes and k < len(args):
+                    said += args[k].pieces or [args[k].text]
+            else:
+                said += args[k].pieces or [args[k].text]
+            k += 1
+        return parse(" ".join(said), "ps", st.cwd, own, depth + 1) if len(said) > 1 else []
     if v in ("iex", "invoke-expression"):
         if not args and not st.piped_in:
             return []
@@ -777,10 +804,12 @@ def is_encoded(st: Statement) -> bool:
 def base_env(cwd: str | None) -> dict:
     e, profile, temp = os.environ, machine.profile(), machine.temp()
     env = {
+        **{k.lower(): [v] for k, v in e.items() if k.startswith("AGENT_") and v},            # a command of the breath has these too
         "home": [profile], "userprofile": [profile], "temp": [temp], "tmp": [temp], "tmpdir": [temp],
         "agent_home": [str(paths.home())],
         "agent_runtime": [str(paths.runtime())],
         "agent_repos": [str(paths.repos())],
+        "agent_state_dir": [str(paths.state())],
     }
     if WINDOWS:
         env |= {"localappdata": [e.get("LOCALAPPDATA", os.path.join(profile, "AppData", "Local"))],

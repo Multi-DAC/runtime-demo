@@ -35,7 +35,7 @@ If the agent can both read untrusted text and reach something precious, assume t
 | The program's own sign-in | Where the program keeps it | That program |
 | Everything else in `.env` | The runtime | No secrets; the setup moves keys out of it |
 
-The guard refuses commands and file tools that open the keys. A script could still open them, since it runs as the same user. If you think a key has got out, take a new one: from @BotFather with `/revoke`, or from the provider's page. Then run the setup again.
+The guard refuses commands and file tools that open the keys. It does the same for your own: the private keys in `.ssh`, `.gnupg`, the sign-ins of cloud programs, git, npm, Docker and the CLIs, and the profiles of browsers. Programs that use them, such as ssh and git, go on working; the agent can't show, copy or send what is in them by a command that names them. A script could still open all of these, since it runs as the same user. If you think a key has got out, take a new one: from @BotFather with `/revoke`, or from the provider's page. Then run the setup again.
 
 What the agent writes is committed after every breath. Before each commit the runtime looks through it. A file whose purpose is to hold a credential is left out, and so is a file that can't be cleaned, such as an archive with one of the body's own keys in it. In an ordinary text, one of the body's keys, a private key or a token in its maker's exact form is taken out of what is committed. What only looks like one is reported. If this look fails, nothing is committed.
 

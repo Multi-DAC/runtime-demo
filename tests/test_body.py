@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from unittest import SkipTest
+from unittest import SkipTest, mock
 
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(RUNTIME), str(RUNTIME / "tests")]
@@ -535,10 +536,22 @@ def test_conversation_grace_waits_then_releases():
     b = _fake_body()
     b.answer_inbox = lambda: None
     b.last_exchange_at = None
-    t0 = time.time(); b.conversation_grace(); assert time.time() - t0 < 0.5      # nothing to wait for
+    t0 = time.monotonic(); b.conversation_grace(); assert time.monotonic() - t0 < 0.5      # nothing to wait for
     b.last_exchange_at = datetime.now()
-    t0 = time.time(); b.conversation_grace(); waited = time.time() - t0
+    t0 = time.monotonic(); b.conversation_grace(); waited = time.monotonic() - t0
     assert 1.5 <= waited <= 4.0                  # grace of 2s honoured, then the drive may start
+    b.last_exchange_at = datetime.now() + timedelta(hours=1)                     # the clock was set back since
+    t0 = time.monotonic(); b.conversation_grace(); waited = time.monotonic() - t0
+    assert 1.5 <= waited <= 4.0
+
+
+def test_a_number_in_the_env_that_is_none_keeps_nothing_from_starting():
+    import os
+    from body.config import load
+    usual = load()
+    with mock.patch.dict(os.environ, {"CAP_SNOOZE_MIN": "", "MEMORY_ALARM_GB": " 12 ", "QUIET_END_HOUR": "eight", "ROTATE_AT_TOKENS": ""}):
+        cfg = load()
+    assert (cfg.cap_snooze_min, cfg.memory_alarm_gb, cfg.quiet_end, cfg.rotate_at_tokens) == (usual.cap_snooze_min, 12, 8, usual.rotate_at_tokens)
 
 
 def test_breath_timeout_default_is_none():
@@ -1579,6 +1592,88 @@ def test_daily_summary_catches_up_skipped_days():
     # oldest first; not today (unfinished), not 20 days back (outside the lookback), not the one already written
     assert asked == [f"{today - timedelta(days=n)}-summary.md" for n in (5, 2, 1)], asked
     assert result.count("written") == 3, result
+
+
+def _clerk(home: Path, asked: list, refuses: tuple = ()):
+    """A clerical mind that writes what it is asked for, except for these."""
+    def run(cfg, prompt, system, **kw):
+        out = Path(prompt.split(" Then write ")[1].split(" with the first")[0].split(" with the \nfirst")[0])
+        asked.append((out.stem.removesuffix("-summary"), re.findall(r"(\d{4}-\d\d-\d\d)-summary\.md", prompt.split(" Then write ")[0])))
+        if out.stem.removesuffix("-summary") not in refuses:
+            out.write_text("summary", encoding="utf-8")
+        return type("R", (), {"turns": 1, "text": "done"})()
+    return run
+
+
+def _days_until(home: Path, last, n: int) -> list:
+    from datetime import timedelta
+    (home / "memory").mkdir(parents=True, exist_ok=True)
+    days = [last - timedelta(days=k) for k in range(n - 1, -1, -1)]
+    for day in days:
+        (home / "memory" / f"{day}.md").write_text(f"# {day}\n", encoding="utf-8")
+    return days
+
+
+def test_a_week_has_its_sunday_in_it_and_a_month_its_last_days():
+    from dataclasses import replace
+    from datetime import date
+    from body import housekeeping
+    from body.config import load
+
+    class On(date):
+        now = date(2026, 11, 30)
+
+        @classmethod
+        def today(cls):
+            return cls.now
+    home, asked = Path(tempfile.mkdtemp()), []
+    cfg = replace(load(), home=home)
+    with mock.patch.object(housekeeping, "date", On), mock.patch.object(housekeeping, "run_model", _clerk(home, asked)):
+        _days_until(home, date(2026, 11, 29), 7)
+        for d in range(23, 29):                                              # Monday to Saturday, each written the evening after
+            housekeeping.daily_summary(cfg, date(2026, 11, d))
+        asked.clear()
+        assert housekeeping.weekly_summary(cfg) == "written 2026-W48.md"     # Monday, 00:30
+        assert [a for a, _ in asked] == ["2026-11-29", "2026-W48"] and asked[1][1] == [f"2026-11-{d}" for d in range(23, 30)], asked
+        On.now = date(2026, 12, 1)
+        _days_until(home, date(2026, 11, 30), 1)
+        asked.clear()
+        assert housekeeping.monthly_summary(cfg) == "written 2026-11.md"     # the 30th is a Monday: no week has it yet
+        assert [a for a, _ in asked] == ["2026-11-30", "2026-11"] and asked[1][1] == ["2026-11-30"], asked
+
+
+def test_clerical_work_that_came_to_nothing_is_not_told_as_done():
+    from dataclasses import replace
+    from datetime import date
+    from body import housekeeping
+    from body.config import load
+    from body.scheduler import Drive
+    from body.state import State
+    home, asked = Path(tempfile.mkdtemp()), []
+    cfg, yesterday = replace(load(), home=home), date.today() - timedelta(days=1)
+
+    def fails(f, *a) -> str:
+        try:
+            f(*a)
+        except housekeeping.CameToNothing as e:
+            return str(e)
+        raise AssertionError("told as done")
+    bad, good = home / "bad.py", home / "good.py"
+    bad.write_text("print('the disk is full'); raise SystemExit(3)")
+    good.write_text("print('all is well')")
+    assert "exit code 3: the disk is full" in fails(housekeeping.run_script, cfg, str(bad)) and "all is well" in housekeeping.run_script(cfg, str(good))
+    _days_until(home, yesterday, 3)
+    older = yesterday - timedelta(days=1)
+    with mock.patch.object(housekeeping, "run_model", _clerk(home, asked, (str(yesterday), str(older)))):
+        said = fails(housekeeping.daily_summary, cfg)
+        assert "written" in said and f"{yesterday}: no file written" in said         # the others are written all the same
+    with mock.patch.object(housekeeping, "run_model", _clerk(home, asked, (str(older),))):
+        assert f"{older}: no file written" in housekeeping.daily_summary(cfg)          # not news a second evening
+    with _Failing() as f:
+        d = Drive(name="reindex", at="00:00", window_min=24 * 60, kind="script", script=str(bad), needs_model=False, day=date.today().isoformat())
+        f.b.run_drive(d)
+        with State(f.b.cfg.state_dir) as db:
+            assert not db.fired("reindex", d.day) and f.b.owed.get(d.key)["tries"] == 1      # it is due again in a few minutes
 
 
 def _home_with_log(entries: dict) -> Path:
@@ -4702,34 +4797,83 @@ def test_one_outage_is_one_line_of_each_kind_over_a_restart_too():
         assert len(f.b.channels.sent) == 4 and "kept" in f.b.channels.sent[3]      # the next outage is news again
 
 
-@only("windows")                 # elsewhere a file that is open can be replaced
-def test_the_night_waits_for_a_search_that_has_the_index_open():
+def test_a_search_finds_what_it_found_while_the_night_builds_the_index():
+    home, ix = _dense_home()
+    try:
+        ix.remember("the boiler is serviced every December", kind="fact")
+        ix.build()
+        reader = ix.connect()
+        reader.execute("BEGIN")
+        was = reader.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+        ix.remember("the gutters were painted in May", kind="fact")
+        ix.build()                                     # a search that has it open holds nothing up
+        assert was and reader.execute("SELECT COUNT(*) FROM docs").fetchone()[0] == was
+        reader.close()
+        for said in ("boiler", "gutters"):
+            assert len(ix.search(said, mode="lexical")) == 1, said
+        with mock.patch.object(ix, "ingest_docs", side_effect=RuntimeError("a fault of its own")):
+            try:
+                ix.build()
+                raise AssertionError("a build that broke was taken for one that went through")
+            except RuntimeError:
+                pass
+        assert len(ix.search("boiler", mode="lexical")) == 1 and ix.stats()["built"]          # last night's still stands
+        ix.DB.write_bytes(b"this is no database, whatever its name says" * 200)
+        ix.build()
+        assert len(ix.search("boiler", mode="lexical")) == 1
+    finally:
+        _restore_home()
+
+
+def test_a_file_that_can_not_be_read_costs_the_index_that_file_only():
+    home, ix = _dense_home()
+    try:
+        items = home / "memory" / "items"
+        ix.remember("the boiler is serviced every December", kind="fact")
+        (home / "work" / "site.md").mkdir(parents=True)
+        (items / "itm_list.json").write_text("[1]", encoding="utf-8")
+        (items / "itm_half.json").write_text('{"id": "itm_half", "content": "cut o', encoding="utf-8")
+        (items / "itm_odd.json").write_text('{"id": "itm_odd", "content": "the ferry leaves at nine", "created": 1767139200}', encoding="utf-8")
+        (items / "itm_kind.json").write_text('{"id": "itm_kind", "content": "x", "type": {"a": 1}}', encoding="utf-8")
+        voice = home / "memory" / "telegram" / "voice-transcripts.jsonl"
+        voice.parent.mkdir(parents=True, exist_ok=True)
+        voice.write_text('[1]\n{"file": "a.ogg", "text": "buy oranges"}\n', encoding="utf-8")
+        read = ix._read
+
+        def _read(p):
+            if p.name == "held.md":
+                raise PermissionError(13, "another program has it")
+            return read(p)
+        (home / "work" / "held.md").write_text("held", encoding="utf-8")
+        with mock.patch.object(ix, "_read", _read):
+            out = ix.build()
+        assert set(out["unread"]) == {"memory/items/itm_list.json", "memory/items/itm_half.json", "memory/items/itm_kind.json", "work/held.md",
+                                      "memory/telegram/voice-transcripts.jsonl"}, out
+        for said in ("boiler", "ferry", "oranges"):
+            assert len(ix.search(said, mode="lexical")) == 1, said
+        assert "5 file(s) could not be read" in ix.left_out(ix.stats()) and "itm_list" in ix.left_out(ix.stats())
+        for bad in ("items/itm_list.json", "items/itm_half.json", "items/itm_kind.json", "telegram/voice-transcripts.jsonl"):
+            (home / "memory" / bad).unlink()
+        assert "unread" not in ix.build() and ix.left_out(ix.stats()) == ""
+    finally:
+        _restore_home()
+
+
+def test_a_memory_is_kept_while_the_index_is_in_use_and_found_afterwards():
     home, ix = _dense_home()
     try:
         ix.build()
-        conn = ix.connect()
-        conn.execute("SELECT COUNT(*) FROM docs").fetchone()
-        sleep, waits = ix.time.sleep, []
-
-        def slept(s):                                  # closed from this thread, as sqlite wants
-            waits.append(s)
-            if len(waits) == 2:
-                conn.close()
-        ix.time.sleep = slept
-        try:
-            ix.build()
-            assert len(waits) == 2, waits
-            conn = ix.connect()
-            conn.execute("SELECT COUNT(*) FROM docs").fetchone()
-            try:
-                ix.build()                             # never closed: the night's run says so, and is tried again
-                raise AssertionError("built over an index it could not remove")
-            except PermissionError:
-                assert len(waits) == 22, waits
-            finally:
-                conn.close()
-        finally:
-            ix.time.sleep = sleep
+        other = ix.connect()
+        other.execute("BEGIN IMMEDIATE")
+        with mock.patch.object(ix, "WAITS_S", 0.1):
+            new = ix.remember("the ferry leaves at nine", kind="fact", questions=["when does the boat go"])
+        assert (home / "memory" / "items" / f"{new}.json").is_file() and ix.search("ferry", mode="lexical") == []
+        other.rollback()
+        other.close()
+        assert ix.catch_up() == 1 and ix.catch_up() == 0
+        assert [r["ref"] for r in ix.search("ferry", mode="lexical")] == [new] == [r["ref"] for r in ix.search("boat", mode="lexical")]
+        ix.forget(new)
+        assert ix.catch_up() == 0 and ix.search("ferry", mode="lexical") == []
     finally:
         _restore_home()
 

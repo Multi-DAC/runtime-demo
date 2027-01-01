@@ -1216,7 +1216,9 @@ class Body:
     # ---------------------------------------------------------- main
     def conversation_grace(self) -> None:
         """After an exchange with Operator, wait a little for a follow-up before starting a drive,
-        answering anything that arrives. The drive then runs to completion; later messages queue."""
+        answering anything that arrives. The drive then runs to completion; later messages queue. It is never longer than
+        that, whatever the clock says: one that was set back, as on an autumn night, puts the last message into the future."""
+        seen, since = None, 0.0
         while not self.stop.is_set():
             self.moved = time.monotonic()
             last = self.last_exchange_at
@@ -1229,7 +1231,9 @@ class Body:
                     pass
             if not last:
                 return
-            remaining = self.cfg.conversation_grace_s - (datetime.now() - last).total_seconds()
+            if last != seen:
+                seen, since = last, time.monotonic()
+            remaining = self.cfg.conversation_grace_s - max((datetime.now() - last).total_seconds(), time.monotonic() - since)
             if remaining <= 0:
                 return
             self.rest(min(remaining, 30))
