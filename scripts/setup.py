@@ -325,6 +325,12 @@ def an_api(ask: Asker) -> dict[str, str]:
         if paths.get("AUTOCOMPACT", "300000") == "300000":
             new["AUTOCOMPACT"] = "150000"
             print("So that it costs less, the conversation is shortened at 150,000 tokens (AUTOCOMPACT in .env).")
+        from body import orders
+        most = ask.text("day", "Tokens a day after which it starts nothing more by itself (2M: two million; 0: no limit). Your messages are answered all "
+                               "the same. Times the price of a million, this is about what it costs by itself on a day", paths.get("AGENT_DAY_TOKENS") or "2M")
+        if orders.tokens(most) < 0:
+            raise Stop(f"{most!r} is not a number of tokens")
+        new["AGENT_DAY_TOKENS"] = most
     return new
 
 

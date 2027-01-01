@@ -32,20 +32,29 @@ class Part:
     shown: str              # that this was seen to help, and with which mind; "" when nobody has looked
 
 
+OPUS = "claude-opus-5-6, 31 December 2026: "
+
 PARTS = [
     Part("since_handoff", "the orientation quotes the day's log from the handoff on",
-         "a session that opened in the middle of a day, or was compacted, knew nothing of the hours before", "seen in daily use, minds of autumn 2026"),
+         "a session that opened in the middle of a day, or was compacted, knew nothing of the hours before", OPUS + "6 of 6 runs right with it, 4 of 6 without"),
     Part("standing", "the orientation quotes memory/standing.md whole: what Operator wants kept to, in their words",
-         "a rule given in a talk is lost when the talk is compacted or the day ends", ""),
-    Part("goals", "the orientation quotes memory/goals.md whole", "without it, what a free hour was spent on changed with the last message", ""),
-    Part("timeline", "the orientation has one line for each of the last seven days", "questions about last week were answered without a look at the log", ""),
+         "a rule given in a talk is lost when the talk is compacted or the day ends", OPUS + "6 of 6 runs right with it, none of 6 without"),
+    Part("goals", "the orientation quotes memory/goals.md whole", "without it, what a free hour was spent on changed with the last message",
+         OPUS + "3 of 3 runs right with it, none of 3 without"),
+    Part("timeline", "the orientation has one line for each of the last seven days", "questions about last week were answered without a look at the log",
+         OPUS + "right in 3 of 3 runs either way; it then looks the week up by itself, for 1,100 tokens more"),
     Part("resurfacing", "the orientation brings back one memory each from a week, a month and a year ago",
-         "a memory that is only searched is found by those who know to look", ""),
-    Part("self_report", "the orientation says how the index, the usage and the CLI are doing", "the agent acted on figures that it remembered", ""),
-    Part("nearest", "after a correction, `remember` shows the memories nearest to it", "other memories that rested on the old fact stayed as they were", ""),
-    Part("item_tier", "each search also shows the best memories by themselves", "logs, a hundred times as many, pushed them off the list", ""),
-    Part("summaries", "a clerk sums up each day, week and month at night", "the timeline and questions about a long time live on them", ""),
-    Part("skill_mining", "a clerk looks for habits in the week's log that could become skills", "work was worked out anew each time", ""),
+         "a memory that is only searched is found by those who know to look",
+         OPUS + "right in 3 of 3 runs either way when it was asked; whether it thinks of looking unasked was not tried"),
+    Part("self_report", "the orientation says how the index, the usage and the CLI are doing", "the agent acted on figures that it remembered",
+         OPUS + "right in 3 of 3 runs either way; it then asks for them, for 3,500 tokens more"),
+    Part("nearest", "after a correction, `remember` shows the memories nearest to it", "other memories that rested on the old fact stayed as they were",
+         OPUS + "right in 3 of 3 runs either way, in a memory of a few dozen entries"),
+    Part("item_tier", "each search also shows the best memories by themselves", "logs, a hundred times as many, pushed them off the list",
+         OPUS + "right in 3 of 3 runs either way"),
+    Part("summaries", "a clerk sums up each day, week and month at night", "the timeline and questions about a long time live on them",
+         OPUS + "right in 3 of 3 runs either way, over one month"),
+    Part("skill_mining", "a clerk looks for habits in the week's log that could become skills", "work was worked out anew each time", "not tried: what it is worth shows after weeks"),
 ]
 NAMES = {p.name for p in PARTS}
 FILE = "parts.json"

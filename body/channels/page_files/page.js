@@ -121,7 +121,15 @@ function table(heads, rows) {
 
 async function plan() {
   const p = await call("/api/plan");
-  $("plan").replaceChildren(
+  const acts = el("div", undefined, "row"), note = el("p", p.held ? `Nothing starts by itself: ${p.held}.` : "", "note");
+  for (const [word, name] of p.held ? [["go", "Go on"], ["stop", "Stop what runs"]] : [["pause", "Pause"], ["stop", "Stop everything"]]) {
+    const b = el("button", name, word === "go" ? "" : "quiet");
+    b.onclick = async () => {
+      try { await say(`/${word}`); note.textContent = "Sent. The chat shows what came of it."; setTimeout(plan, 2500); } catch (e) { note.textContent = e.message; }
+    };
+    acts.append(b);
+  }
+  $("plan").replaceChildren(acts, note,
     el("h2", "Today"), table(["At", "What", "Kind", ""], p.drives.filter((d) => d.today).map((d) => [d.at, d.name, d.kind, d.status])),
     el("h2", "It wants to be woken"), p.wakes.length ? table(["At", "For"], p.wakes.map((w) =>
       [(w.at || "").slice(5, 16).replace("T", " "), `${w.on ? `${w.on}: ` : ""}${w.note}${w.every ? ` (every ${w.every} min)` : ""}`])) : el("p", "Nothing is set."),

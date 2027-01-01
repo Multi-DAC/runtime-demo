@@ -16,7 +16,9 @@ The previous runtime worked, but every invocation was a fresh process that paid 
 6. **If it can be a script, it is a script.** Reindexing, backup, log rotation and timeline generation are code. Work that needs judgment but not the agent runs in a throwaway session with a tight brief and its own, stricter guard.
 7. **Explicit configuration.** Settings, hooks and MCP servers are written by the runtime from one place and compared before every invocation, so neither a change in a program's defaults nor an edit in the home can silently alter behaviour.
 8. **The model is a part, not the foundation.** What depends on one program lives in one file. The rest of the code asks for it by name.
-9. **Irreplaceable data is on two disks.** The home directory is a git repository, committed and pushed after every invocation and again nightly, by scripts. The runtime's own repository is never committed by the clock: only a proposal that was approved is.
+9. **Help for the model is temporary.** General methods that grow with the model have always overtaken what people built around its weaknesses, and a reminder that helped one model can hold back the next. So there are two kinds of structure here. What holds whichever model is there (who may order what, keys, limits, state, the record) is fixed. What makes up for a model is in `body/parts.py`, each piece with its reason, and can be switched off for a model by name. `scripts/trial.py` measures whether it is still needed. New help goes there or nowhere.
+10. **Pull, not push.** What the agent can look up is not put before it. The orientation holds what it could not know to look for.
+11. **Irreplaceable data is on two disks.** The home directory is a git repository, committed and pushed after every invocation and again nightly, by scripts. The runtime's own repository is never committed by the clock: only a proposal that was approved is.
 
 ## Session model
 
@@ -36,6 +38,9 @@ The previous runtime worked, but every invocation was a fresh process that paid 
 - Canonical memory is files. The index is derived and disposable.
 - The index is SQLite FTS5 over daily logs (chunked by timestamp), message history, memory items, session digests and written work.
 - Retrieval fuses a lexical ranking with a dense one by reciprocal rank. The dense half runs in its own worker process, so the tool server never loads the numerical libraries; if the worker is down, search stays lexical.
+- The best sixty of both go to a small reranking model, each with its day and the end of what was said before it, and its order stands. On LoCoMo this raised the evidence found in the first five from 55 to 74 of 100, more than any change to the fusion. A question may bring other wordings of itself, which are fused with it.
+- What was written since the last build is embedded at the next search, so that a day can be found by meaning before its night.
+- An item is opened whole with what stood around it. Provenance acts where it matters: a quote is checked against the inbox when it is written, and the mark of an outside source is shown wherever the item is.
 - Memory items can supersede earlier ones. Superseded items are labelled, never hidden, and an `as_of` search ignores links made after the date asked about.
 - When an item is superseded, the nearest others are shown to whoever corrects it, since they may rest on the same mistake.
 - Each night the day's transcripts are distilled into a digest, the index is rebuilt in one pass, and a prose summary is written. Weekly and monthly summaries roll those up.

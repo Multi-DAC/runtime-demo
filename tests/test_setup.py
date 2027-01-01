@@ -302,7 +302,7 @@ def test_an_api_is_asked_whether_it_takes_the_key():
     from fake_model import Fake
     models = [{"id": "big", "context_length": 200_000}, {"id": "small", "context_length": 100_000}]
     with Fake(models=models) as f, _machine() as (d, said), mock.patch.object(S.getpass, "getpass", lambda q: "sk-secret-4711-4711"):
-        ask = S.Asker({"provider": "custom", "url": f.url, "mind": "big", "spare": "none", "clerk": "small"})
+        ask = S.Asker({"provider": "custom", "url": f.url, "mind": "big", "spare": "none", "clerk": "small", "day": "3M"})
         os.environ["AGENT_ENGINE"] = "direct"
         new = {"AGENT_ENGINE": "direct"} | S.an_api(ask)
         new |= S.the_minds(ask, "direct")
@@ -310,7 +310,7 @@ def test_an_api_is_asked_whether_it_takes_the_key():
         got = paths.from_file()
         assert "AGENT_API_KEY" in os.environ["AGENT_FROM_ENV_FILE"].split(",")      # so that no breath is given it
         assert got["AGENT_API_KEY"] == "sk-secret-4711-4711" and got["AGENT_SELF_MODEL"] == "big" and got["AGENT_FALLBACK_MODEL"] == "" and \
-            got["AGENT_HOUSEKEEPING_MODEL"] == "small" and got["AUTOCOMPACT"] == "150000", got
+            got["AGENT_HOUSEKEEPING_MODEL"] == "small" and got["AUTOCOMPACT"] == "150000" and got["AGENT_DAY_TOKENS"] == "3M", got
         assert "The key works" in said.getvalue() and "200,000" in said.getvalue() and "4711" not in said.getvalue(), said.getvalue()
         # only another key
         with mock.patch.object(S.getpass, "getpass", lambda q: "sk-other-key-0815"):

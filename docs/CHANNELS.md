@@ -23,6 +23,22 @@ Only a private chat with the one person named in `.env` is listened to. Everybod
 theirs is fetched or kept. (signal-cli itself does fetch attachments that strangers send; the body never looks at them.)
 Edits are not seen: correct yourself with a new message.
 
+## Four words that the body answers itself
+
+| | |
+|---|---|
+| `/stop` | ends what the agent is doing now, with every program that it started for it, and nothing starts by itself until `/go` |
+| `/pause` | lets that finish; nothing starts by itself until `/go` |
+| `/go` | as before; what was to be done in the meantime and still can be is done now |
+| `/status` | what it is doing, what the day has used, what comes next, what waits for you |
+
+No model is asked, so they work when it is stuck, away, or is the trouble itself. Write the word alone, on any channel (`!stop` where an app
+keeps `/` for itself, as Slack does). In a pause you are still answered. From e-mail and from programs with the page's key, `/go` is not
+taken: they can hold things up, and not set them going.
+
+`AGENT_DAY_TOKENS` in `.env` makes such a pause by itself once the day has used that much, and ends it at midnight; you are told. It is looked
+at between two breaths, so one that is running is not cut off. The setup asks for it where you pay by use.
+
 ## The page
 
 `http://127.0.0.1:8377`, or `python scripts/talk.py` in a terminal. It shows the whole conversation from every channel, each

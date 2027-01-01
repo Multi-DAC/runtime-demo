@@ -91,6 +91,19 @@ def _reads_once(m):
     return m
 
 
+def _as_it_fits(run, size: int):
+    """run(batch size), again with half of it while the graphics card has no room: others use it too."""
+    while True:
+        try:
+            return run(size)
+        except RuntimeError as e:             # torch's own error for this is one
+            if "out of memory" not in str(e).lower() or size <= 1:
+                raise
+            size //= 2
+            import torch
+            torch.cuda.empty_cache()
+
+
 def open_cache(index_dir: Path, model: str = MODEL) -> sqlite3.Connection:
     c = sqlite3.connect(str(cache_path(index_dir, model)))
     c.execute("PRAGMA journal_mode=WAL")
@@ -123,8 +136,8 @@ def fill_cache(conn: sqlite3.Connection, index_dir: Path, model: str = MODEL, st
         t0 = time.time()
         for i in range(0, len(items), chunk):
             part = items[i:i + chunk]
-            vecs = st_model.encode([t for _, t in part], batch_size=batch_size, normalize_embeddings=True,
-                                   convert_to_numpy=True, show_progress_bar=False).astype(np.float16)
+            vecs = _as_it_fits(lambda n: st_model.encode([t for _, t in part], batch_size=n, normalize_embeddings=True,
+                                                         convert_to_numpy=True, show_progress_bar=False), batch_size).astype(np.float16)
             with cache:
                 cache.executemany("INSERT OR REPLACE INTO vec(key, v) VALUES (?,?)",
                                   [(k, v.tobytes()) for (k, _), v in zip(part, vecs)])
@@ -191,7 +204,8 @@ class Dense:
         if not new:
             return 0
         rows = conn.execute("SELECT id, text FROM docs WHERE id IN (%s)" % ",".join("?" * len(new)), new).fetchall()
-        vecs = self.st.encode([r[1] for r in rows], batch_size=16, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
+        vecs = _as_it_fits(lambda n: self.st.encode([r[1] for r in rows], batch_size=n, normalize_embeddings=True, convert_to_numpy=True,
+                                                    show_progress_bar=False), 16)
         cache = open_cache(self.index_dir)                     # the night need not do them again
         try:
             with cache:
@@ -214,7 +228,7 @@ class Dense:
             from sentence_transformers import CrossEncoder
             kw = {"model_kwargs": {"torch_dtype": torch.float16}} if self.device == "cuda" else {}
             self.judge = _reads_once(CrossEncoder(RERANKER, device=self.device, max_length=RERANK_SEQ, revision=REVISIONS[RERANKER], **kw))
-        return [float(s) for s in self.judge.predict([(query, t) for t in texts], batch_size=32, show_progress_bar=False)]
+        return [float(s) for s in _as_it_fits(lambda n: self.judge.predict([(query, t) for t in texts], batch_size=n, show_progress_bar=False), 32)]
 
     def encode(self, query: str):
         return self.st.encode([query], prompt=self.prompt, normalize_embeddings=True, convert_to_tensor=True)[0]

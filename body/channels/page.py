@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .. import approvals, paths, proposals, store
+from .. import approvals, orders, paths, proposals, store
 from ..state import State
 from .base import Channel, Heard, Spool, Trouble
 
@@ -227,6 +227,7 @@ class Page(Channel):
         today = datetime.now().date().isoformat()
         rows = {d.name: d for d in Scheduler.listed([cfg.drives_file, cfg.home / "drives.json"])}
         with State(self.state_dir) as db:
+            held = orders.held(db, datetime.now())
             fired = {name: status for name, _, status in db.fired_today(today)}
             breaths = [dict(r) for r in db.conn.execute("SELECT ended, kind, label, model, turns, output_tokens FROM breaths ORDER BY id DESC LIMIT 30")]
         try:
@@ -237,7 +238,7 @@ class Page(Channel):
                             "status": fired.get(d.name, "")} for d in sorted(rows.values(), key=lambda d: d.at)],
                 "wakes": [{"id": w.get("id"), "at": w.get("at"), "note": str(w.get("note") or w.get("event") or "")[:300],
                            "on": describe_event(w["on"]) if w.get("on") else "", "every": w.get("every_min") or 0} for w in wakes],
-                "breaths": breaths, "busy": self.busy()}
+                "breaths": breaths, "busy": self.busy(), "held": held}
 
     def memories(self, query: str) -> list[dict]:
         """What is found for it, as the agent finds it; the newest memories when nothing is asked."""

@@ -253,3 +253,27 @@ def test_the_memories_of_other_assistants_come_in():
 
 if __name__ == "__main__":
     raise SystemExit(subprocess.call([python(), str(RUNTIME / "tests" / "run.py"), "test_memory"]))
+
+
+def test_a_full_graphics_card_gets_smaller_portions():
+    import sys
+    import types
+
+    from memory_mcp import embed
+    asked = []
+
+    def run(n):
+        asked.append(n)
+        if n > 8:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 1.2 GiB")
+        return "done"
+    with mock.patch.dict(sys.modules, {"torch": types.SimpleNamespace(cuda=types.SimpleNamespace(empty_cache=lambda: None))}):
+        assert embed._as_it_fits(run, 64) == "done" and asked == [64, 32, 16, 8]
+        for wrong in ("CUDA out of memory", "something else"):
+            def fails(n, wrong=wrong):
+                raise RuntimeError(wrong)
+            try:
+                embed._as_it_fits(fails, 4)
+                raise AssertionError("no error")
+            except RuntimeError as e:
+                assert str(e) == wrong
