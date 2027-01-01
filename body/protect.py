@@ -83,6 +83,13 @@ def under(p: str, root: str) -> bool:
     return p == root or p.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def names(p: str) -> set[str]:
+    """Every name that one place has here, normalised: as it was written, as its folder really resolves, and through a link at its end. A profile
+    may itself lie behind a link (/var on a Mac is /private/var) or a short name (one that ends in ~1), and a command may use either."""
+    p = str(p)
+    return {norm(p), norm(real(p, False)), norm(real(p, True))}
+
+
 def elsewhere(path: str) -> bool:
     """Whether the path names another computer. The guard never looks there: asking is a sign-in, to a name that may only be a piece of
     some text (grep "\\\\title"), and it takes seconds."""
@@ -115,12 +122,12 @@ def _children(d: str) -> list[str]:
 
 def _kept(home: str) -> list[tuple[str, str]]:
     """(normalised path, what it is) of all that only Operator changes: the boot file, and what a CLI reads to know the guard."""
-    profile = machine.profile()
-    return [(norm(os.path.join(home, n)), f"the boot file ({n})") for n in BOOT_FILES] + [
+    homes, profiles = names(home), names(machine.profile())
+    return [(norm(os.path.join(h, n)), f"the boot file ({n})") for h in homes for n in BOOT_FILES] + [
         (norm(os.path.join(root, n)), f"the settings that hold this guard ({n})")
-        for root, names in ((home, WIRING), (profile, WIRING_IN_PROFILE)) for n in names] + [
-        (norm(os.path.join(profile, n)), f"what this system runs by itself ({n})") for n in STARTERS] + [
-        (norm(d), "the folder with the backups") for d in backups()]
+        for roots, held in ((homes, WIRING), (profiles, WIRING_IN_PROFILE)) for root in roots for n in held] + [
+        (norm(os.path.join(p, n)), f"what this system runs by itself ({n})") for p in profiles for n in STARTERS] + [
+        (q, "the folder with the backups") for d in backups() for q in names(d)]
 
 
 def backups() -> list[str]:
@@ -154,7 +161,8 @@ class Protected:
                  profile: str | None = None, temp: str | None = None, state: str | None = None):
         profile = profile or machine.profile()
         temp = temp or machine.temp()
-        mine = [norm(p) for p in (home, runtime, state or runtime, repos, archive, profile, temp)]
+        own = (home, runtime, state or runtime, repos, archive, profile, temp)
+        mine = [q for p in own for q in names(p)]
         # a system folder that one of these lies in (a runtime in /opt, a profile in /root) is not sealed, or nothing in them could go
         system = [p for p in map(os.path.normpath, SYSTEM) if not any(under(m, norm(p)) for m in mine)]
         sealed = [os.path.join(home, n) for n in SEALED_IN_HOME] + [os.path.join(profile, n) for n in SEALED_IN_PROFILE] + [
@@ -171,8 +179,15 @@ class Protected:
         for clone in _children(repos):
             roots.append(clone)
             sealed += [os.path.join(clone, ".git"), os.path.join(clone, ".lake", "packages")]
-        self.sealed = sorted({norm(p) for p in sealed})
-        self.roots = sorted({norm(p) for p in roots} - set(self.sealed))
+        # whatever lies in one of these folders has a second name when the folder has one
+        also = [(norm(p), q) for p in own for q in names(p) if q != norm(p)]
+        ours = {*map(norm, system), *map(norm, SYSTEM_ROOTS)}
+
+        def each(held: list[str]) -> set[str]:
+            out = {norm(p) for p in held}
+            return out | {norm(q + p[len(a):]) for p in out - ours for a, q in also if under(p, a)}
+        self.sealed = sorted(each(sealed) | {q for d in backups() for q in names(d)})
+        self.roots = sorted(each(roots) - set(self.sealed))
 
     @classmethod
     def from_env(cls) -> "Protected":

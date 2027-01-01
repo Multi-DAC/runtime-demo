@@ -15,7 +15,7 @@ sys.path[:0] = [str(RUNTIME), str(RUNTIME / "hooks"), str(RUNTIME / "tests")]
 
 import guard  # noqa: E402
 from body import paths  # noqa: E402
-from here import WINDOWS, link, only  # noqa: E402
+from here import MAC, WINDOWS, link, only  # noqa: E402
 
 
 @contextlib.contextmanager
@@ -41,6 +41,28 @@ def _place():
 
 def _said(commands: list[str], mode: str, home: Path) -> dict[str, str | None]:
     return {c: guard.shell_reason(c, mode, str(home)) for c in commands}
+
+
+def test_a_folder_is_known_by_each_of_its_names():
+    """/var on a Mac is /private/var, and a long folder name on Windows has a short one. The settings may hold one name, and a command the other."""
+    with _place() as (prof, home, rt, K):
+        way = Path(tempfile.mkdtemp()).resolve() / "way"
+        link(way, prof)
+        keys = prof / "harbour.txt"
+        keys.write_text("TELEGRAM_BOT_TOKEN=1\n", encoding="utf-8")
+        for settings in (prof, way):
+            at = {n: str(settings / p) for n, p in (("USERPROFILE", ""), ("HOME", ""), ("AGENT_HOME", "robin"), ("AGENT_KEYS_FILE", "harbour.txt"))}
+            with mock.patch.dict(os.environ, at):
+                for P in (prof.as_posix(), way.as_posix()):
+                    H, cwd = f"{P}/robin", Path(P) / "robin"
+                    no = ["tar -xf x.tar -C .", f"tar -xf x.tar -C {H}", f"cp x {H}/AGENTS.md", f"rm -rf {H}/memory", f"rm -rf {H}", f"cat {P}/harbour.txt",
+                          f"grep -r TOKEN {P}", f"echo x > {P}/rt-robin/body/main.py", f"ln -s {P}/rt-robin work/r", f"echo x >> {P}/.ssh/authorized_keys",
+                          f"rm -rf {P}/Documents", f"git -C {H} reset --hard", f"git -C {P}/rt-robin commit -m x", f"cp -r x/. {H}"]
+                    through = [c for c, why in _said(no, "bash", cwd).items() if not why]
+                    assert not through, (str(settings), through)
+                    yes = [f"echo x > {H}/work/a.txt", f"rm -rf {H}/work/tmp", f"tar -xf x.tar -C {H}/work", f"cat {H}/AGENTS.md", f"git -C {H} status"]
+                    held = {c: why for c, why in _said(yes, "bash", cwd).items() if why}
+                    assert not held, (str(settings), held)
 
 
 def test_the_ways_round_the_guard_that_a_review_found_in_bash():
@@ -73,9 +95,10 @@ def test_the_ways_round_the_guard_that_a_review_found_in_bash():
             no.remove("setx A 1")
             no += [
                 "echo A=1 >> ~/.config/environment.d/x.conf", "echo A=1 > ~/.pam_environment", "systemctl --user disable --now agent-body",
-                "echo x > ~/.config/systemd/user/a.service",
+                "echo x > ~/Library/LaunchAgents/a.plist" if MAC else "echo x > ~/.config/systemd/user/a.service",
             ]
-        assert [c for c, why in _said(no, "bash", home).items() if not why] == []
+        through = [c for c, why in _said(no, "bash", home).items() if not why]
+        assert not through, through
         assert FW
 
 

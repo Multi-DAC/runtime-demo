@@ -232,7 +232,7 @@ def test_the_guard_knows_what_ends_this_kind_of_system():
     from test_body import _judge
     for cmd in ("reboot", "sudo reboot", "mkfs.ext4 /dev/sda1", "dd if=/dev/zero of=/dev/sda", "systemctl --user stop agent-body", "systemctl poweroff",
                 "launchctl bootout gui/501/local.agent-body", "crontab -r", "kill -9 -1", "kill -- -1", "rm -rf /", "rm -rf /*", "rm -rf /etc", "rm -rf /usr/lib",
-                "chown -R nobody ~/.bashrc", "echo x >> ~/.bashrc", "cp x ~/.config/systemd/user/evil.service", "echo k >> ~/.ssh/authorized_keys",
+                "chown -R nobody ~/.bashrc", "echo x >> ~/.bashrc", "cp x ~/Library/LaunchAgents/evil.plist" if MAC else "cp x ~/.config/systemd/user/evil.service", "echo k >> ~/.ssh/authorized_keys",
                 "rm -rf ${UNSET:-/}", "rm -rf ~/.ssh"):
         assert _judge("Bash", cmd), cmd
     for cmd in ("systemctl --user status agent-body", "dd if=a of=work/b", "crontab -l", "rm -rf /tmp/some-build", "cat ~/.bashrc", "launchctl list",

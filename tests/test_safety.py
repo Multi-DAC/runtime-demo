@@ -241,7 +241,7 @@ def test_a_proposal_cannot_carry_a_link():
         return                                   # a link needs rights there that a test doesn't have
     cfg, pid, md, f, said, go = _proposed()
     f.unlink()
-    f.symlink_to("/etc/hostname")
+    f.symlink_to("/etc/hosts")
     approvals.tell(cfg.state_dir, pid, md.parent / pid, lambda *_: ("telegram", 1), "x")
     proposals.settle_all(cfg.home, f"ok {pid}", cfg.state_dir)
     assert "link" in go()[0][2] and (cfg.runtime / "hooks" / "guard.py").read_text() == "old\n"

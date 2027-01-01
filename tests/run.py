@@ -109,7 +109,7 @@ def main() -> int:
     else:
         print("\n".join(ln for o in out for ln in o.splitlines() if not ln.startswith(("PASS ", "RUN ", "SKIP "))).strip())
     short = len(find(args)) - passed - failed - skipped          # a worker that died takes its tests with it: say so
-    print(f"{passed} passed, {failed} failed{f', {skipped} for another system' if skipped else ''}{f', {short} NOT RUN' if short else ''} in {time.monotonic() - t:.0f}s, {n} workers")
+    print(f"{passed} passed, {failed} failed{f', {skipped} not for this computer' if skipped else ''}{f', {short} NOT RUN' if short else ''} in {time.monotonic() - t:.0f}s, {n} workers")
     if left := sorted(set(os.listdir(HERE.parent)) - there):
         print(f"while the tests ran, {', '.join(left)} came into the runtime's folder: a test that writes should write into a folder of its own")
     return 1 if failed or short or left and os.environ.get("CI") else 0

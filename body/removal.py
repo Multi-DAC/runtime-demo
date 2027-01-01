@@ -177,7 +177,7 @@ def _git(st, protected, env, home, git_sub) -> str | None:
     if st.verb != "git":
         return None
     sub, args, repo = git_sub(st)
-    if not repo or not under(norm(repo), norm(home)):
+    if not repo or not under(norm(real(repo, True)), norm(real(home, True))):
         return None
     texts = [w.text for w in args]
     flags = "".join(t[1:] for t in texts if re.fullmatch(r"-[a-zA-Z]+", t))
@@ -218,7 +218,7 @@ def _git(st, protected, env, home, git_sub) -> str | None:
 
 def _own_repo(repo: str, home: str) -> bool:
     """True when `repo` lies in a repository nested in the home (a lane's clone, a worktree), not the home's own."""
-    p, top = norm(repo), norm(home)
+    p, top = norm(real(repo, True)), norm(real(home, True))
     while under(p, top) and p != top:
         if there(os.path.join(p, ".git")):
             return True

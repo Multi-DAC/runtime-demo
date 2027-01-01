@@ -78,7 +78,7 @@ def test_a_mind_without_a_cli_reads_writes_and_goes_on_the_next_time():
             assert r.text == "It is written." and r.models == ["big"] and r.context, r
             assert (s.home / "memory" / "note.txt").read_bytes() == "zwölf\n".encode()
             said = _results(s.fake.asked[2])
-            assert "written" in said[0] and said[1] == "zwölf\n42" and said[2] == "ü" + str(s.home), said
+            assert "written" in said[0] and said[1] == "zwölf\n42" and said[2][0] == "ü" and os.path.samefile(said[2][1:], s.home), said
             first = _texts(s.fake.asked[0])
             assert "MARIGOLD" in first and "TANGERINE" in first
             was = s.id
