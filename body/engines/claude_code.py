@@ -153,7 +153,7 @@ class ClaudeCode(Engine):
                 return self._stream(args, t, env)
             except StreamFailed as e:
                 # a session id it did manage to take is refused below as "already in use", which Session.breathe heals
-                log.error("the streamed breath did not start (%s); running it the old way", e)
+                log.error("the streamed run did not start (%s); running it the old way", e)
         return self._plain(args, t, env)
 
     def _stream(self, args: list[str], t: Turn, env: dict) -> Result:

@@ -86,7 +86,7 @@ class Direct(Engine):
         if not (p.local or p.name == "custom" or providers.key(p)):
             out.append(f"there is no key for {p.title}: run scripts/setup.py --key, or set {p.key_env}")
         if not self.cfg.self_model:
-            out.append("AGENT_SELF_MODEL is not set: which model is the mind")
+            out.append("AGENT_SELF_MODEL is not set: which model it is to run")
         return out
 
     # ---------------------------------------------------------------- turns

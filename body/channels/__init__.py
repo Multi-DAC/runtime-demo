@@ -27,7 +27,7 @@ def label(name: str) -> str:
 def find(name: str) -> type[Channel]:
     key = name.strip().lower()
     if key not in NAMES:
-        raise ValueError(f"{name!r} in AGENT_CHANNELS is not a channel this body has; choose from {', '.join(NAMES)}")
+        raise ValueError(f"{name!r} in AGENT_CHANNELS is not a channel of this runtime; choose from {', '.join(NAMES)}")
     return getattr(import_module(f".{key}", __name__), NAMES[key])
 
 
@@ -121,7 +121,7 @@ class Channels:
             if c.approves and (order := c.tell(text, answers)) is not None:
                 self._keep(c, text)
                 if not c.reaches and c.name != to and (loud := next((x for x in self.all if x.reaches), None)):
-                    loud.send(f"[body] A question is waiting for you on {c.label}.")
+                    loud.send(f"[runtime] A question is waiting for you on {c.label}.")
                 return c.name, order
         return None
 

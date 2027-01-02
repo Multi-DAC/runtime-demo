@@ -59,7 +59,7 @@ def tokens(said: str) -> int:
 def held(db: State, now: datetime) -> str:
     """Why nothing starts by itself now, in a few words; "" when nothing is in the way."""
     if since := db.get("paused"):
-        return f"paused by Operator since {since[5:16].replace('T', ' ')}"
+        return f"paused by you since {since[5:16].replace('T', ' ')}"
     day, most = now.date().isoformat(), limit()
     if most < 0:
         return "AGENT_DAY_TOKENS in .env is not a number"
@@ -96,8 +96,8 @@ def status(state_dir: Path, home: Path, busy: str, mind: str, coming: list[str],
     asked = proposals.summary(home)["open"]
     return "\n".join(filter(None, (
         f"Now: {busy or 'nothing'}" + (f". NOTHING STARTS BY ITSELF: {why}" if why else ""),
-        f"The mind: {mind}" + (f", at its usage limit, tried again at {capped}" if capped else ""),
-        f"Today: {n} breaths, {used:,} tokens" + (f" of {most:,}" if (most := limit()) > 0 else "") + (f"; the last ended {last[0][5:16].replace('T', ' ')} ({last[1]})" if last else ""),
+        f"Model: {mind}" + (f", at its usage limit, tried again at {capped}" if capped else ""),
+        f"Today: {n} runs, {used:,} tokens" + (f" of {most:,}" if (most := limit()) > 0 else "") + (f"; the last ended {last[0][5:16].replace('T', ' ')} ({last[1]})" if last else ""),
         f"Next: {'; '.join(coming)}" if coming else "",
         f"Messages waiting: {waits}" if waits else "",
         f"Proposals waiting: {', '.join(asked)}" if asked else "")))

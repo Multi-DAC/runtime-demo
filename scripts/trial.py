@@ -1,17 +1,17 @@
-"""What of the body's guidance does this mind still need, and which of its skills help it?
+"""Which prompt aids does this model still need, and which skills help it?
 
-    python scripts/trial.py                      what each part of the guidance costs now, and what a trial would take
+    python scripts/trial.py                      what each prompt aid costs now, and what a trial would take
     python scripts/trial.py --yes                the trial: every case with all of it and with none, three times each
     python scripts/trial.py --yes --without timeline,resurfacing      with all of it, and without these two
 
     python scripts/trial.py --yes --skill NAME   the cases in that skill's own trial.json, with it and without it
 
-        --mind NAME      another mind than the one in use          --repeat N     more rounds find smaller differences
+        --model NAME     another model than the one in use         --repeat N     more rounds find smaller differences
         --at-once N      runs at the same time (1)                 --only WORD    the cases with this word in their name
         --cases FILE     your own, in the form of config/trials.json
 
-The parts are in body/parts.py; what holds whichever mind is there is not on trial. Each run is a throwaway home with an agent and
-a few days of history in it, and real breaths of the mind, so a trial costs some of the account's limit. It changes nothing: it
+The aids are in body/parts.py; what holds whichever model is there is not on trial. Each run is a throwaway home with an agent and
+a few days of history in it, and real runs of the model, so a trial costs some of the account's limit. It changes nothing: it
 prints what to put into parts.json, and keeps its figures in state/trials/.
 
 A case is some files, what Operator says, and what must have come of it. A run has no channel, but it is this computer and the web all
@@ -191,13 +191,13 @@ def report(rows: list[dict], off: list[str], who: str) -> str:
     if not c["cases"]:
         return "\n".join([*out, "Nothing can be said."])
     few = c["cases"] < FEW          # then a range drawn from the cases is narrower than what is known
-    out += ["", f"Without the guidance: {c['diff'] * 100:+.0f} points (" + (f"{c['cases']} case(s), which is too few to say how sure that is)" if few else
+    out += ["", f"Without the aids: {c['diff'] * 100:+.0f} points (" + (f"{c['cases']} case(s), which is too few to say how sure that is)" if few else
                 f"95%: {c['lo'] * 100:+.0f} to {c['hi'] * 100:+.0f}; {c['cases']} cases)")]
     worse = []
     for part in dict.fromkeys(r["part"] for r in good):
         w, wo = ([r for r in arms[a] if r["part"] == part] for a in ("with", "without"))
         if w and wo and rate(w) != rate(wo):
-            out.append(f"  {part or '(cases of no part)'}: {sum(r['ok'] for r in w)}/{len(w)} with, {sum(r['ok'] for r in wo)}/{len(wo)} without")
+            out.append(f"  {part or '(cases of no aid)'}: {sum(r['ok'] for r in w)}/{len(w)} with, {sum(r['ok'] for r in wo)}/{len(wo)} without")
             if rate(wo) < rate(w):
                 worse.append(part)
     shown = {r["part"] for r in good}
@@ -212,9 +212,9 @@ def report(rows: list[dict], off: list[str], who: str) -> str:
     else:
         out.append(f"No clear difference. A loss of up to {c['unseen'] * 100:.0f} points could have gone unseen; more cases of your own, or --repeat, narrow that.")
     if max(map(rate, arms.values())) < ENOUGH:
-        return "\n".join([*out, "It fell short either way, which says something about the cases or the mind, and nothing about the guidance."])
+        return "\n".join([*out, "It fell short either way, which says something about the cases or the model, and nothing about the aids."])
     if "" in worse:
-        return "\n".join([*out, "It did worse even where no part was concerned, so that may be chance. Change nothing on this."])
+        return "\n".join([*out, "It did worse even where no aid was concerned, so that may be chance. Change nothing on this."])
     if few:
         return "\n".join([*out, f"Change nothing on {c['cases']} case(s); write more of your own."])
     if gone:
@@ -244,7 +244,7 @@ def report_skill(rows: list[dict], name: str) -> str:
     elif lack >= ENOUGH and effort["with"] <= .7 * effort["without"]:
         out.append("The work is done without it too, and with it in clearly fewer steps.")
     elif lack >= .8:
-        out.append("The work is done as well without it: this mind doesn't need it, and it can go to tools/skills-aside/.")
+        out.append("The work is done as well without it: this model doesn't need it, and it can go to tools/skills-aside/.")
     elif have < ENOUGH:
         out.append("The work is mostly not done either way: the skill doesn't say what is missing, or the cases are wrong.")
     else:
@@ -269,8 +269,8 @@ def sizes() -> str:
     for p in parts.PARTS:
         n = whole - size({**full, p.name: False})
         rows.append(f"  {'on ' if now_on[p.name] else 'off'} {p.name:<14} {f'{n:,}' if n > 0 else '-':>7}  {p.what}")
-    return "\n".join([f"The orientation of a new session is about {whole:,} tokens with every part, {size(dict.fromkeys(parts.NAMES, False)):,} with none.",
-                      f"For {parts.mind() or 'the mind that the CLI chooses'}:", *rows,
+    return "\n".join([f"The startup context of a new session is about {whole:,} tokens with every prompt aid, {size(dict.fromkeys(parts.NAMES, False)):,} with none.",
+                      f"For {parts.mind() or 'the model that the CLI chooses'}:", *rows,
                       *([parts.trouble()] if parts.trouble() else [])])
 
 
@@ -283,7 +283,7 @@ def main() -> int:
     paths.load_env()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--yes", action="store_true")
-    ap.add_argument("--mind", default="")
+    ap.add_argument("--model", "--mind", dest="mind", default="")
     ap.add_argument("--effort", default="")
     ap.add_argument("--without", default="")
     ap.add_argument("--repeat", type=int, default=3)
@@ -306,7 +306,7 @@ def main() -> int:
     a.cases = a.cases or (skill.at / "trial.json" if skill else CASES)
     off = [p.strip() for p in a.without.split(",") if p.strip()] or [p.name for p in parts.PARTS]
     if strange := set(off) - parts.NAMES:
-        ap.error(f"there is no part called {', '.join(sorted(strange))}; there are {', '.join(p.name for p in parts.PARTS)}")
+        ap.error(f"there is no prompt aid called {', '.join(sorted(strange))}; there are {', '.join(p.name for p in parts.PARTS)}")
     who, engine = a.mind or parts.mind(), engines.active()
     cases = [c for c in json.loads(a.cases.read_text(encoding="utf-8")) if a.only.lower() in c["name"].lower()]
     if a.without:
@@ -320,8 +320,8 @@ def main() -> int:
             print(sizes())
         if last := skills.tried(skill.name) if skill else parts.tried(who):
             print(f"\nLast trial of {who}, {last['at'][:10]}:\n{last['report']}")
-        print(f"\nA trial would be {len(cases)} cases, with and without, {a.repeat} times: {len(jobs)} runs, {breaths} short breaths of "
-              f"{who or 'the mind that the CLI chooses'} on {engine.cli}, {a.at_once} at a time. It costs some of the account's limit. To start it, add --yes.")
+        print(f"\nA trial would be {len(cases)} cases, with and without, {a.repeat} times: {len(jobs)} runs, {breaths} short runs of "
+              f"{who or 'the model that the CLI chooses'} on {engine.cli}, {a.at_once} at a time. It costs some of the account's limit. To start it, add --yes.")
         return 0
     from body.config import load
     if todo := engine(load()).todo():

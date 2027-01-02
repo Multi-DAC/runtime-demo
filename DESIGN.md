@@ -79,7 +79,7 @@ Limits and threat model: [SECURITY.md](SECURITY.md).
 
 ## Vocabulary
 
-The code has its own terms. The docs use the common ones.
+The code and the agent's own files have their own terms. The docs, the setup and the web page use the common ones.
 
 | In the code | In the docs |
 |---|---|

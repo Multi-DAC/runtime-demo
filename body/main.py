@@ -83,7 +83,7 @@ def take_lock(state_dir: Path) -> Path | None:
     lock = state_dir / "body.lock"
     pid = procs.lock_holder(state_dir)
     if pid and pid != os.getpid():
-        print(f"[REFUSING TO START] another body holds {lock} (pid {pid})", file=sys.stderr)
+        print(f"[REFUSING TO START] another runtime holds {lock} (pid {pid})", file=sys.stderr)
         return None
     procs.write_lock(lock)
     return lock
@@ -224,15 +224,15 @@ class Body:
                     continue
                 self.heavy_told[(pid, born)] = n
                 chain = procs.ancestors(pid)
-                ours = ("It is under Agent's body." if os.getpid() in [p for p, _ in chain] else
-                        "It is not under Agent's body (a job Agent detached would also read this way).")
+                ours = ("It belongs to Agent's runtime." if os.getpid() in [p for p, _ in chain] else
+                        "It doesn't belong to Agent's runtime (a job Agent detached would also read this way).")
                 under = ", ".join(e for _, e in chain[1:4]) or "no parent still running"
                 text = (f"memory: {exe} (pid {pid}) has committed {n / gb:.0f} GB, over the {self.cfg.memory_alarm_gb} GB "
                         f"alarm. Its parents: {under}. {ours} Nothing has been stopped.")
                 daylog.append("body", text)
                 log.warning(text)
                 # its own thread: a slow send must not hold the heartbeat (see body/voice.py)
-                threading.Thread(target=self.channels.send, args=("[body] " + text,), daemon=True).start()
+                threading.Thread(target=self.channels.send, args=("[runtime] " + text,), daemon=True).start()
             for key in [k for k in self.heavy_told if not procs.running(*k)]:
                 del self.heavy_told[key]      # kept while it runs: one hovering at the alarm is reported once
                 daylog.append("body", f"memory: pid {key[0]} has ended")
@@ -289,7 +289,7 @@ class Body:
                 fb = self.cfg.fallback_model
                 if not fb or fb == model or mind:
                     raise
-                log.warning("usage cap on %s; retrying this breath on %s", model, fb)
+                log.warning("usage cap on %s; retrying this run on %s", model, fb)
                 if self.mail:
                     self.mail.start_again()
                 try:
@@ -334,8 +334,8 @@ class Body:
         if new:
             names = ", ".join(new[:30]) + (f" and {len(new) - 30} more" if len(new) > 30 else "")
             log.warning("not as committed: %s", names)
-            self.outbox.add(f"[body] Changed in the runtime and not committed: {names}. If that was you, all is well. If not, look at it "
-                            f"(git -C {self.cfg.runtime} diff) before the body starts again.", datetime.now(), notice=True)
+            self.outbox.add(f"[runtime] Changed in the runtime and not committed: {names}. If that was you, all is well. If not, look at it "
+                            f"(git -C {self.cfg.runtime} diff) before the runtime starts again.", datetime.now(), notice=True)
 
     def install_guard(self) -> None:
         """The files that tell the CLI about its guard and its tools lie partly in the home. They are looked at before
@@ -381,8 +381,8 @@ class Body:
             there = False
         if not there and not guard_note:
             daylog.append("body", f"THE GUARD WAS NOT ASKED in {label}, though commands ran ({row[:80]})")
-            self.outbox.add(f"[body] The guard was not asked in the last breath, though commands ran in it: {engine.cli} does not call its hooks any more, "
-                            f"after an update perhaps. Until it does, nothing keeps the agent from changing its own body. scripts/check_engine.py "
+            self.outbox.add(f"[runtime] The guard was not asked in the last run, though commands ran in it: {engine.cli} does not call its hooks any more, "
+                            f"after an update perhaps. Until it does, nothing keeps the agent from changing its own runtime. scripts/check_engine.py "
                             f"{engine.name} tells more.", datetime.now(), notice=True)
         elif there and guard_note:
             daylog.append("body", "the guard is asked again")
@@ -468,8 +468,8 @@ class Body:
             if model not in known and not parts.tried(model):
                 letter = manner.newest_letter(self.cfg.home, datetime.now())
                 left = f" {was} has left a letter for it: {letter[0].as_posix()}." if letter and letter[1].get("from") == manner.plain(was) else ""
-                self.outbox.add(f"[body] The mind is now {model}; it was {was}.{left} scripts/exam.py shows how much of itself the agent has kept (on the page: Settings), "
-                                f"and scripts/trial.py which of the body's reminders this one can do without.", datetime.now(), notice=True)
+                self.outbox.add(f"[runtime] The model is now {model}; it was {was}.{left} scripts/exam.py shows how much of itself the agent has kept (on the page: Settings), "
+                                f"and scripts/trial.py which prompt aids this one can do without.", datetime.now(), notice=True)
 
     def sound_alarm_clock(self) -> None:
         """Every few minutes the body calls an address of Operator's (AGENT_ALARM_URL) at a service that raises the alarm when the
@@ -530,7 +530,7 @@ class Body:
             self._note_trouble(ch, "")
             log.info("%s can be heard again", ch.label)
             daylog.append("body", f"{ch.label} can be heard again")
-            self.channels.send(f"[body] {ch.label} is working again.", ch.name)
+            self.channels.send(f"[runtime] {ch.label} is working again.", ch.name)
         description, ch.inbound_fault = ch.inbound_fault, None
         if not description:
             return
@@ -543,7 +543,7 @@ class Body:
         self.last_inbound_notice[ch.name] = now
         if done := ch.reclaim(description):
             daylog.append("body", done)
-        self.channels.send(f"[body] I am not receiving {ch.label} messages — {description} {done or 'Anything you send there is not reaching me.'}", ch.name)
+        self.channels.send(f"[runtime] I am not receiving {ch.label} messages — {description} {done or 'Anything you send there is not reaching me.'}", ch.name)
 
     def _note_trouble(self, ch: Channel, why: str) -> None:
         """For the page, where Operator looks when another channel is silent."""
@@ -581,7 +581,7 @@ class Body:
                     with may_fail("saying that a message was lost"):
                         if ch.from_operator(raw):       # nobody else's words go into the memory
                             daylog.append("body", f"this from {ch.label} could not be taken in: {str(raw)[:2000]}")
-                            self.channels.send("[body] A message of yours could not be taken in. Please send it again in other words.", ch.name)
+                            self.channels.send("[runtime] A message of yours could not be taken in. Please send it again in other words.", ch.name)
                 self.stop.wait(min(2 ** troubles, 30))
 
     def _take_in(self, ch: Channel, raw) -> None:
@@ -623,16 +623,16 @@ class Body:
                 log.info("proposal %s: %s", pid, outcome)
                 daylog.append("body", f"proposal {pid} {outcome}")
         if done := [f"proposal {pid}: {outcome}" for pid, outcome in verdicts if not outcome.startswith(approvals.NOT_YET)]:
-            self.channels.send("[body] " + "; ".join(done) + ".", ch.name)
+            self.channels.send("[runtime] " + "; ".join(done) + ".", ch.name)
         for pid, outcome in verdicts:
             if outcome.startswith(approvals.NOT_YET):
                 asked = []
                 approvals.tell(self.cfg.state_dir, pid, self.cfg.home / "proposals" / "runtime" / pid,
                                lambda said, answers: asked.append(self.channels.tell(said, ch.name, answers)) or asked[-1],
-                               f"[body] Proposal {pid} is {outcome}.", f"Say `ok {pid}` again here if you want that.")
+                               f"[runtime] Proposal {pid} is {outcome}.", f"Say `ok {pid}` again here if you want that.")
                 if not asked[0] or asked[0][0] != ch.name:       # a yes doesn't count where it was given: say so there
                     elsewhere = f"I have asked you on {channels.label(asked[0][0])}." if asked[0] else "No channel where a yes counts could be reached."
-                    self.channels.send(f"[body] Proposal {pid} is {outcome}. {elsewhere}", ch.name)
+                    self.channels.send(f"[runtime] Proposal {pid} is {outcome}. {elsewhere}", ch.name)
         if new:
             log.info("inbound from %s on %s (%d chars)", h.sender, ch.label, len(text))
             if (mail := self.mail) is not None:
@@ -651,7 +651,7 @@ class Body:
             said = ("" if order != "go" else orders.go(db, now) if proven else
                     f"{ch.label} can't prove that this is you, so what is held stays held. Say it on another channel, or to scripts/talk.py.")
         if order == "status":
-            said = orders.status(self.cfg.state_dir, self.cfg.home, " ".join(self.busy) if self.busy else "a script or a clerk" if self.clerical else "",
+            said = orders.status(self.cfg.state_dir, self.cfg.home, f"{'task' if self.busy[0] == 'drive' else 'message'} {self.busy[1]}" if self.busy else "a script or a background job" if self.clerical else "",
                                  f"{self._model_pref() or self.cfg.self_model or 'its own choice'} on {self.session.engine.cli}", self.coming(now), now)
         if order == "stop":
             threading.Thread(target=self.halt, args=(ch.name,), name="stop", daemon=True).start()
@@ -659,7 +659,7 @@ class Body:
         if order == "pause":
             said = f"Paused. {'The agent finishes ' + self.busy[1] + ' first. ' if self.busy else ''}Nothing starts by itself until /go; messages are answered. /stop ends what runs."
         daylog.append("body", said.splitlines()[0])
-        self.channels.send(f"[body] {said}", ch.name)
+        self.channels.send(f"[runtime] {said}", ch.name)
         self.wake.set()
 
     def halt(self, to: str) -> None:
@@ -673,15 +673,15 @@ class Body:
             until = time.monotonic() + 60
             while time.monotonic() < until and (self.busy is busy if busy else self.clerical):
                 if pid := procs.recorded():           # not there yet while it starts, or between two tries
-                    log.warning("Operator said /stop: ending %s (pid %s)", busy or "a clerk", pid)
+                    log.warning("Operator said /stop: ending %s (pid %s)", busy or "a background job", pid)
                     procs.end_tree(pid)
                 time.sleep(0.5)
             over = self.busy is not busy if busy else not self.clerical
-            done = (f"Stopped: {busy[1] if busy else 'a clerk, whose work is done again later'}." if over else
+            done = (f"Stopped: {busy[1] if busy else 'a background job, which runs again later'}." if over else
                     f"{busy[1] if busy else 'A script'} could not be stopped; it is still running.")
         with may_fail("noting the stop"):
             daylog.append("body", f"{done} Nothing starts by itself until /go.")
-        self.channels.send(f"[body] {done} Nothing starts by itself until /go. What you write from now on is answered"
+        self.channels.send(f"[runtime] {done} Nothing starts by itself until /go. What you write from now on is answered"
                            + ("; what you wrote before is not." if busy else "."), to)
         self.wake.set()
 
@@ -704,7 +704,7 @@ class Body:
                 self.limit_told = day
         if told:
             daylog.append("body", f"nothing starts by itself: {why}")
-            self.outbox.add(f"[body] Nothing starts by itself any more today: {why}. You are still answered. /go lifts the limit until midnight; "
+            self.outbox.add(f"[runtime] Nothing starts by itself any more today: {why}. You are still answered. /go lifts the limit until midnight; "
                             f"AGENT_DAY_TOKENS in .env sets it.", now, notice=True)
         return why
 
@@ -728,12 +728,12 @@ class Body:
             t.start()
             return
         self.busy_notified = True
-        self.channels.send(f"[body] Agent is in the middle of a drive ({busy[1]}) and will answer as soon as it finishes.")
+        self.channels.send(f"[runtime] Agent is in the middle of a scheduled task ({busy[1]}) and will answer as soon as it finishes.")
 
     def _unread_notice(self, mail: Mail, number: int, label: str) -> None:
         if self.mail is mail and not self.busy_notified and mail.unread(number):
             self.busy_notified = True
-            self.channels.send(f"[body] Agent is in one long step of a drive ({label}) and will see your message when it ends.")
+            self.channels.send(f"[runtime] Agent is in one long step of a scheduled task ({label}) and will see your message when it ends.")
 
     # ---------------------------------------------------------- breaths
     def _pending(self) -> list[dict]:
@@ -777,7 +777,7 @@ class Body:
         except Exception as e:  # noqa: BLE001 — a CLI that is missing for a moment, say, while it updates
             whose = self.whose_fault(keys, e)
             if whose == "own":
-                log.error("breath failed for %s: %r", label, e, exc_info=not isinstance(e, BreathError))
+                log.error("the run for %s failed: %r", label, e, exc_info=not isinstance(e, BreathError))
                 self.on_failed_reply(pending, str(e) or repr(e), getattr(e, "began", False))
             elif whose == "unknown":
                 self.set_apart(keys, alone=True)
@@ -861,7 +861,7 @@ class Body:
         if met < ASK_FROM:
             return "mind"
         if last and self.last_good > last:
-            log.warning("%s has failed %d times while other breaths got through: the fault is its own", keys, met)
+            log.warning("%s has failed %d times while other runs got through: the fault is its own", keys, met)
             return "own"
         minds = dict.fromkeys([self._model_pref() or self.cfg.self_model, self.cfg.fallback_model])
         return "unknown" if any(answers(self.cfg, m) for m in minds if m) else "mind"
@@ -873,7 +873,7 @@ class Body:
             r = self.owed.get(k)
             n = min(max(r.get("met", 0) - ASK_FROM, 0), len(APART) - 1)
             self.owed.broke(k, now, r.get("why", ""), False, until=stamp(now + timedelta(minutes=APART[n])), apart=True, **more)
-            log.warning("%s has failed %d times and a mind answers; it waits by itself for %d min", k, r.get("met", 0), APART[n])
+            log.warning("%s has failed %d times and a model answers; it waits by itself for %d min", k, r.get("met", 0), APART[n])
 
     def run_drive(self, d: Drive) -> None:
         now = datetime.now()
@@ -917,12 +917,12 @@ class Body:
             began_at, now, why = now, datetime.now(), str(e) or repr(e)
             if d.kind != "self" and isinstance(e, CapError):
                 # the clerical mind is capped. It has no spare, and Agent's own breaths may still get through: hold this alone
-                log.warning("drive %s met a usage cap; it is tried again inside its window", d.name)
+                log.warning("task %s met a usage cap; it is tried again inside its window", d.name)
                 self.owed.broke(d.key, now, why, False, until=stamp(now + timedelta(minutes=self.cfg.cap_snooze_min)))
                 return
             whose = self.whose_fault([d.key], e)
             if whose == "own":
-                log.error("drive %s failed: %s", d.name, why, exc_info=not isinstance(e, BreathError))
+                log.error("task %s failed: %s", d.name, why, exc_info=not isinstance(e, BreathError))
                 self.on_failed_drive(d, began_at, why, getattr(e, "began", False))
                 return
             # not marked: a drive stays due inside its window, and a wake goes back on the list, before anything else
@@ -946,7 +946,7 @@ class Body:
         if d.wake or d.day:
             self.say_given_up(d.name, why, d.wake)
             if d.kind != "self":            # the agent had no part in it, and a backup that is not made should not wait to be missed
-                self.outbox.add(f"[body] {d.name} failed every time and was given up: {why[:300]}", datetime.now(), notice=True)
+                self.outbox.add(f"[runtime] {d.name} failed every time and was given up: {why[:300]}", datetime.now(), notice=True)
         else:
             tries = self.owed.get(d.key).get("tries", 0) + 1
             self.owed.broke(d.key, datetime.now(), why, began, tries=tries)
@@ -1146,9 +1146,9 @@ class Body:
                 if self.cfg.voice_every_message and not it.get("notice"):    # it is written down as sent: this takes a while
                     log.info("the voice of it:%s", self.channels.speak(it["text"], it.get("to", "")) or " nothing to say")
             elif it.get("notice"):
-                log.error("the body's own notice was refused (%s): %s", it["why"], it["text"][:200])
+                log.error("the runtime's own notice was refused (%s): %s", it["why"], it["text"][:200])
             else:
-                self.outbox.add(f"[body] The reply Agent wrote at {it['written'][11:16]} can't be sent ({it['why'][:120]}). "
+                self.outbox.add(f"[runtime] The reply Agent wrote at {it['written'][11:16]} can't be sent ({it['why'][:120]}). "
                                 "Agent's daily log has it.", datetime.now(), notice=True)
                 with may_fail("the daily log"):
                     daylog.append("body", f"the reply written {it['written'][11:16]} was refused ({it['why']}); it stands in this log")
@@ -1176,7 +1176,7 @@ class Body:
             daylog.append("body", f"the reply to Operator failed {len(REPLY_AGAIN_AFTER) + 1} times and was given up: {why[:200]}")
         for m in rows:
             words = " ".join(m["text"].split())
-            self.outbox.add(f"[body] Agent's reply to \"{words[:60]}{'…' if len(words) > 60 else ''}\" failed "
+            self.outbox.add(f"[runtime] Agent's reply to \"{words[:60]}{'…' if len(words) > 60 else ''}\" failed "
                             f"{len(REPLY_AGAIN_AFTER) + 1} times ({why[:200]}). Your message is in the log; write again and "
                             "Agent will see both.", datetime.now(), notice=True, to=m.get("channel") or "")
         with may_fail("telling Operator"):
@@ -1193,7 +1193,7 @@ class Body:
         if first:
             daylog.append("body", f"{plain(e.kind)}; messages, drives and wake-ups wait until it is back")
         if self.channels and e.kind not in self._outage_told() and (for_operator or e.kind == "signin"):
-            if self.channels.send("[body] " + tell(e.kind))[0]:
+            if self.channels.send("[runtime] " + tell(e.kind))[0]:
                 self._outage_told(self._outage_told() | {e.kind})
 
     def _outage_told(self, now: set[str] | None = None) -> set[str]:
@@ -1218,7 +1218,7 @@ class Body:
             return
         text = (f"{notice[1]}. Before that, at the computer, run: {self.session.engine.SIGN_IN}. If it runs out first, nothing is lost, "
                 "but Agent sleeps until you do.")
-        if self.channels and not self.channels.send("[body] " + text)[0]:
+        if self.channels and not self.channels.send("[runtime] " + text)[0]:
             return                                  # said again at the next pass
         self.signin_told = f"{stamp} {notice[0]}"
         daylog.append("body", text)
@@ -1234,7 +1234,7 @@ class Body:
 
     def on_cap(self, e: CapError) -> None:
         until = datetime.now() + timedelta(minutes=self.cfg.cap_snooze_min)
-        log.warning("usage cap on both minds: %s (hint: %s)", str(e)[:200].replace("\n", " "), e.reset_hint)
+        log.warning("usage cap on both models: %s (hint: %s)", str(e)[:200].replace("\n", " "), e.reset_hint)
         self.scheduler.snooze(until)
         if self.last_cap_notice is None or datetime.now() - self.last_cap_notice > CAP_NOTICE_EVERY:
             hint = f" — {e.reset_hint}" if e.reset_hint else ""
@@ -1242,7 +1242,7 @@ class Body:
             # empty, and the same line to Operator, with the send's outcome logged either way.
             daylog.append("body", f"usage cap on both minds{hint}; Agent is asleep until it lifts and drives are snoozed")
             if self.channels:
-                ok, detail = self.channels.send(f"[body] Agent's usage cap is reached{hint}. "
+                ok, detail = self.channels.send(f"[runtime] Agent's usage cap is reached{hint}. "
                                           f"Your messages are kept and will be answered when it lifts.")
                 log.info("cap notice to Operator: %s (%s)", "sent" if ok else "NOT sent", detail)
             self.last_cap_notice = datetime.now()
@@ -1386,7 +1386,7 @@ class Body:
             threading.Thread(target=self.listen_loop, args=(ch,), name=f"{ch.name}-listener", daemon=True).start()
             log.info("listening on %s", ch.label)
         if not self.channels:
-            log.warning("no channel is set up: the body can act, but not hear or speak")
+            log.warning("no channel is set up: the agent can act, but not hear or speak")
         with may_fail("picking up what the last body was doing"):
             self.recover()
         with may_fail("the look at what has changed in the runtime"):

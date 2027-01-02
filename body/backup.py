@@ -304,10 +304,10 @@ def restore(src: Path, phrase: str, to: Path) -> str:
         n = _files(z)
     return (f"{n:,} files are in {to}.\n"
             f"  home/       the agent's home: put it where AGENT_HOME says, or let AGENT_HOME say where it is\n"
-            f"  state/      the body's state: it belongs at AGENT_STATE_DIR (usually state/ in the runtime)\n"
+            f"  state/      the runtime's state: it belongs at AGENT_STATE_DIR (usually state/ in the runtime)\n"
             f"  settings/   your .env, and the file with the keys: one belongs in the runtime, the other where AGENT_KEYS_FILE says\n"
             f"  sessions/   in a file called sessions-…: what the programs kept of its sessions, each at its path in your own folder\n"
-            f"Then: python scripts/configure.py, python scripts/reindex.py, and start the body. Two bodies must not live at once on one home's channels.")
+            f"Then: python scripts/configure.py, python scripts/reindex.py, and start the agent. It must never run twice at once on the same channels.")
 
 
 def nightly(phrase: str = "") -> str:

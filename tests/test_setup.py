@@ -132,7 +132,7 @@ def test_the_first_locked_copy_is_made_at_once_and_opens_with_what_was_shown():
         for bad in (home, home / "x", S.RUNTIME / "copies"):
             assert "apart" in _stops(S.the_copies, S.Asker({"backup": str(bad)}, auto=True)), bad
         S.the_copies(S.Asker(auto=True))
-        assert "only this one" in said.getvalue() and not paths.from_file().get("AGENT_BACKUP_TO")
+        assert "there is no backup" in said.getvalue() and not paths.from_file().get("AGENT_BACKUP_TO")
         ask = S.Asker()
         with _typing(f'"{safe}"'):
             S.the_copies(ask)
@@ -146,7 +146,7 @@ def test_the_first_locked_copy_is_made_at_once_and_opens_with_what_was_shown():
             S.the_copies(again)
         assert not again.copies and len(list(safe.iterdir())) == 1 and paths.from_file()["AGENT_BACKUP_PASSPHRASE"] == ask.copies
         (d / "a file").write_text("x", encoding="utf-8")
-        assert "no copy could be made" in _stops(S.the_copies, S.Asker({"backup": str(d / "a file")}, auto=True))
+        assert "no backup could be made" in _stops(S.the_copies, S.Asker({"backup": str(d / "a file")}, auto=True))
         S.the_copies(S.Asker({"backup": "none"}, auto=True))
         assert not paths.from_file().get("AGENT_BACKUP_TO")
 
@@ -255,7 +255,7 @@ def test_only_whoever_sees_the_number_becomes_operator():
     with _machine() as (_, said):
         bot = _Bot([[_said(1, "hello", 666), _said(2, "123456", 666)], [_said(3, "411111", -100, "supergroup")], [_said(4, " 411111 ")]])
         assert _telegram(bot) == {"TELEGRAM_BOT_TOKEN": TOKEN, "TELEGRAM_CHAT_ID": "42"}
-        assert bot.sent == [("42", "This is the body of your agent. It hears you.")]
+        assert bot.sent == [("42", "This is your agent's runtime. Your agent can hear you now.")]
         assert bot.calls[-1] == ("getUpdates", {"offset": 5, "timeout": 0})            # the number is not left for the agent to read
         assert "411111" in said.getvalue() and TOKEN not in said.getvalue()
     with _machine():
@@ -344,7 +344,7 @@ def test_an_api_is_asked_whether_it_takes_the_key():
     from fake_model import Fake
     models = [{"id": "big", "context_length": 200_000}, {"id": "small", "context_length": 100_000}]
     with Fake(models=models) as f, _machine() as (d, said), mock.patch.object(S.getpass, "getpass", lambda q: "sk-secret-4711-4711"):
-        ask = S.Asker({"provider": "custom", "url": f.url, "mind": "big", "spare": "none", "clerk": "small", "day": "3M"})
+        ask = S.Asker({"provider": "custom", "url": f.url, "model": "big", "fallback": "none", "background": "small", "day": "3M"})
         os.environ["AGENT_ENGINE"] = "direct"
         new = {"AGENT_ENGINE": "direct"} | S.an_api(ask)
         new |= S.the_minds(ask, "direct")
@@ -430,7 +430,7 @@ def test_a_given_engine_keeps_the_others_from_being_looked_for():
         assert S.steps(ask) == 0
         out = said.getvalue()
         assert "AGENT_PAGE_PORT=8999" in (d / ".env").read_text(encoding="utf-8") and "http://127.0.0.1:8999" in out
-        assert "It has no mind yet" in out and "writes to you first" not in out, out
+        assert "It has no model yet" in out and "writes to you first" not in out, out
 
 
 def test_a_folder_that_has_been_in_use_is_looked_through_before_its_first_commit():

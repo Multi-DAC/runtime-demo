@@ -96,8 +96,8 @@ def units(runtime: Path, path: str) -> dict[str, str]:
             f"WorkingDirectory={str(runtime).replace('%', '%%')}", f"Environment={env}", "KillMode=process", "NoNewPrivileges=yes", *more, ""])
     body, pilot = name(BODY), name(PILOT)
     return {
-        f"{body}.service": service(BODY, "An agent's body", "TimeoutStopSec=60", "", "[Install]", "WantedBy=default.target"),
-        f"{pilot}.service": service(PILOT, "Starts an agent's body again when it is dead or hung", "Type=oneshot"),
+        f"{body}.service": service(BODY, "An agent's runtime", "TimeoutStopSec=60", "", "[Install]", "WantedBy=default.target"),
+        f"{pilot}.service": service(PILOT, "Starts an agent's runtime again when it is dead or hung", "Type=oneshot"),
         f"{pilot}.timer": "\n".join(["[Unit]", f"Description=Every {EVERY_MIN} minutes: {pilot}", "", "[Timer]", "OnStartupSec=3min",
                                      f"OnUnitActiveSec={EVERY_MIN}min", "AccuracySec=30s", "", "[Install]", "WantedBy=timers.target", ""]),
     }
@@ -164,8 +164,8 @@ def install(runtime: Path, enable: bool, path: str = "") -> list[str]:
     """Tell the system about both. Without `enable` they are there and off. Returns what was written."""
     path = path or os.environ.get("PATH", "")
     if WINDOWS:
-        for which_one, about in ((BODY, "Starts an agent's body when you sign in (scripts/start.py). One at a time."),
-                                 (PILOT, f"Every {EVERY_MIN} minutes: starts the agent's body again when it is dead or hung (scripts/pilot_light.py).")):
+        for which_one, about in ((BODY, "Starts an agent's runtime when you sign in (scripts/start.py). One at a time."),
+                                 (PILOT, f"Every {EVERY_MIN} minutes: starts the agent's runtime again when it is dead or hung (scripts/pilot_light.py).")):
             program, script = command(which_one, runtime)
             _powershell(_REGISTER, A_NAME=name(which_one), A_EXE=program, A_SCRIPT=script, A_DIR=str(runtime), A_ABOUT=about,
                         A_EVERY=str(EVERY_MIN) if which_one == PILOT else "", A_ENABLE="1" if enable else "0")

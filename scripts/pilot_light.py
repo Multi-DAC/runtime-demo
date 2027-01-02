@@ -41,7 +41,7 @@ def look(state_dir: Path, say, service=None, end=None, wait_s: float = 5, again_
         return "ended"
     if now == "running":
         return ""                                             # scripts/start.py is there, between two starts
-    say(f"the body is dead (it was pid {procs.locked_by(state_dir)[0] or 'none'}); it is started")
+    say(f"the runtime is dead (it was pid {procs.locked_by(state_dir)[0] or 'none'}); it is started")
     service.start()
     return "started"
 
@@ -71,7 +71,7 @@ def main() -> int:
         look(state_dir, say)
         return 0
     except Exception as e:  # noqa: BLE001 — there is nobody to see it but the log
-        say(f"the pilot light failed: {type(e).__name__}: {e}")
+        say(f"the watchdog failed: {type(e).__name__}: {e}")
         return 1
 
 

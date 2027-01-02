@@ -173,7 +173,7 @@ def main(args: list[str], ask=input) -> int:
         return 1
     home, state, words, history = paths.home(), paths.state(), given[0], "--history" in args
     if procs.lock_holder(state):
-        print("The body runs. Stop it first, or it writes them down again while they are taken out.")
+        print("The agent is running. Stop it first, or it writes them down again while they are taken out.")
         return 1
 
     def found() -> dict[Path, tuple[int, str]]:
@@ -215,9 +215,9 @@ def main(args: list[str], ask=input) -> int:
         from body.backup import NAME, SESSIONS
         kept = [f.name for f in Path(os.path.expanduser(to)).glob("*.backup") if NAME.fullmatch(f.name) or SESSIONS.fullmatch(f.name)]
         if kept:
-            print(f"The {len(kept)} locked copies in {to} still have it. Those called agent-… go by themselves, one a night; those called sessions-… are kept for good.\n"
+            print(f"The {len(kept)} backups in {to} still have it. Those called agent-… go by themselves, one a night; those called sessions-… are kept for good.\n"
                   "Delete the ones from before today if it must be gone from there too: what is still here is copied anew in the next nights.")
-    print("Out of reach from here: files that are packed or locked (a zip, a PDF, the body's own backups), snapshots of this disk, repositories of their own "
+    print("Out of reach from here: files that are packed or locked (a zip, a PDF, the runtime's own backups), snapshots of this disk, repositories of their own "
           "inside the home, other spellings, what a CLI keeps outside of this home's records, and what the messengers and the model's maker have stored.")
     return 1 if left else 0
 

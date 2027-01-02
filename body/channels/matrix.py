@@ -47,7 +47,7 @@ class Matrix(Channel):
         except (Refused, Trouble):
             pass                       # there is no such setting: as it should be
         else:
-            raise Trouble("the room is encrypted, and the body can't read such a room; make one with encryption off")
+            raise Trouble("the room is encrypted, and the runtime can't read such a room; make one with encryption off")
         here = set(self._call("GET", f"{self._room}/joined_members")["joined"])
         if self.have["MATRIX_USER"] not in here:
             raise Trouble(f"{self.have['MATRIX_USER']} is not in that room")
@@ -97,7 +97,7 @@ class Matrix(Channel):
             return None
         text, kind = c.get("body") or "", c.get("msgtype")
         if raw.get("type") == "m.room.encrypted":
-            text = "(an encrypted message, which the body can't read: the room must have encryption off)"
+            text = "(an encrypted message, which the runtime can't read: the room must have encryption off)"
         elif str(c.get("url", "")).startswith("mxc://"):
             name = c.get("filename") or (text if kind != "m.audio" or "." in text else None)
             media = [self._file(c["url"], name, kind == "m.audio")]

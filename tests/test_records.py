@@ -203,7 +203,7 @@ def test_a_message_that_is_not_in_the_log_is_told_of_once():
             daylog.append(who, text, ago(30))
         _wrote(d, "Did the **backup**\nfinish?", at=ago(30).isoformat())
         with State(d / "state") as db:
-            for text in ("It did.\r\nAt noon.", long[:4000], long[-3000:], "One more thing", "[body] Nothing starts by itself.", "[proposal 7] A change", "[proposals] Waiting on you: 1",
+            for text in ("It did.\r\nAt noon.", long[:4000], long[-3000:], "One more thing", "[runtime] Nothing starts by itself.", "[body] As it was called before.", "[proposal 7] A change", "[proposals] Waiting on you: 1",
                          "(Written 12:10; it could not be sent until now.)\n\nIt did.\r\nAt noon."):
                 db.said("page", text)
             db.said("page", "a caption", "photo.png")
@@ -268,12 +268,12 @@ def test_who_erases_words_is_told_which_copies_still_have_them():
         daylog.append("Operator", "my old address is Harbour Lane 4")
         _session(folder, "a", _noon(1), words="Harbour Lane 4")
         with mock.patch.dict(os.environ, {"AGENT_BACKUP_TO": str(d / "safe")}):
-            assert "locked copies" not in _erase("Harbour Lane 4")[1]
+            assert "backups in" not in _erase("Harbour Lane 4")[1]
             daylog.append("Operator", "my old address is Harbour Lane 4")
             _session(folder, "a", _noon(1), words="Harbour Lane 4")
             backup.nightly()
             said = _erase("Harbour Lane 4")[1]
-            assert "The 2 locked copies" in said and "kept for good" in said, said
+            assert "The 2 backups in" in said and "kept for good" in said, said
             for f in (d / "safe").iterdir():
                 f.unlink()
             backup.nightly()                                         # from what is left, and that no longer has them
@@ -285,13 +285,13 @@ def test_who_erases_words_is_told_which_copies_still_have_them():
 def test_what_a_second_copy_there_is():
     with _life() as (d, folder):
         home, safe, now = d / "home", d / "safe", datetime.now()
-        assert "only one copy" in records.copies(home, now)["trouble"]
+        assert "exists only on this computer" in records.copies(home, now)["trouble"]
         found, new = records.look(home, d / "state", now)
         assert [k for k, _ in found] == ["second copy"]
         records.remember(d / "state", new)
         assert not records.look(home, d / "state", now)[0]                                       # once, and no more until it has been right
         with mock.patch.dict(os.environ, {"AGENT_BACKUP_TO": str(safe)}):
-            assert "There is no locked copy" in records.copies(home, now)["trouble"] and records.copy_is_late(now)
+            assert "There is no backup in" in records.copies(home, now)["trouble"] and records.copy_is_late(now)
             backup.nightly()
             got = records.copies(home, now)
             assert not got["trouble"] and "on the same disk" in got["there"] and not records.copy_is_late(now)
@@ -301,10 +301,10 @@ def test_what_a_second_copy_there_is():
         _commit(home)
         subprocess.run([sync.GIT, "init", "-q", "--bare", str(d / "away")], check=True)
         sync._git(home, "remote", "add", "origin", str(d / "away"))
-        assert "only one copy" in records.copies(home, now)["trouble"]                          # named, and nothing was ever sent there
+        assert "exists only on this computer" in records.copies(home, now)["trouble"]                          # named, and nothing was ever sent there
         sync._git(home, "push", "-q", "-u", "origin", "main")
         got = records.copies(home, now)
-        assert not got["trouble"] and "at the remote" in got["there"] and "messages and the full sessions have none" in got["there"]
+        assert not got["trouble"] and "at the remote" in got["there"] and "messages and the full sessions are in no backup" in got["there"]
 
 
 def test_a_running_body_hears_of_a_folder_that_the_setup_has_named_since():
@@ -313,7 +313,7 @@ def test_a_running_body_hears_of_a_folder_that_the_setup_has_named_since():
         os.environ.pop("AGENT_BACKUP_PASSPHRASE"), os.environ.pop("AGENT_BACKUP_TO")
         (d / ".env").write_text("AGENT_CHANNELS=none\n", encoding="utf-8")
         try:
-            assert "only one copy" in records.copies(d / "home", datetime.now())["trouble"] and "is not set" in backup.nightly()
+            assert "exists only on this computer" in records.copies(d / "home", datetime.now())["trouble"] and "is not set" in backup.nightly()
             (d / ".env").write_text(f"AGENT_BACKUP_TO={d / 'safe'}\nAGENT_BACKUP_PASSPHRASE={PHRASE}\n", encoding="utf-8")       # another process, as far as this one knows
             assert records.copy_is_late(datetime.now()) and "read back whole" in backup.nightly()
             assert not records.copies(d / "home", datetime.now())["trouble"]
@@ -330,7 +330,7 @@ def test_sessions_that_wait_too_long_for_their_copy_are_told_of():
         with mock.patch.dict(os.environ, {"AGENT_BACKUP_TO": str(safe)}):
             from memory_mcp import sessions
             sessions.night(d / "home")
-            assert any("1 full session record(s) are in no locked copy" in w for w in _told(d))
+            assert any("1 full session record(s) are in no backup" in w for w in _told(d))
             backup.seal_sessions(safe, PHRASE, most=1)                                            # the others are on their way
             _session(folder, "c", _noon(8))
             sessions.night(d / "home")
@@ -346,7 +346,7 @@ def test_the_morning_makes_up_for_a_night_the_computer_was_off():
             cfg = load()
             assert records.missed_days(cfg.home, datetime.now()) == [_noon(3).date()]
             said = housekeeping.records_check(cfg)
-            assert "the record of earlier days made up for; the locked copy made up for; everything is on record" == said, said
+            assert "the record of earlier days made up for; the backup made up for; everything is on record" == said, said
             assert (d / "home" / "memory" / "sessions" / f"{_noon(3).date()}.md").is_file() and list((d / "safe").glob("agent-*")) and list((d / "safe").glob("sessions-*"))
             assert housekeeping.records_check(cfg) == "everything is on record"
         # what can't be made up for is told, and told again in the next try when the message did not go
@@ -366,7 +366,7 @@ def test_the_morning_makes_up_for_a_night_the_computer_was_off():
             Talk.works = True
             said = housekeeping.records_check(cfg)
         assert "could not be made up for (no python)" in said and len(sent) == 2 and sent[0] == sent[1]
-        assert "the session record of 1 day(s) is missing" in sent[1] and "only one copy" in sent[1]
+        assert "the session record of 1 day(s) is missing" in sent[1] and "exists only on this computer" in sent[1]
         assert "missing" in (d / "home" / "memory" / f"{date.today()}.md").read_text(encoding="utf-8")
 
 
@@ -376,4 +376,4 @@ def test_the_morning_look_is_on_the_plan_and_needs_no_mind():
     with _life() as (d, _):
         out = subprocess.run([python(), str(RUNTIME / "scripts" / "status.py")], capture_output=True, text=True, encoding="utf-8",
                              env={**os.environ, "AGENT_ENV_FILE": "none"}).stdout
-        assert "== second copy" in out and "TROUBLE: There is only one copy" in out, out
+        assert "== backup" in out and "TROUBLE: There is no backup" in out, out

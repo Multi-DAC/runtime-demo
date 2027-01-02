@@ -12,8 +12,8 @@ from .secrets import keyless, redacted
 from .state import State
 
 LATELY = 8                             # lines of the body's log that tell of something wrong
-WORDS = [("/stop", "ends what it is doing now, and nothing starts by itself until /go"), ("/pause", "lets that finish; then nothing starts by itself until /go"),
-         ("/go", "goes on, and lifts the day's limit until midnight"), ("/status", "how it is, without asking the mind"),
+WORDS = [("/stop", "ends the current run, and nothing starts by itself until /go"), ("/pause", "lets the current run finish, then the same"),
+         ("/go", "resumes, and lifts the daily limit until midnight"), ("/status", "current run, today's usage, what's next; works without the model"),
          ("ok <id>", "approves a proposal; no <id> and later <id> do what they say")]
 
 
@@ -98,9 +98,9 @@ def set_(state: Path, home: Path, what: str, which: str, value: str) -> str:
     """Operator sets one thing. Returns what was done; raises Unfit."""
     if what == "mind":
         got = settings.choose_mind(state, engines.active(), value)
-        return f"the breaths use {got or 'the usual mind'} from the next one on"
+        return f"model: {got or 'the default'}, from the next run on"
     if what == "effort":
-        return f"effort: {settings.choose_effort(state, value) or 'as each drive has it'} from the next breath on"
+        return f"effort: {settings.choose_effort(state, value) or 'set per task'}, from the next run on"
     if what == "limit":
         if (n := orders.tokens(value)) < 0:
             raise settings.Unfit(f"{value!r} is not a number of tokens, such as 2M, 500k or 0 for no limit")
@@ -114,5 +114,5 @@ def set_(state: Path, home: Path, what: str, which: str, value: str) -> str:
             who = parts.switch(which, value == "on")
         except (KeyError, ValueError) as e:
             raise settings.Unfit(str(e).strip("'")) from None
-        return f"{which} is {'on' if value == 'on' else 'off'} for {who or 'every mind'}, from the next session on"
+        return f"{which} is {'on' if value == 'on' else 'off'} for {who or 'every model'}, from the next session on"
     raise settings.Unfit("there is no such setting")

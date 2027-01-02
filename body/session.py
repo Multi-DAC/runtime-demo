@@ -126,7 +126,7 @@ class Session:
                     log.warning("session %s already exists; resuming it", self.id)
                     res = attempt(True)
                 else:
-                    log.warning("session %s already exists but holds no breaths; starting a fresh one", self.id)
+                    log.warning("session %s already exists but holds no runs; starting a fresh one", self.id)
                     self.rotate("stranded before its first breath")
                     self.ensure()
                     res = attempt(False)
@@ -215,7 +215,7 @@ class Session:
         was = self.state.get("failing") or {}
         n = was.get("times", 0) + 1 if was.get("said") == said else 1
         if n >= POISONED:
-            log.warning("the same failure %d times in a row; the next breath opens a new session", n)
+            log.warning("the same failure %d times in a row; the next run opens a new session", n)
             self.rotate(f"{n} breaths in a row failed in the same words: {said[:120]}")
             return
         self.state["failing"] = {"said": said, "times": n}
@@ -266,5 +266,5 @@ def housekeeping(cfg: Config, prompt: str, system: str, *, allowed_tools: str = 
         with State(cfg.state_dir) as db:
             orders.note_clerk(db, datetime.now().date().isoformat(), res.usage or {})
     except sqlite3.Error as e:
-        log.warning("what a clerk has used could not be noted: %s", e)
+        log.warning("what a background job has used could not be noted: %s", e)
     return res

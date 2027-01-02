@@ -1,4 +1,4 @@
-"""Let the system start the body when you sign in, and look every five minutes whether it still runs.
+"""Let the system start the agent when you sign in, and look every five minutes whether it still runs.
 
     python scripts/autostart.py install     both, switched off
     python scripts/autostart.py on          both on (installs them first if need be), and the body started now

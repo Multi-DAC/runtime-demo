@@ -31,7 +31,7 @@ def test_a_newcomer_is_asked_little_and_told_what_was_taken():
         assert asked(said) >= {"understood", "engine", "home", "agent", "operator", "channels", "backup", "autostart", "start"} and "programs" not in asked(said), asked(said)
         out = said.getvalue()
         assert paths.from_file()["AGENT_CHANNELS"] == "page" and out.count(ask.passphrase) == 2                 # when it is made, and at the end
-        for want in ("http://127.0.0.1:8377", "It has no mind yet", "channels=page,telegram", "import_memory.py", "Taken as usual", "--all", "Only one copy", "--set backup=FOLDER"):
+        for want in ("http://127.0.0.1:8377", "It has no model yet", "channels=page,telegram", "import_memory.py", "Left at default", "--all", "No backup yet", "--set backup=FOLDER"):
             assert want in out.split("Done.")[1], want
         with mock.patch.dict(os.environ, {"AGENT_ENGINE": "claude_code"}):
             assert "writes to you first" in "\n".join(S.what_next(ask, False)) and "writes to you first" not in out
@@ -46,7 +46,7 @@ def test_an_engine_that_has_no_usual_mind_is_asked_for_it():
     with _machine() as (d, said), mock.patch.object(Engine, "offers", classmethod(lambda cls, start: [("big", ""), ("small", "")])), _typing("small"):
         ask = S.Asker(everything=False)
         got = S.the_minds(ask, "claude_code")
-        assert got["AGENT_SELF_MODEL"] == got["AGENT_HOUSEKEEPING_MODEL"] == "small" and any("clerical" in t for t in ask.taken), (got, ask.taken)
+        assert got["AGENT_SELF_MODEL"] == got["AGENT_HOUSEKEEPING_MODEL"] == "small" and any("background jobs" in t for t in ask.taken), (got, ask.taken)
 
 
 def test_the_page_is_opened_once_it_answers():

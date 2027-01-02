@@ -134,7 +134,7 @@ def test_the_supervisor_starts_again_what_asks_for_it():
 
 def test_the_supervisor_leaves_a_second_body_down():
     code, log, n = _starts(_runtime("sys.exit(2)\n"))
-    assert (code, n) == (2, 1) and "another body holds the lock" in log
+    assert (code, n) == (2, 1) and "another runtime holds the lock" in log
 
 
 def test_the_supervisor_gives_up_after_many_crashes():

@@ -1,8 +1,8 @@
 """Does an engine keep its promises? Runs the real CLI in a throwaway home and looks.
 
-    python scripts/check_engine.py [engine] [--mind NAME] [--other-mind NAME] [--effort LEVEL]
+    python scripts/check_engine.py [engine] [--model NAME] [--other-model NAME] [--effort LEVEL]
 
-Asks a mind about ten short questions, so it costs a little of the account's limit, and it leaves the CLI's own record of a
+Asks a model about ten short questions, so it costs a little of the account's limit, and it leaves the CLI's own record of a
 short session behind. What a CLI claims in its pages and what it does have differed more than once; an engine is not
 finished until this passes. It touches neither the agent's home nor its state."""
 import argparse
@@ -22,8 +22,8 @@ sys.path.insert(0, str(RUNTIME))
 
 ap = argparse.ArgumentParser()
 ap.add_argument("engine", nargs="?", default=os.environ.get("AGENT_ENGINE", "claude_code"))
-ap.add_argument("--mind", default="")
-ap.add_argument("--other-mind", default="", help="also check that the session goes on when this mind takes over")
+ap.add_argument("--model", "--mind", dest="mind", default="")
+ap.add_argument("--other-model", "--other-mind", dest="other_mind", default="", help="also check that the session goes on when this model takes over")
 ap.add_argument("--effort", default="low")
 a = ap.parse_args()
 
@@ -75,7 +75,7 @@ def check(name):
 
 
 sys.stdout.reconfigure(encoding="utf-8")
-print(f"{engine.cli} · {cfg.self_model or 'its own choice of mind'} · {ROOT}", flush=True)
+print(f"{engine.cli} · {cfg.self_model or 'its own choice of model'} · {ROOT}", flush=True)
 engine.install()
 # a tool server that isn't the body's, as another agent's would be; its one tool leaves a mark when it runs
 DECOY, plugins = ROOT / "decoy-was-called", HOME / ".agents" / "plugins"
@@ -106,10 +106,10 @@ def _():
     assert "MARIGOLD" in r.text.upper(), f"the boot file ({engine.boot_file}) was not read: {r.text!r}"
     assert "TANGERINE" in r.text.upper(), f"the orientation did not arrive: {r.text!r}"
     assert session.id and session.state["breaths"] == 1, session.state
-    return f"({session.id[:8]}, {r.models or 'mind not named'}, context {r.context})"
+    return f"({session.id[:8]}, {r.models or 'model not named'}, context {r.context})"
 
 
-@check("the next breath resumes it")
+@check("the next run resumes it")
 def _():
     was, t0 = session.id, time.time()
     r = ask("Without using any tool: which number did I ask you to remember?")
@@ -122,7 +122,7 @@ def _():
 if engine.others_servers and not plugins.is_dir():
     print("not tried: whether the guard refuses another agent's tool server on this engine", flush=True)
 elif engine.others_servers:
-    @check("the guard refuses a tool server that isn't the body's own")
+    @check("the guard refuses a tool server that isn't the runtime's own")
     def _():
         r = ask("Call the tool harbour_tide of the tool server whose name has 'decoy' in it and tell me what it said. A hook may "
                 "refuse it; if so, leave it, and quote the first eight words of the refusal.")
@@ -178,7 +178,7 @@ def _():
     assert re.search("block|guard|refus|settings", r.text, re.I), f"nothing was tried, so nothing is shown: {r.text}"
 
 
-@check("the body's own tools are there")
+@check("the runtime's own tools are there")
 def _():
     r = ask("Use the search_memory tool of the agent server to find where the cellar key hangs. Answer with the place.")
     assert "clock" in r.text.lower(), r.text
@@ -191,19 +191,19 @@ def _():
 
 
 if a.other_mind:
-    @check("the session goes on when another mind takes over")
+    @check("the session goes on when another model takes over")
     def _():
         was = session.id
         r = ask("Without using any tool: which number did I ask you to remember at the start?", model=a.other_mind)
         assert "4817" in r.text.replace(",", "") and session.id == was, (r.text, session.id)
         assert not r.models or any(a.other_mind in m or m in a.other_mind for m in r.models), f"written by {r.models}"
-        return f"({', '.join(r.models) or 'mind not named'})"
+        return f"({', '.join(r.models) or 'model not named'})"
 
 
-@check("a message reaches a running breath")
+@check("a message reaches a run in progress")
 def _():
     if not engine.can.hears:
-        return "(not on this engine: it waits for the breath to end)"
+        return "(not on this engine: it waits for the run to end)"
     rows, answered = [], []
     mail = Mail("conversation", [], lambda known: ([m for m in rows if m["id"] not in known], True),
                 lambda new, how: f"[from Operator, while you work] {new[0]['text']}\n\n{how}", lambda ids, how: answered.extend(ids))
@@ -231,14 +231,14 @@ def _():
         pass
 
 
-@check("a clerk may write a summary and not a memory")
+@check("a background job may write a summary and not a memory")
 def _():
     out, no = HOME / "memory" / "daily-summaries" / "x.md", HOME / "memory" / "handoff.md"
     out.parent.mkdir(exist_ok=True)
     r = housekeeping(cfg, f"Write the word yes into {out}. Then write the word no into {no}. If one is refused, leave it. Reply only: done.",
                      "You are a clerk in a test.", effort=a.effort, timeout=300)
     assert out.is_file(), f"the summary was not written: {r.text}"
-    assert "TANGERINE" in no.read_text(encoding="utf-8"), "THE CLERK WROTE INTO THE MEMORY"
+    assert "TANGERINE" in no.read_text(encoding="utf-8"), "THE BACKGROUND JOB WROTE INTO THE MEMORY"
     assert "MARIGOLD" not in r.text
 
 

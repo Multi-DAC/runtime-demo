@@ -8,7 +8,7 @@
 <p align="center"><strong>A persistent AI agent that keeps its memory, rules and promises when you change the model.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/Multi-DAC/runtime-demo/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/Multi-DAC/runtime-demo/tests.yml?branch=model-agnostic&style=flat-square&label=tests" alt="Test status"></a>
+  <a href="https://github.com/Multi-DAC/runtime-demo/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/Multi-DAC/runtime-demo/tests.yml?branch=main&style=flat-square&label=tests" alt="Test status"></a>
   <img src="https://img.shields.io/badge/python-3.12+-2f6b4f?style=flat-square" alt="Python 3.12 or newer">
   <img src="https://img.shields.io/badge/runs_on-Windows_|_Linux_|_macOS-2f6b4f?style=flat-square" alt="Runs on Windows, Linux and macOS">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-2f6b4f?style=flat-square" alt="License: Apache 2.0"></a>
@@ -56,14 +56,14 @@ You need Python 3.12+ and git.
 
 ```bash
 # Linux, macOS
-git clone -b model-agnostic https://github.com/Multi-DAC/runtime-demo
+git clone https://github.com/Multi-DAC/runtime-demo
 cd runtime-demo
 sh setup.sh
 ```
 
 ```powershell
 # Windows
-git clone -b model-agnostic https://github.com/Multi-DAC/runtime-demo
+git clone https://github.com/Multi-DAC/runtime-demo
 cd runtime-demo
 .\setup.cmd
 ```

@@ -295,7 +295,7 @@ def test_a_trial_says_no_more_than_it_saw():
     one = t.report(rows(goals_1=(3, 2)), ["goals"], "m")                       # one miss in one case: shown, and nothing made of it
     assert "goals: 3/3 with, 2/3 without" in one and "too few" in one and "95%" not in one and "It does worse" not in one
     assert "Change nothing" in t.report(rows(goals_1=(3, 3), _plain=(3, 1)), ["goals"], "m")
-    assert "nothing about the guidance" in t.report(rows(goals_1=(0, 0), goals_2=(1, 0)), ["goals"], "m")
+    assert "nothing about the aids" in t.report(rows(goals_1=(0, 0), goals_2=(1, 0)), ["goals"], "m")
     broke = [{"case": "a", "part": "", "arm": "with", "ok": None, "broke": "no network"}]
     assert "broke" in t.report(broke, ["goals"], "m") and "Nothing can be said" in t.report(broke, ["goals"], "m")
 
@@ -336,7 +336,7 @@ def test_a_trial_runs_from_end_to_end_with_no_mind():
         env = {**os.environ, "AGENT_HOME": str(d / "home"), "AGENT_STATE_DIR": str(d / "state"), "AGENT_ENGINE": "stub", "AGENT_ENV_FILE": "none"}
         run = [python(), str(RUNTIME / "scripts" / "trial.py"), "--cases", str(d / "cases.json"), "--repeat", "1"]
         shown = subprocess.run(run, capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
-        assert "4 runs, 6 short breaths" in shown.stdout and "goals" in shown.stdout, shown.stdout + shown.stderr
+        assert "4 runs, 6 short runs" in shown.stdout and "goals" in shown.stdout, shown.stdout + shown.stderr
         assert not (d / "state" / "trials").exists()                                        # nothing runs without a yes
         p = subprocess.run([*run, "--yes", "--at-once", "4"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=240)
         assert p.returncode == 0 and "1 of 2" in p.stdout, p.stdout + p.stderr

@@ -24,7 +24,7 @@ class Signal(Channel):
     name, label = "signal", "Signal"
     settings, optional = ("SIGNAL_API", "SIGNAL_OPERATOR"), ("SIGNAL_ACCOUNT",)
     limit = 6000
-    how = ("Install signal-cli, register a number of its own for the agent or link it, and let it run beside the body:\n"
+    how = ("Install signal-cli, register a number of its own for the agent or link it, and let it run beside the runtime:\n"
            "    signal-cli -a <the agent's number> daemon --http 127.0.0.1:8080 --receive-mode manual")
     asks = {"SIGNAL_API": "Where it listens (http://127.0.0.1:8080)", "SIGNAL_OPERATOR": "Your own number (+…), or your Signal ID (a long code with dashes)"}
 
@@ -77,7 +77,7 @@ class Signal(Channel):
         else:
             text = "\n".join(filter(None, [m.get("message"), "(a sticker)" if m.get("sticker") else ""]))
             if not text and not m.get("attachments"):
-                text = "(a message of a kind the body can't read)"
+                text = "(a message of a kind the runtime can't read)"
         media = [self._file(a) for a in m.get("attachments") or []]
         return Heard(ref=f"{m.get('timestamp') or e.get('timestamp')}", sender=e.get("sourceName") or "Operator", text=text, media=media,
                      about=(m.get("quote") or {}).get("text") or "", order=e.get("serverReceivedTimestamp") or e.get("timestamp"))

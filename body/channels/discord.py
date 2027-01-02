@@ -62,7 +62,7 @@ class Discord(Channel):
                                        f"(a poll: {(asked.get('question') or {}).get('text')})" if asked else ""]))
         media = [self._file(a, raw) for m in (raw, *forwarded) for a in m.get("attachments") or []]
         if not (text or media or forwarded):
-            text = f"(a message of a kind the body can't read: type {raw.get('type')})"
+            text = f"(a message of a kind the runtime can't read: type {raw.get('type')})"
         return Heard(ref=raw["id"], sender=raw["author"].get("global_name") or raw["author"].get("username") or "Operator", text=text, media=media,
                      about="" if forwarded else (raw.get("referenced_message") or {}).get("content") or "", order=int(raw["id"]),
                      passed_on=[("someone", m.get("content") or "(no text)") for m in forwarded])

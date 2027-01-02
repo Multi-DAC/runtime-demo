@@ -41,7 +41,7 @@ def look(folder: Path) -> tuple[str, str]:
     held = {f.relative_to(folder).as_posix(): f.read_bytes() for f in sorted(folder.rglob("*")) if f.is_file() and f.name != ATTEMPTED} if folder.is_dir() else {}
     names = [n for n in held if Path(n).name not in NOT_CARRIED]
     if not names:
-        return "", "it carries no files, so a yes changes nothing in the body"
+        return "", "it carries no files, so a yes changes nothing in the runtime"
     h = hashlib.sha256()
     for name, body in sorted(held.items()):
         h.update(f"{name}\0{len(body)}\0".encode() + body)
@@ -94,7 +94,7 @@ def tell(state_dir: Path, pid: str, folder: Path, send: Send, text: str, then: s
     """Send Operator `text` with all the files named under it. `send(text, answers)` returns the channel and the place that the message has in the
     chat there, or None when it did not arrive where a yes counts; then they have been told nothing."""
     now, said = look(folder)
-    at = send(f"{text.strip()}\nWhat it would change, as the body reads it: {said}.\n{then or f'Reply: ok {pid} · no {pid} · later {pid}'}",
+    at = send(f"{text.strip()}\nWhat it would change, as the runtime reads it: {said}.\n{then or f'Reply: ok {pid} · no {pid} · later {pid}'}",
               tuple(f"{word} {pid}" for word in ("ok", "no", "later")))
     if at is None:
         return False
@@ -144,7 +144,7 @@ def ask(state_dir: Path, pid: str, folder: Path, send: Send) -> bool:
     """Ask Operator about a proposal that is marked approved and was not approved by them: once for each state of its files."""
     now = digest(folder)
     if _of(state_dir, pid).get("asked") == now or not tell(
-            state_dir, pid, folder, send, f"[body] Proposal {pid} is marked as approved, but not by an `ok {pid}` of yours.",
+            state_dir, pid, folder, send, f"[runtime] Proposal {pid} is marked as approved, but not by an `ok {pid}` of yours.",
             f"Reply `ok {pid}` to have it applied, or `no {pid}`."):
         return False
     _change(state_dir, pid, asked=now)

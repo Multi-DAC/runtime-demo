@@ -93,7 +93,7 @@ Start from `body/engines/codex.py`, the smallest.
 Register the class in `NAMES` (`body/engines/__init__.py`), then run `python scripts/check_engine.py NAME`. It verifies that:
 
 - a new session reads its boot file and a 13,000-character handoff in full;
-- sessions resume, also with another model (`--other-mind`);
+- sessions resume, also with another model (`--other-model`);
 - the guard blocks foreign MCP servers, protected files and the key file, and lets harmless writes through;
 - MCP tools and skills work, and messages reach a running turn where supported;
 - transcripts read back, and a lost session is told apart from other failures;

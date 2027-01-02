@@ -82,7 +82,7 @@ class Slack(Channel):
         text = plain(raw.get("text"))
         media = [self._file(f) for m in (raw, *shared) for f in m.get("files") or []]
         if not (text or media or shared):
-            text = f"(a message of a kind the body can't read: {raw.get('subtype') or 'no text'})"
+            text = f"(a message of a kind the runtime can't read: {raw.get('subtype') or 'no text'})"
         return Heard(ref=raw["ts"], text=text, media=media, about=plain(raw.get("about")), order=int(raw["ts"].replace(".", "")),
                      passed_on=[(a.get("author_name") or "someone", plain(a.get("text") or a.get("fallback"))) for a in shared])
 

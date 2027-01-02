@@ -259,7 +259,7 @@ def test_erasing_waits_for_the_body_and_is_not_the_agents():
     with _home() as (d, ix, server):
         _wrote(d, SECRET)
         procs.write_lock(d / "state" / "body.lock")
-        assert "The body runs" in _erase(SECRET)[1]
+        assert "The agent is running" in _erase(SECRET)[1]
         (d / "state" / "body.lock").unlink()
         with mock.patch.dict(os.environ, AGENT_BODY_BREATH="1"):
             assert "Operator's to run" in _erase(SECRET)[1]
