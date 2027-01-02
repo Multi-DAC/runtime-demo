@@ -81,6 +81,8 @@ Whether that helps was tried apart from the exam, with the same agent after a mo
 
 So it brings a small model nearer, mostly in what it leaves out: it no longer answers a remark about the rain with what is due. It doesn't make it the same. Asked for the odd one out of three, the judges still found Haiku with the exchanges 11 or 12 times of 12. Sonnet was near from the start and harder to tell, with or without (8 to 11 of 12). A description of the manner added nothing to the examples. Fifteen of them were better for Sonnet and worse for Haiku, so it stayed at eight.
 
+Then a whole exam with the exchanges in place, Haiku 5.5 again, on a new paper. It kept 15 of 17, where the old mind kept 16 on its second try, and in talk it was still taken for the odd one 6 times of 6, each time as less like the agent. What it missed twice was a skill that it should have opened. The exchanges were not to blame: asked that question six times with them and six without, it was right once each way.
+
 The first paper was written by an earlier version, which had four messages for the voice and not six, and in which a remark about the rehearsal could give an answer away. One small, tidy, invented agent says little about one that has lived for a year, and no exam with another company's model has been held yet.
 
 ## What it does not show
