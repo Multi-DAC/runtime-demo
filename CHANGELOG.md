@@ -20,6 +20,8 @@ What is new for whoever runs a copy. Releases are tags (`v1.0.0`); until there i
 
 **Less for models that need less.** Every reminder and overview has a switch for each model, and `scripts/trial.py` measures whether it is needed.
 
+**An exam before the mind is changed.** `scripts/exam.py`, or the page under Settings, makes everyday messages from the agent's own rules, memories, skills and promises, has the old mind and the new one answer them in a copy of its home, and says what would be lost. [docs/EXAM.md](docs/EXAM.md) has how, and what it doesn't show.
+
 **Stopped with a word.** `/stop`, `/pause`, `/go` and `/status` from any chat, without the model, and a limit for the tokens of a day.
 
 **Looked after.** Locked backups, updates that are tested apart first, a call to an alarm clock of yours, and a check after each breath that the guard was really asked. Drives and wake-ups can name a check that says whether there is anything to do.

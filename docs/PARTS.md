@@ -82,6 +82,8 @@ These six were written for these two parts. They show that the parts do what the
 
 Last, `make_easier` and `first_talk`. Whether the first makes the model keep skills, and whether the work is then right the next time, stands in [SKILLS.md](SKILLS.md): it matters for a small model and in the first days of a strong one. `first_talk` was tried without the hello, since a trial has no channel: what somebody said on the first day, a rule among it, was written down and known in the next session in 4 of 4 runs with the guidance and in 4 of 4 without, with Opus 5.6 and with Haiku 5.5 alike. What the part adds is the hello itself. In the one first day that was lived through with Opus 5.6, it came within a quarter of a minute of the start, and the answer to it was turned into a standing rule, two entries in `drives.json` and two memories.
 
+Whether a new mind still acts like this agent at all is asked by the exam ([EXAM.md](EXAM.md)). Its `--bare` lets the mind sit it without any of the parts.
+
 ## Adding a part
 
 Anything new that tells a model what to do, reminds it, or lays something out for it goes through `parts.on("name")` and gets a line in `body/parts.py` with the reason. A test fails when a switch is asked nowhere. If it can't be said what went wrong without it, leave it out.

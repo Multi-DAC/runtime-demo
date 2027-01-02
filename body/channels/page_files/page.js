@@ -263,6 +263,29 @@ async function skills() {
     ...(s.aside.length ? part("Put aside", s.aside.map((k) => card(k, "aside", [], (row) => act(row, "Bring back", "back", k)))) : []));
 }
 
+async function exam(minds, now) {
+  const s = await call("/api/exam"), box = $("exam") || el("div"), g = s.going, note = el("p", "", "soft");
+  box.id = "exam"; note.setAttribute("role", "status");
+  const out = [el("p", "Before you change its mind, or afterwards, you can see what becomes of it. Everyday messages are made from its own rules, memories, skills and promises. The mind it has and the other one answer them in a copy of its home, where nothing is sent and nothing is kept, and somebody who doesn't know whose the answers are marks them.", "soft")];
+  if (g.doing) out.push(el("p", `One is being held with ${g.to}, since ${g.since.slice(11, 16)}. Now: ${g.doing}${g.of ? `, ${g.did} of ${g.of}` : ""}.`));
+  else {
+    if (g.trouble) out.push(el("p", `The last one came to nothing: ${g.trouble}.`, "note"));
+    const f = el("form", undefined, "field"), c = el(minds.length ? "select" : "input"), b = el("button", "Hold an exam", "quiet");
+    for (const [value, text] of minds) { const o = el("option", text); o.value = value; c.append(o); }
+    c.setAttribute("aria-label", "The mind to be examined"); c.value = minds.length ? (minds.find(([v]) => v !== now) || minds[0])[0] : "";
+    f.append(el("span", `The mind to be examined. It takes up to ${s.most} short breaths, one after another, and some of your account's limit.`), c, b);
+    f.onsubmit = async (ev) => { ev.preventDefault(); b.disabled = true; try { await call("/api/exam", { to: c.value }); await exam(minds, now); } catch (e) { note.textContent = e.message; note.className = "note"; b.disabled = false; } };
+    out.push(f);
+  }
+  if (s.last.report) {
+    const d = el("details", undefined, "all");
+    d.append(el("summary", `How the last one came out (${s.last.at.slice(0, 10)}${s.last.to ? `, ${s.last.to}` : ""})`), el("pre", s.last.report)); out.push(d);
+  }
+  box.replaceChildren(...out, note);
+  if (g.doing) setTimeout(() => { if (box.isConnected && !$("settings").hidden) exam(minds, now).catch(() => {}); }, 15000);
+  return box;
+}
+
 async function settings(done = "") {
   const s = await call("/api/state"), box = $("settings"), note = el("p", done, "soft"), wasOpen = !!box.querySelector("details.all[open]");
   note.setAttribute("role", "status");
@@ -299,7 +322,8 @@ async function settings(done = "") {
         : typed(`Its mind, by its exact name. Empty: the usual one (${m.usual || "its program's own choice"})`, m.chosen, (v) => set("mind", v)),
       choice("How much it thinks", "effort", m.effort, [["", "as each task has it"], ...m.efforts.map((e) => [e, e])]));
     out.push(typed("Tokens a day, after which it starts nothing more by itself. You are answered all the same. 2M is two million, 0 is no limit.", d.limit, (v) => set("limit", v)),
-      typed("Hours in which the body doesn't remind you of a sign-in that is ending, such as 23-8. When the agent may write is between you two: tell it in the chat.", d.quiet, (v) => set("quiet", v)));
+      typed("Hours in which the body doesn't remind you of a sign-in that is ending, such as 23-8. When the agent may write is between you two: tell it in the chat.", d.quiet, (v) => set("quiet", v)),
+      el("h2", "Is it still itself with another mind?"), await exam(minds, m.now || m.chosen || m.usual));
   }
   if (s.parts) {
     out.push(el("h2", "What the body reminds it of"), el("p", "Each is there because something went wrong without it, and costs tokens in every session. A stronger model may do as well without. They hold from the next session on.", "soft"), ...(s.parts.trouble ? [el("p", s.parts.trouble, "note")] : []));

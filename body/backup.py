@@ -133,13 +133,13 @@ class Opened(io.RawIOBase):
 # ------------------------------------------------------------------ what goes in
 def _tree(top: Path, name: str, leave: set[Path]):
     """(the file, its name in the backup) for all below; a link is not followed. A folder with nothing in it counts too: git takes a
-    repository for none at all when its empty ones are gone."""
+    repository for none at all when its empty ones are gone. Who holds which lock in the state is of no use later, and one that is held can't be read."""
     for d, subs, names in os.walk(top):
         at = Path(d)
         subs[:] = [s for s in subs if s not in SKIP and at / s not in leave and not (at / s).is_symlink() and not (at / s).is_junction()]
         for n in names:
             f = at / n
-            if not f.is_symlink() and f.is_file():
+            if not f.is_symlink() and f.is_file() and not (name == "state" and f.suffix == ".lock"):
                 yield f, f"{name}/{f.relative_to(top).as_posix()}"
         if not subs and not names:
             yield at, f"{name}/{at.relative_to(top).as_posix()}/"

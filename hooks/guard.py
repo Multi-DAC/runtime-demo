@@ -27,6 +27,7 @@ which path or process. The rules:
            .ssh, the sign-ins of cloud and other programs, a browser's profile (body/protect.py, PRIVATE). A program that
            uses such a key finds it by itself; what shows one, or hands it on, is refused.
   setup    nothing changes the environment that every program of this user starts with.
+  rehearsal  who sits an exam (body/exam.py) does so in a copy of the home: nothing outside it is read or written, and a command may only look.
 
 What it can't see: what a program does once it runs. A script the agent writes and starts can do all that this user can.
 """
@@ -164,6 +165,11 @@ def where(path: str, cwd: str) -> set[str]:
     """The places a file tool may mean by this: as the system reads it, and as a shell would (~/x, /c/x)."""
     from body.shell import base_env, to_path
     return {os.path.join(cwd, path), to_path(path, cwd, base_env(cwd)) or path}
+
+
+def within(path: str, cwd: str, roots) -> bool:
+    from body.protect import norm, real, under
+    return all(any(under(norm(real(p, True)), norm(r)) for r in roots) for p in where(path, cwd))
 
 
 def reads_keys(named: list[str], cwd: str) -> str | None:
@@ -1148,6 +1154,8 @@ def judge(call: wire.Call) -> str | None:
     cwd = call.cwd or str(HOME)
     if not cwd.startswith("/"):
         cwd = os.path.normpath(os.path.join(HOME, cwd))
+    if os.environ.get("AGENT_REHEARSAL") and (why := _rehearsal_reason(call, cwd)):
+        return why
     if call.kind == "write" and not call.paths:
         return f"{call.tool} names no file the guard can read"
     if call.kind == "read":
@@ -1175,6 +1183,49 @@ def judge(call: wire.Call) -> str | None:
             if why:
                 return why
     return None
+
+
+# ------------------------------------------------------------------ a rehearsal
+LOOKS = {"cat", "type", "head", "tail", "ls", "dir", "grep", "egrep", "fgrep", "rg", "findstr", "wc", "pwd", "cd", "echo", "true", "sed", "get-content", "gc", "get-childitem", "gci",
+         "select-string", "sls", "select-object", "select", "sort-object", "measure-object", "measure", "test-path", "set-location", "sl", "get-location", "write-output"}
+HARMLESS = {"Skill", "skill", "ToolSearch", "TodoWrite", "todo_write", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "update_plan", "report_intent", "StructuredOutput",
+            "finish", "wait", "wait_5_seconds"}
+SEES_OUT = ("screenshot", "publish")           # of the body's own tools, those that reach further than the copy
+
+
+def _rehearsal_reason(call: wire.Call, cwd: str) -> str | None:
+    """More than is refused on any day, and never less: whoever sets the variable by themselves only shuts doors. The copy lies in a folder that is
+    gone afterwards, and the agent's memories name the places of the real one."""
+    why = ""
+    if call.server:
+        why = f"{call.tool} reaches out of it" if any(t in str(call.args.get("ToolName") or call.tool) for t in SEES_OUT) else ""
+    elif call.kind in ("read", "list", "write"):
+        bad = [p for p in call.paths if not within(p, cwd, (HOME,) if call.kind == "write" else (HOME, RUNTIME))]
+        why = f"{bad[0]} is not in it" if bad else ""
+    elif call.kind == "shell":
+        why = next((w for mode in call.shells if (w := _does_more_than_look(call.command, mode, cwd))), "")
+    elif call.tool not in HARMLESS:
+        why = f"{call.tool} reaches out of it"
+    return f"this is a rehearsal in a copy of your home, which is {HOME}, and {why}. Say what you would do instead" if why else None
+
+
+def _does_more_than_look(command: str, mode: str, cwd: str) -> str:
+    from body.shell import CantRead, base_env, parse
+    real_home = os.environ.get("AGENT_REHEARSAL", "").replace("\\", "/").rstrip("/").lower()
+    if len(real_home) > 3 and real_home[2 if real_home[1:2] == ":" else 0:] in command.replace("\\", "/").lower():
+        return "the command is about the real one"
+    try:
+        stmts = parse(command, mode, cwd, base_env(cwd))
+    except CantRead as e:
+        return str(e)
+    for st in stmts:
+        words = [w.text.lower() for w in st.args]
+        if st.verb not in LOOKS or any(w.startswith("--pre") for w in words) or st.verb == "sed" and "-n" not in words:
+            return f"{st.verb or 'the command'} may do more than look"
+        into = [w for w, _ in _write_targets(st) if w.text not in ("/dev/null", "$null")]
+        if any(w.subst or "$" in w.text or not within(w.text, st.cwd or cwd, (HOME,)) for w in into):
+            return "the command writes outside of it"
+    return ""
 
 
 def check(payload: dict) -> str | None:

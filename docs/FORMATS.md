@@ -96,6 +96,7 @@ The open form of [agentskills.io](https://agentskills.io/specification): `descri
 |---|---|
 | `memory/sessions/YYYY-MM-DD.md` | What the agent wrote and which tools it used inside each breath, from the program's transcripts, in the daily log's form. `tool (failed)` is what a call that failed answered, in short. Where a program's transcripts can't be read, the guard notes the calls in `state/calls/`, and they get here from there. An entry holds the first 2,000 characters of what was said and 4,000 of what was thought; the full transcripts go into the locked copies, if there are any |
 | `memory/daily-summaries/`, `weekly-summaries/`, `monthly-summaries/` | Written by a clerk, never by the agent |
+| `memory/exams/` | How each exam came out ([EXAM.md](EXAM.md)). It names what was missed, so a copy in which an exam is held has none of them |
 | `memory/auto-memory/` | A copy of whatever memory the program itself keeps, so that it is backed up and searched with the rest |
 
 ## A drive: `config/drives.json`, or `drives.json` in the home
@@ -138,4 +139,4 @@ If the files are no longer those, Operator is told again and asked again. A yes 
 
 `state/` is the body's: the open session, what is owed, and `body.db` with every message of both sides, whole. The agent's memory does without it, but three things are only there: the rest of a message that was longer than the 6,000 characters the daily log takes, the words by which a quote of Operator's is checked, and the conversation as the page shows it. It is not in the home's repository. The locked copies have it.
 
-`state/records.json` says how far the morning's look at the records has come, and `state/sealed.json` which of the programs' session files are in which locked copy.
+`state/exams/` has the paper of the newest exam (`paper.json`: the commit it is about, the questions with their sources, the old mind's answers) and each result with every answer. `state/records.json` says how far the morning's look at the records has come, and `state/sealed.json` which of the programs' session files are in which locked copy.

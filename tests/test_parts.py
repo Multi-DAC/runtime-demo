@@ -340,8 +340,11 @@ def test_a_backup_comes_back_whole_and_only_with_its_passphrase():
         live.execute("INSERT INTO t VALUES ('kept')")
         live.commit()                                              # and not closed: the body runs
         import tempfile as t
+
+        from body.machine import alone
         with mock.patch.object(backup, "_key", _quick(backup)), mock.patch.object(t, "tempdir", str(d / "nowhere")):           # nothing may lie about unlocked
-            out, said = backup.write(d / "safe", "correct horse battery")
+            with alone(state / "exam.lock"):                       # Windows lets nobody read it meanwhile, and nobody misses it
+                out, said = backup.write(d / "safe", "correct horse battery")
             assert "read back whole" in said and "NOT" not in said, said
             data = out.read_bytes()
             assert b"metres" not in data and b"standing.md" not in data                # not even the names

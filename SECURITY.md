@@ -17,7 +17,7 @@ So the wall has to be yours:
 An agent that reads mail, web pages and other people's files will meet text that tries to give it orders. This is called prompt injection, and no model is proof against it. What stands behind the model here:
 
 - **One person is listened to.** On each channel a message counts only if it comes from the private chat with the one account named in `.env`, which you proved to be yours with a number that only the setup's screen showed. Everything else is dropped before anything in it is downloaded. E-mail counts only if your own mail server vouches for the sender, and even then no yes in it approves anything.
-- **The page is for this computer alone.** It listens on the computer's own address, asks for a passphrase that is kept only as a digest, answers only to its own name, and takes no order from another site. Programs that call the agent (`POST /event/…`) have a key of their own, and what they say is shown as nobody's instruction. What can be set on it is how the agent thinks, the limit for a day, when you are not reminded of a sign-in, and which reminders it gets. Keys, channels and whose word counts are set in the terminal, with the setup: so nobody who got hold of an open page can make themselves the one the agent obeys.
+- **The page is for this computer alone.** It listens on the computer's own address, asks for a passphrase that is kept only as a digest, answers only to its own name, and takes no order from another site. Programs that call the agent (`POST /event/…`) have a key of their own, and what they say is shown as nobody's instruction. What can be set on it is how the agent thinks, the limit for a day, when you are not reminded of a sign-in, and which reminders it gets; and an exam can be begun, which changes nothing but uses some of your account's limit. Keys, channels and whose word counts are set in the terminal, with the setup: so nobody who got hold of an open page can make themselves the one the agent obeys.
 - **Memory can't be given false roots.** Words that a memory quotes from you are looked up in what you really wrote. What came from a page, a mail or a file is marked so, for as long as it is kept. Poisoned memory is a known way to turn an agent over weeks; this doesn't make it impossible, but it leaves a trace.
 - **Changes to the runtime need that person's own yes.** The message that asks for it names every file the change would touch. Your yes is `ok` and the name of the proposal; a sentence that sounds like a yes is not one. (While a single proposal waits, `ok proposal` will do.) It covers those files as they were then, for one attempt, and nothing else is committed with them. The agent's word that you agreed is not enough, unless you set `AGENT_MAY_PASS_ON_APPROVALS=1`.
 - **Settings of this kind are read from the `.env` alone**, where there is one, not from the user's environment, which any program can change.
@@ -43,7 +43,7 @@ The agent can make commits too, and nothing looks at those as they are made. So 
 
 ## Who else sees what
 
-- **The model's provider** sees all the agent reads and writes, unless the model runs on your own computer.
+- **The model's provider** sees all the agent reads and writes, unless the model runs on your own computer. An exam with another company's model ([docs/EXAM.md](docs/EXAM.md)) shows that company parts of a copy of the home, `private/` excepted, before you have changed anything.
 - **Telegram, Discord, Slack, your mail provider**, and the server of a Matrix room without encryption can read the messages. Signal can't. The page never leaves your computer. Don't send passwords over any of the others.
 - **Whoever runs the address in `AGENT_ALARM_URL`** learns that this computer is on, every four minutes, and nothing else.
 - **Microsoft's speech service** gets the text of every reply, if you turn spoken replies on. What you say is turned into text on your own computer.
@@ -61,6 +61,7 @@ The agent can make commits too, and nothing looks at those as they are made. So 
 - Third-party packages are pinned to exact versions with their checksums, in `requirements/`.
 - Clerical sessions, which read whole days of logs, have no shell, read only the agent's home, and can write only to their output folders.
 
+- Whoever sits an exam does so in a copy of the home, with no channel and a stricter guard: no file outside the copy, only commands that look, no web, none of the tools that show the screen or publish. This only adds to what is refused on any day. On an engine without a guard there is no exam.
 - An update is merged and tested in a folder apart, and your copy changes only if everything passed; `--back` undoes it. It says beforehand how many of the files that keep the agent in bounds it would change.
 - Each backup is read back whole before it replaces an older one, and nothing of it is written down unlocked on the way.
 
