@@ -728,11 +728,12 @@ async def second_look(asked: str, claim: str, files: str = "", evidence: str = "
     t0, got = time.monotonic(), None
     while got is None:
         await asyncio.sleep(0.5)
+        late = time.monotonic() - t0 >= LOOK_DEADLINE_S
         try:
-            got = side.answer(cfg.state_dir, row["id"], give_up=time.monotonic() - t0 >= LOOK_DEADLINE_S)
+            got = side.answer(cfg.state_dir, row["id"], give_up=late)
         except OSError:                                     # it is being written at this moment
             continue
-        if got is None and time.monotonic() - t0 >= LOOK_DEADLINE_S:
+        if got is None and late:
             return f"They are still at it ({row['id']}). You are woken when they are done; end this breath, or do something else meanwhile.{side.left_out(row)}"
     return f"They broke off: {got['why']}." if got["state"] != "done" else f"Somebody who has seen only the files and the claim says ({side.BACK.as_posix()}/{got['id']}/REPORT.md):{side.left_out(row)}\n\n{got['said']}"
 

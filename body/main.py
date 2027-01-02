@@ -202,6 +202,12 @@ class Body:
         self.called = -ALARM_EVERY_S
         self.heavy_told: dict[tuple[int, int | None], int] = {}   # (pid, created) -> bytes when last reported
 
+    def _side_loop(self) -> None:
+        """What a breath gives out begins at once, and as a child of the body, so that it doesn't end with that breath."""
+        while not self.stop.wait(0.5):
+            with may_fail("starting a side job"):
+                side.start_waiting(self.cfg.state_dir)
+
     def _heartbeat_loop(self) -> None:
         while not self.stop.is_set():
             self.heartbeat()
@@ -689,7 +695,7 @@ class Body:
         """End the program that runs now and all it has started, and what Operator had written before with it. In a thread of its own: it may
         take some seconds, and the channel must go on hearing."""
         busy, clerk, done, beside = self.busy, self.clerical, "Nothing was running.", []
-        with may_fail("ending the side jobs"):           # before the breath: the keeper of one that it has just given out is among what it started, and would go with it
+        with may_fail("ending the side jobs"):           # before the breath, which may wait for one of them
             beside += side.stop(self.cfg.home, self.cfg.state_dir)
         if busy or clerk:
             with State(self.cfg.state_dir) as db:
@@ -1413,6 +1419,7 @@ class Body:
 
     def run(self, once: bool = False) -> int:
         threading.Thread(target=self._heartbeat_loop, name="heartbeat", daemon=True).start()
+        threading.Thread(target=self._side_loop, name="side jobs", daemon=True).start()
         for ch in () if once else self.channels:
             threading.Thread(target=self.listen_loop, args=(ch,), name=f"{ch.name}-listener", daemon=True).start()
             log.info("listening on %s", ch.label)

@@ -444,8 +444,7 @@ def run_once(args: list[str], *, engine: Engine, prompt: str, cwd: Path, env: di
         code, err = talk.end()
     except BaseException:
         if pid := getattr(talk.proc, "pid", None):
-            from ..side import going              # a command that it had running would go on without it; a side job is meant to
-            procs.end_tree(pid, spare={int(r["pid"]) for r in going(engine.cfg.state_dir)})
+            procs.end_tree(pid)                   # a command that it had running would go on without it
         talk.kill()
         raise
     return subprocess.CompletedProcess(args, code, out, err.encode("utf-8"))

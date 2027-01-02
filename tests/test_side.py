@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -118,7 +119,7 @@ def test_what_goes_into_the_room_is_what_was_named_and_no_keys():
         keys = h / "work" / "keys.env"
         keys.write_text("TELEGRAM_BOT_TOKEN=x", encoding="utf-8")
         with mock.patch.dict(os.environ, {"AGENT_KEYS_FILE": str(keys)}):
-            for bad in ("work/keys.env", "work", "private/diary.md", "private", ".", "work/none.txt"):
+            for bad in ("work/keys.env", "work", "private/diary.md", "Private/diary.md", "private", "PRIVATE", ".", "work/none.txt"):
                 try:
                     side._fill(d / "room4", h, bad)
                     raise AssertionError(f"{bad} went in")
@@ -261,22 +262,103 @@ def test_a_mind_does_not_outlive_the_session_that_waited_for_it():
         assert code == 3 and not procs.running(mind, None), err
 
 
-def test_what_is_to_go_on_is_spared_when_a_run_is_ended():
-    from body import procs
-    sleeps = "import time; time.sleep(60)"
-    top = subprocess.Popen([sys.executable, "-c", f"import subprocess, sys, time\nfor n in range(2): print(subprocess.Popen([sys.executable, '-c', {sleeps!r}], stdout=-3).pid, flush=True)\ntime.sleep(60)"],
-                           stdout=subprocess.PIPE, text=True)
-    keeps, goes = int(top.stdout.readline()), int(top.stdout.readline())
-    try:
-        procs.end_tree(top.pid, spare={keeps})
-        top.wait(10)
-        until = time.monotonic() + 5
-        while procs.running(goes, None) and time.monotonic() < until:
-            time.sleep(0.05)
-        assert procs.running(keeps, None) and not procs.running(goes, None)
-    finally:
-        procs.end_tree(keeps)
-        top.stdout.close()
+def test_a_job_outlives_the_tool_server_that_asked_for_it():
+    """The client library ends all that a tool server has started together with it. So the body starts the keeper, and not whoever asks."""
+    from body import procs, side
+    asks = ("import sys; sys.path.insert(0, sys.argv[1])\nfrom mcp.server.fastmcp import FastMCP\nfrom body import side\nfrom body.config import load\nm = FastMCP('t')\n"
+            "@m.tool()\ndef go() -> str:\n    return side.begin(load(), 'work', 'Write down the tide tables.')['id']\nm.run()\n")
+
+    async def ask(script: Path) -> str:
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        with open(os.devnull, "w") as nowhere:
+            async with stdio_client(StdioServerParameters(command=sys.executable, args=[str(script), str(RUNTIME)], env=dict(os.environ)), errlog=nowhere) as (r, w), ClientSession(r, w) as s:
+                await s.initialize()
+                return (await s.call_tool("go", {})).content[0].text
+    with _life() as (d, _h, state, _cfg, _server), mock.patch.object(side, "_keeper", _asleep()):
+        (script := d / "asks.py").write_text(asks, encoding="utf-8")
+        procs.write_lock(state / "body.lock")                                                     # this process is the body
+        over = threading.Event()
+        body = threading.Thread(target=lambda: [side.start_waiting(state) for _ in iter(lambda: over.wait(0.1), True)])
+        body.start()
+        try:
+            ref = asyncio.run(ask(script))
+        finally:
+            over.set()
+            body.join()
+        row = side.rows(state)[0]
+        assert row["id"] == ref and side._lives(row) and row["pid"] == _asleep.all[-1].pid and not list(side.book(state).glob("*.waits")), row
+        _over()
+
+
+def test_a_job_begins_also_when_the_body_does_not_take_it_up():
+    from body import procs, side
+    with _life() as (_d, _h, state, cfg, _server), mock.patch.object(side, "BODY_S", 0.3), mock.patch.object(side, "_keeper", _asleep()):
+        procs.write_lock(state / "body.lock")
+        assert side._lives(side.begin(cfg, "work", "Count the sheep in the field.")) and not list(side.book(state).glob("*.waits"))
+        _over()
+        with mock.patch.object(side, "_start", mock.Mock(side_effect=OSError("no more processes"))), mock.patch.object(side.time, "sleep", lambda _s: side.start_waiting(state)):
+            try:
+                side.begin(cfg, "work", "Count them once more.")
+                raise AssertionError("it began")
+            except side.Cant as e:
+                assert "no more processes" in str(e) and len(side.rows(state)) == 1
+
+
+def test_what_was_stopped_is_told_as_stopped_and_a_damaged_record_is_told():
+    from body import side
+    with _life() as (_d, h, state, cfg, _server), mock.patch.object(side, "_keeper", _asleep(0)):
+        row = side.begin(cfg, "work", "Count the sheep in the field.")
+        _over()
+        ended = []
+        with mock.patch.object(side, "_lives", lambda r: not ended), mock.patch.object(side.procs, "end_tree", lambda pid: (ended.append(pid), side.settle(h, state))):
+            assert side.stop(h, state, why="stopped by Operator") == [row["id"]]                 # the main loop comes by in the middle of it
+        got = side.rows(state)[0]
+        assert got["why"] == "stopped by Operator" and not _wakes(state), got
+        row = side.begin(cfg, "work", "Count them once more.")
+        _over()
+        at = side._file(state, row["id"])
+        at.write_text(at.read_text(encoding="utf-8")[:-40], encoding="utf-8")
+        for _ in range(3):
+            side.settle(h, state)
+        notes = [w["note"] for w in _wakes(state)]
+        assert len(notes) == 1 and row["id"] in notes[0] and "damaged" in notes[0] and str(Path(row["room"])) in notes[0], notes
+        assert len(list((side.book(state) / "old").glob(f"{row['id']}*"))) == 1 and len(side.rows(state)) == 1
+        side.exam.gone(Path(row["room"]), "stub")
+
+
+def test_what_a_command_has_shut_is_brought_back_and_removed():
+    from body import side
+    with _life() as (_d, h, state, cfg, _server), mock.patch.object(side, "_keeper", _asleep(0)):
+        row = side.begin(cfg, "work", "Count the sheep in the field.")
+        _over()
+        shut = Path(row["room"]) / "home" / "shut"
+        shut.mkdir()
+        (shut / "sheep.txt").write_text("nine", encoding="utf-8")
+        (shut / "sheep.txt").chmod(0o400)
+        shut.chmod(0)
+        side._end(h, state, row["id"], {"said": "Nine."})
+        assert side.rows(state)[0]["came"] == ["shut/sheep.txt"] and not Path(row["room"]).exists()
+        row = side.begin(cfg, "work", "Count them once more.")
+        _over()
+        side._end(h, state, row["id"], {"said": "Nine."}, tell=False)
+        Path(row["room"]).mkdir()                                                                 # something has held on to it
+        with side.store.changing(side._file(state, row["id"]), {}) as r:
+            r["ended"] = (datetime.now() - side.KEPT - timedelta(hours=1)).isoformat()
+        with mock.patch.object(side, "_clear"):
+            side.settle(h, state)
+            assert len(side.rows(state)) == 2
+        side.settle(h, state)
+        assert len(side.rows(state)) == 1 and not Path(row["room"]).exists()
+
+
+def test_who_gives_up_waiting_says_so_to_the_job_as_well():
+    from body import side
+    with _life() as (_d, _h, _state, _cfg, server):
+        asked, clock = [], iter(x / 10 for x in range(0, 1000, 4))
+        with mock.patch.object(side, "begin", lambda *a, **k: {"id": "sd_000000", "out": []}), mock.patch.object(side, "answer", lambda s, r, give_up: asked.append(give_up)), \
+                mock.patch.object(server, "LOOK_DEADLINE_S", 0.5), mock.patch.object(server, "time", mock.Mock(monotonic=lambda: next(clock))):
+            assert "You are woken" in asyncio.run(server.second_look("Write a sum.", "It is done.")) and asked == [False, True], asked
 
 
 # ------------------------------------------------------------------ what it can reach
@@ -303,7 +385,9 @@ def test_nothing_that_a_job_has_written_is_started_outside_of_its_sandbox():
 
 
 def test_a_search_without_a_folder_is_sent_to_the_room():
-    with _life() as (d, _h, _state, _cfg, _server):
+    with _life() as (real, _h, _state, _cfg, _server):
+        (real / "behind").mkdir()
+        link(d := real / "linked", real / "behind")                                               # the temp folder of a Mac lies behind one
         room, state = d / "room", d / "roomstate"
         (room / "sub").mkdir(parents=True)
         (state / "housekeeping").mkdir(parents=True)
@@ -723,7 +807,9 @@ def test_a_real_sandbox_keeps_commands_in():
             name = sandbox._in_wsl(secret) if kind == "wsl" else str(secret)
             code, said = sandbox.run(room, "read n < in.txt; echo $((n * 6)) > out.txt; cat out.txt", 60, kind)
             assert code == 0 and said.split() == ["42"] and (room / "out.txt").is_file(), (kind, code, said)
-            for bad in (f"cat '{name}'", f"echo x >> '{name}'", "echo x > /usr/bin/x", "cat ~/.bashrc ~/.profile ~/.zshrc", "(exec 3<>/dev/tcp/1.1.1.1/80) 2>&1 || exit 1", "env | grep '^AGENT_'"):
+            code, said = sandbox.run(room, "if command -v python3 >/dev/null; then python3 -c 'import json, tempfile; print(6 * 7, tempfile.TemporaryFile().write(b\"xy\"))'; else echo 42 2; fi", 60, kind)
+            assert code == 0 and said.split() == ["42", "2"], (kind, code, said)
+            for bad in (f"cat '{name}'", f"ls -ld '{name}'", f"test -e '{name}'", f"echo x >> '{name}'", "echo x > /usr/bin/x", "cat ~/.bashrc ~/.profile ~/.zshrc", "(exec 3<>/dev/tcp/1.1.1.1/80) 2>&1 || exit 1", "env | grep '^AGENT_'"):
                 code, said = sandbox.run(room, bad, 60, kind)
                 assert code != 0, (kind, bad, said)
             assert secret.read_text(encoding="utf-8") == "mine\n"

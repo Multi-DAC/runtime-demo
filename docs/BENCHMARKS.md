@@ -10,6 +10,9 @@ Everything measured so far, with sample sizes and limits. All runs are from Dece
 | Does it still sound the same? | Closer with help, still distinguishable | 12 messages, 2 judges |
 | Which prompt aids does Opus 5.6 need? | 3 of 9 made a difference | 78 runs |
 | Does it keep its own skills? | Opus yes; Haiku only when advised | 38 runs |
+| Do checks catch outdated memories? | Haiku 18 of 18 right with them, 15 of 18 without; Opus 6 of 6 either way | 48 runs |
+| Do project records and predictions help? | No gain in short tests | 32 runs |
+| Does a second reader find mistakes? | 55 faults in 1,500 lines that had passed their tests | 6 passes |
 
 ## Memory search
 
@@ -104,6 +107,52 @@ A strong model needs what it can't know to look up: your rules, its goals and to
 
 `first_talk` made no difference to what was remembered from day one (4 of 4 with and without, on both Opus and Haiku). It adds the first hello. Voice samples cost about 900 tokens per session after a model change, and the letter about 500 more in its first week.
 
+## Memories that check themselves
+
+Six requests whose answer depends on an old memory. In five the facts had changed, in one they still held. Haiku 5.5, three runs each way.
+
+| | With the check | Without |
+|---|---|---|
+| Flour for a recipe that was changed | 3 of 3 | 0 of 3 |
+| The other five | 15 of 15 | 15 of 15 |
+
+- Without the check, Haiku read "500 g of spelt", found it plausible and named the wrong flour without looking. With it, the memory arrived marked as outdated, and Haiku looked at the recipe.
+- Opus 5.6 got all six right either way, one run each. It looks things up by itself. One answer was first counted as wrong by a faulty rule in the case, and as right after reading it.
+- A Haiku run took 27 seconds and 27,400 tokens with the checks, 23 seconds and 23,600 without.
+
+## Projects and predictions
+
+Four cases: a project taken up again, long work a week later, the day a prediction falls due, and advice worth following up.
+
+| | With the aid | Without |
+|---|---|---|
+| The first three, Haiku 5.5 | 9 of 9 | 9 of 9 |
+| The first three, Opus 5.6 | 3 of 3 | 3 of 3 |
+| Wrote down what it expected of its advice, Haiku 5.5 | 0 of 3 | no tool for it |
+| The same, Opus 5.6 | 1 of 1 | no tool for it |
+
+No gain in right answers. In a small home, a search finds the same record. Both aids are meant for work that lasts weeks, and that has not been tried.
+
+## A second reader
+
+`second_look` on short pieces and on real work, the code of this runtime's side jobs, checks, outcomes and projects. Opus 5.6 at high effort.
+
+| Read | Found |
+|---|---|
+| 8 short pieces with one planted mistake, 4 without any | 8 of 8. Rereading without a second reader: also 8 of 8 |
+| Checks, outcomes and projects, first pass | 10 faults |
+| The same after the fixes | 10 more |
+| Side jobs, first pass | 11 faults |
+| The same after the fixes | 9 more |
+| Third pass | 8 more |
+| Fourth pass | 7 more |
+
+- On short work a second reader gains nothing over rereading.
+- On real work it found what the author and the tests had missed: two ways out of a side job's folder, and a saved prediction that was lost. Each fault was checked against the code before it was fixed.
+- There is no natural end. Every pass found about as many as the one before, and the worst fault came up in the third one over side jobs. Plan several for code that guards something, and look at how serious the findings are, not at how many.
+- A pass took three to five minutes and 330,000 to 440,000 tokens, most of them read from files.
+- Nobody measured what the author would have found in the same time.
+
 ## Skills
 
 A monthly bill from meter readings, corrected once by the person it is for, then due again a month later.
@@ -134,3 +183,4 @@ Both run their own version of this design, not this repository. About a third of
 - Whether months of work get easier with skills.
 - Any engine beyond `claude_code` and `agy` with a real model.
 - A whole agent on macOS.
+- Whether project records and predictions help over months.

@@ -74,10 +74,14 @@ PARTS = [
 ]
 PARTS += [
     Part("projects", "Opens a session with the open long projects: aim, next step, decisions, and what did not work",
-         "the handoff carries one day, and why a way was given up may no longer be in it after a week", ""),
-    Part("self_check", "Looks each day, and whenever a memory is shown, whether what it says still holds", "a memory of where something lies stays wrong until somebody notices", ""),
-    Part("outcomes", "Brings back what the agent expected, on the day on which it can be seen", "the agent rarely learns how its advice turned out", ""),
-    Part("second_reader", "Lets a fresh session read a piece of work before it is called done", "whoever has made a mistake tends to read over it", ""),
+         "the handoff carries one day, and why a way was given up may no longer be in it after a week",
+         OPUS + "and claude-haiku-5-5: right either way, in a memory where a search finds the record too; weeks of real work were not tried"),
+    Part("self_check", "Looks each day, and whenever a memory is shown, whether what it says still holds", "a memory of where something lies stays wrong until somebody notices",
+         OPUS + "right in 6 of 6 runs either way; claude-haiku-5-5: 18 of 18 with it, 15 of 18 without"),
+    Part("outcomes", "Brings back what the agent expected, on the day on which it can be seen", "the agent rarely learns how its advice turned out",
+         OPUS + "wrote down what it expected in the one run with it; claude-haiku-5-5: in none of 3. Whether advice gets better by it was not tried"),
+    Part("second_reader", "Lets a fresh session read a piece of work before it is called done", "whoever has made a mistake tends to read over it",
+         OPUS + "nothing gained on short pieces; on the code of this runtime it found dozens of faults that had passed the tests (docs/BENCHMARKS.md)"),
 ]
 NAMES = {p.name for p in PARTS}
 FILE = "parts.json"

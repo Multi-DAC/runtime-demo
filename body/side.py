@@ -27,13 +27,15 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
+from contextlib import suppress
 from datetime import datetime, timedelta
 from itertools import count
 from pathlib import Path
 
 from . import daylog, engines, exam, orders, parts, paths, procs, sandbox, secrets, settings, store
 from .machine import LINUX, QUIET, WINDOWS
-from .protect import BOOT_FILES, WIRING, WIRING_IN_PROFILE
+from .protect import BOOT_FILES, WIRING, WIRING_IN_PROFILE, norm, under
 from .secrets import keyless, redacted
 from .state import State
 
@@ -47,6 +49,7 @@ MINUTES, MOST_MINUTES, LOOK_MINUTES = 60, 480, 20
 TURNS = 400
 SAID = 60_000                                               # characters of its report that the agent is given at once; the file has them all
 KEPT = timedelta(days=2)
+BODY_S = 10                                                 # so long the body has to take up what was prepared, before a breath starts it itself
 # besides the runtime's own (protect.py), what one CLI or another reads as instructions wherever it lies
 ORDERS = {*(b.lower() for b in BOOT_FILES), "claude.local.md", "agents.override.md", "copilot-instructions.md", ".cursorrules", ".windsurfrules", ".clinerules"}
 ORDERS_IN = (".claude", ".agents", ".codex", ".grok", ".qwen", ".gemini", ".cursor", ".github/instructions", ".github/prompts", ".github/agents", ".github/skills")
@@ -86,6 +89,8 @@ def rows(state: Path, old: bool = False) -> list[dict]:
     """What runs, and what has ended in the last days; `old`: all there have been. Oldest first."""
     out = []
     for p in [*book(state).glob("sd_*.json"), *(book(state).glob("old/sd_*.json") if old else [])]:
+        if store.SET_ASIDE in p.name:                       # settle() sees to those
+            continue
         try:
             out.append(store.read_json(p, {}))
         except OSError:
@@ -157,9 +162,14 @@ def _clean(rel: Path) -> Path:
     return Path(ODD.sub("_", rel.as_posix()))
 
 
+def _in(p: Path, top: Path) -> bool:
+    """Whether it lies there, however it is spelled: Private is private on a Mac too."""
+    return under(norm(str(p)), norm(str(top)))
+
+
 def _skipped(rel: Path) -> str:
     """The folder because of which this file stays where it is, or ""."""
-    n = next((n for n, p in enumerate(rel.parts) if p in SKIPPED), None)
+    n = next((n for n, p in enumerate(rel.parts) if _same(Path(p)) in SKIPPED), None)
     return "" if n is None else Path(*rel.parts[:n + 1]).as_posix()
 
 
@@ -178,9 +188,10 @@ def _fill(room: Path, home: Path, named: str, out: list[str] | None = None, web:
         if why := reads_keys([at], str(home)):
             raise Cant(f"{said}: {why}")
         at = Path(at).resolve()
-        if home.resolve().is_relative_to(at) or any(at.is_relative_to(s) for s in shut):
-            raise Cant(f"{said} {'holds the whole of your home' if home.resolve().is_relative_to(at) else 'is private'}; name the files that are needed")
-        root = next((r for r in (home.resolve(), paths.repos().resolve()) if at.is_relative_to(r)), at.parent)
+        if _in(home.resolve(), at) or any(_in(at, s) for s in shut):
+            raise Cant(f"{said} {'holds the whole of your home' if _in(home.resolve(), at) else 'is private'}; name the files that are needed")
+        root = next((r for r in (home.resolve(), paths.repos().resolve()) if _in(at, r)), at.parent)
+        at = root / Path(*at.parts[len(root.parts):])
         found, stays = [], []
         for f in [at] if at.is_file() else sorted(at.rglob("*")):
             rel = f.relative_to(root)
@@ -190,7 +201,7 @@ def _fill(room: Path, home: Path, named: str, out: list[str] | None = None, web:
                 stays.append(f"{rel.as_posix()} (a link)")
             elif not f.is_file():
                 continue
-            elif why := "settings of a CLI" if _wired(f, rel) else "private" if any(f.is_relative_to(s) for s in shut) else "":
+            elif why := "settings of a CLI" if _wired(f, rel) else "private" if any(_in(f, s) for s in shut) else "":
                 stays.append(f"{rel.as_posix()} ({why})")
             else:
                 size += f.stat().st_size
@@ -302,14 +313,12 @@ def begin(cfg, kind: str, task: str, files: str = "", web: bool = False, command
             exam.apart(root)                                # makes the folders in it
             row["had"] = _fill(root / "home", cfg.home, files, row["out"], web)
             store.write_json(_file(state, ref), row)
-            pid = _keeper(state, ref)
+            row = _started(state, ref)
         except BaseException:
+            _waits(state, ref).unlink(missing_ok=True)
             shutil.rmtree(root, ignore_errors=True)
             _file(state, ref).unlink(missing_ok=True)
             raise
-        with store.changing(_file(state, ref), {}) as r:
-            r |= {"pid": pid, "born": procs.created(pid)}
-            row = dict(r)
     if kind == "work":
         daylog.append("Agent (side job)", f"{ref}: {task.strip()[:600]}")
     return row
@@ -320,8 +329,58 @@ def _ground() -> str | None:
     return "/var/tmp" if LINUX and not os.environ.get("TMPDIR") and os.access("/var/tmp", os.W_OK) else None
 
 
+def _waits(state: Path, ref: str) -> Path:
+    """There while it is prepared and not started. Whoever takes this file away starts it, so that only one does."""
+    return book(state) / f"{ref}.waits"
+
+
+def _started(state: Path, ref: str) -> dict:
+    """Have the body start it, or do that here when there is none. What a breath starts may end with it, and on Windows nobody is told so beforehand."""
+    if not procs.lock_holder(state):
+        return _start(state, ref)
+    _waits(state, ref).touch()
+    begun = time.monotonic()
+    while True:
+        with suppress(OSError):
+            r = store.read_json(_file(state, ref), {})
+            if r.get("refused"):
+                raise Cant(r["refused"])
+            if r.get("pid"):
+                return r
+        if (late := time.monotonic() - begun) > BODY_S:
+            try:
+                _waits(state, ref).unlink()
+            except FileNotFoundError:                       # the body has it in hand
+                if late > 2 * BODY_S:
+                    raise Cant("the runtime took it up and did not start it") from None
+            else:
+                return _start(state, ref)
+        time.sleep(0.05)
+
+
+def _start(state: Path, ref: str) -> dict:
+    pid = _keeper(state, ref)
+    with store.changing(_file(state, ref), {}) as r:
+        r |= {"pid": pid, "born": procs.created(pid)}
+        return dict(r)
+
+
+def start_waiting(state: Path) -> None:
+    """In the body, every half second, whatever else it does: start what a breath has prepared."""
+    for mark in book(state).glob("sd_*.waits"):
+        try:
+            mark.unlink()
+        except OSError:                                     # somebody else was faster
+            continue
+        try:
+            _start(state, mark.stem)
+        except (Cant, OSError) as e:
+            with store.changing(_file(state, mark.stem), {}) as r:
+                r["refused"] = str(e)
+
+
 def _keeper(state: Path, ref: str) -> int:
-    """Start the process that sees to it. It has to outlive the breath: on Windows a CLI may put all that it starts into one job, which ends with it."""
+    """Start the process that sees to it. It has to outlive whoever starts it: on Windows a program may put all that it starts into one job, which ends with it."""
     with (book(state) / f"{ref}.log").open("wb") as out:
         how = {"stdin": subprocess.DEVNULL, "stdout": out, "stderr": subprocess.STDOUT, "cwd": str(RUNTIME),
                "env": {**keyless(), "AGENT_STATE_DIR": str(state), "AGENT_HOME": str(paths.home()), "PYTHONUTF8": "1"}}
@@ -380,6 +439,7 @@ def _end(home: Path, state: Path, ref: str, got: dict, tell: bool | None = None)
             procs.end_tree(mind)
         sandbox.clear(r.get("box") or "", room / "home")
         worked = bool(r.get("pid")) and r["kind"] == "work"
+        exam.loosen(room / "home")
         try:
             came, left = _bring_back(room / "home", r.get("had") or {}, to) if worked and room.is_dir() else ([], [])
         except Exception as e:  # noqa: BLE001 — whatever it was, the job has ended, and the agent has to hear of it
@@ -484,6 +544,8 @@ def stop(home: Path, state: Path, ref: str = "", why: str = "stopped by Operator
     out = []
     for r in going(state):
         if ref in ("", r["id"]):
+            with suppress(OSError), store.changing(_file(state, r["id"]), {}) as now:          # for settle(), which might find it ended before this has got to the next line
+                now["stopped"] = why
             procs.end_tree(int(r["pid"]))
             _end(home, state, r["id"], {"broke": why}, tell=False)
             out.append(r["id"])
@@ -493,6 +555,9 @@ def stop(home: Path, state: Path, ref: str = "", why: str = "stopped by Operator
 def settle(home: Path, state: Path) -> list[str]:
     """What a keeper could not finish, since a power cut, a kill, or the end of the breath was faster. The agent hears of it."""
     out = []
+    for p in book(state).glob(f"sd_*{store.SET_ASIDE}*.json"):
+        with suppress(OSError):
+            _lost(state, p)
     for r in rows(state):
         try:
             if _settle(home, state, r):
@@ -500,6 +565,17 @@ def settle(home: Path, state: Path) -> list[str]:
         except Exception as e:  # noqa: BLE001 — the next one must not wait for this one
             log.warning("%s could not be settled, and is tried again: %s", r.get("id"), e)
     return out
+
+
+def _lost(state: Path, p: Path) -> None:
+    """A record that can't be read any more, and was set aside. Nobody can bring that job to its end, and the agent has to know."""
+    from .scheduler import set_wake
+    ref, room = p.name[:9], re.search(r'"room":\s*("(?:[^"\\]|\\.)*")', p.read_text(encoding="utf-8", errors="replace"))
+    (book(state) / "old").mkdir(exist_ok=True)
+    set_wake(state, {"at": datetime.now().isoformat(timespec="minutes"), "of": f"{ref}-lost", "note": (
+        f"The record of {ref}, a side job or second look, is damaged, so nobody can say how it ended. What is left of the record is {book(state) / 'old' / p.name}"
+        f"{f', and what it had made may still be in {json.loads(room[1])}' if room else ''}.")})
+    p.replace(book(state) / "old" / p.name)
 
 
 def _asker(r: dict) -> bool:
@@ -511,12 +587,17 @@ def _settle(home: Path, state: Path, r: dict) -> bool:
     if r.get("state") == "running":
         if _lives(r) or not r.get("pid") and _asker(r):     # the second: it is being prepared
             return False
-        _end(home, state, r["id"], {"broke": "it was broken off: the computer, or what started it, had stopped"})
+        why = r.get("stopped")
+        _end(home, state, r["id"], {"broke": why or "it was broken off: the computer, or what started it, had stopped"}, tell=False if why else None)
         return True
     if not r.get("told", True) and not _lives(r):           # while its keeper lives, it is about to say so itself
         _tell(state, r)
-    if datetime.now() - datetime.fromisoformat(r["ended"]) > KEPT:          # this is gone through every half minute
+    if (since := datetime.now() - datetime.fromisoformat(r["ended"])) > KEPT:          # this is gone through every half minute
         _clear(r)
+        if Path(r["room"]).is_dir():
+            if since < 2 * KEPT:                            # something holds on to it
+                return False
+            log.warning("the folder of %s can't be removed, and is left behind: %s", r["id"], r["room"])
         (book(state) / "old").mkdir(exist_ok=True)
         _file(state, r["id"]).replace(book(state) / "old" / f"{r['id']}.json")
         (book(state) / f"{r['id']}.log").unlink(missing_ok=True)

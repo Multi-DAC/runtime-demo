@@ -47,7 +47,7 @@ python scripts/trial.py --yes --without timeline,resurfacing   # All on against 
 
 Every case runs three times each way, in a throwaway home with the real model. Twenty-one cases are few, so the report also says how large a loss could go unseen. Ten cases from your agent's real work are worth more: write them like `config/trials.json` and pass them with `--cases`.
 
-On Opus 5.6, `standing`, `goals` and `since_handoff` made the difference. See [Benchmarks](BENCHMARKS.md#prompt-aids).
+On Opus 5.6, `standing`, `goals` and `since_handoff` made the difference; on Haiku 5.5, `self_check` did too. See [Benchmarks](BENCHMARKS.md#prompt-aids).
 
 ## Add one
 

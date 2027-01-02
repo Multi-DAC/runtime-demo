@@ -58,7 +58,7 @@ def reason(call: wire.Call) -> str | None:
     elif call.tool not in READERS:
         return f"no {call.tool} in a clerical session"
     elif call.kind in ("read", "list"):
-        if bad := [p for p in call.paths if not guard.within(p, cwd, (HOME, paths.state() / "housekeeping"))]:
+        if bad := [p for p in call.paths if not guard.within(p, cwd, (HOME, paths.state().resolve() / "housekeeping"))]:
             return f"{call.kind} of {', '.join(bad)}, which is not in the home"
         if ROOM and call.tool in SEARCHERS and not any(guard.within(p, cwd, (HOME,)) for p in (*call.paths, cwd)):
             return f"this search would start in another folder, and find nothing: give {HOME}, or a folder in it, as its path"

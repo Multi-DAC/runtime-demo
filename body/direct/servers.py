@@ -10,7 +10,7 @@ from pathlib import Path
 from .tools import Refused, shortened
 
 START_S = 60                     # a server that isn't up by then is left out
-CALL_S = 1800
+CALL_S = 2100                    # longer than any tool of the runtime's own lets its work take, or its answer would be lost
 SAYS = 60_000
 
 

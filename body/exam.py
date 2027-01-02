@@ -23,6 +23,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import statistics
 import subprocess
 import sys
@@ -30,11 +31,12 @@ import tarfile
 import tempfile
 from collections import Counter
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import date, datetime
 from pathlib import Path
 
 from . import engines, paths, procs, skills, store
-from .machine import QUIET, git
+from .machine import QUIET, WINDOWS, git
 from .protect import BOOT_FILES, WIRING
 from .secrets import keyless
 
@@ -293,7 +295,20 @@ def gone(root: Path, engine: str, also: Path | None = None) -> None:
     if engine in engines.NAMES:
         for at in (root / "home", *([also] if also else [])):
             engines.find(engine).forget(at)
+    loosen(root)
     shutil.rmtree(root, ignore_errors=True)
+
+
+def loosen(root: Path) -> None:
+    """Open again what a command in there has shut: a folder that nobody may read, or anything that Windows calls read-only and would not delete."""
+    needed = stat.S_IWRITE if WINDOWS else stat.S_IRWXU
+    with suppress(OSError):
+        os.chmod(root, 0o700)
+    for d, dirs, files in os.walk(root):
+        for p in (Path(d) / n for n in ([*dirs, *files] if WINDOWS else dirs)):
+            with suppress(OSError):
+                if not p.is_symlink() and not p.is_junction() and (mode := p.stat().st_mode) & needed != needed:
+                    p.chmod(mode | needed)
 
 
 def furnish(there: Path, home: Path) -> str:

@@ -45,7 +45,8 @@ PROFILE = """(version 1)
     (subpath "/Applications/Xcode.app") (subpath "/private/var/select") (subpath "/private/var/db/xcode_select_link") (literal "/"))
 (deny file-read* (subpath "/opt/homebrew/var") (subpath "/opt/homebrew/etc") (subpath "/usr/local/var") (subpath "/usr/local/etc"))
 (allow file-read* (regex #"^(/opt/homebrew|/usr/local)/etc/(openssl|ca-certificates)"))
-(allow file-read-metadata)
+(allow file-read-metadata (literal "/private") (literal "/private/var") (literal "/private/etc") (literal "/private/tmp") (literal "/var") (literal "/etc") (literal "/tmp")
+    (literal "/opt") (literal "/Library") (literal "/Applications") (subpath "/System") (subpath "/Library/Frameworks"))
 (allow file-read* file-write* (subpath (param "ROOM")) (subpath (param "TEMP")))
 (allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
 (deny network*)
@@ -140,7 +141,10 @@ def line(kind: str, folder: Path, command: str, name: str = "") -> list[str]:
     if kind == "wsl":
         return _bwrap(_in_wsl(folder), command, [_program("wsl.exe", folder), "--exec", BWRAP])
     if kind == "sandbox-exec":
-        return ["/usr/bin/sandbox-exec", "-D", f"ROOM={os.path.realpath(folder)}", "-D", f"TEMP={os.path.realpath(_temp(folder))}", "-p", PROFILE, "/bin/sh", "-c", command]
+        at, temp = Path(os.path.realpath(folder)), os.path.realpath(_temp(folder))
+        above = {f"ABOVE{n}": str(p) for n, p in enumerate(at.parents)}          # to find out where it is, a program asks for each of them. Of anything else it can't even tell whether it exists
+        return ["/usr/bin/sandbox-exec", *(w for k, v in {"ROOM": str(at), "TEMP": temp, **above}.items() for w in ("-D", f"{k}={v}")),
+                "-p", PROFILE + "".join(f'(allow file-read-metadata (literal (param "{k}")))\n' for k in above), "/bin/sh", "-c", command]
     who = ["--user", f"{os.getuid()}:{os.getgid()}"] if not WINDOWS and kind == "docker" else []
     return [_program(kind, folder), "run", "--rm", "--pull", "never", "--name", name or f"room-{uuid.uuid4().hex[:12]}", "--label", _mark(folder), "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--read-only", "--tmpfs", "/tmp", "--memory", "4g", "--pids-limit", "512", *who, "-e", "HOME=/tmp", "-v", f"{folder}:/work", "-w", "/work",

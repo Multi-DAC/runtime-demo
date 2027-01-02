@@ -21,7 +21,8 @@ from .machine import alone
 
 log = logging.getLogger("body.store")
 TRIES, PAUSE_S = 5, 0.05       # another process has it open for a moment
-ASIDE: list[str] = []          # broken files moved aside, for the daily log
+SET_ASIDE = "-unreadable-"     # in the name of a broken file
+ASIDE: list[str] = []          # those that were moved aside, for the daily log
 
 
 def read_json(path: Path, default):
@@ -41,7 +42,7 @@ def read_json(path: Path, default):
                 time.sleep(PAUSE_S)
     if isinstance(why, OSError):
         raise why
-    aside = path.with_name(f"{path.stem}-unreadable-{datetime.now():%m%d-%H%M%S}{path.suffix}")
+    aside = path.with_name(f"{path.stem}{SET_ASIDE}{datetime.now():%m%d-%H%M%S}{path.suffix}")
     os.replace(path, aside)
     ASIDE.append(aside.name)
     log.error("%s could not be understood (%s); it is kept as %s", path.name, why, aside.name)

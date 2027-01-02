@@ -6,7 +6,6 @@ import json
 import os
 import signal
 import subprocess
-from collections.abc import Collection
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -247,9 +246,9 @@ def end_orphan(state_dir) -> str:
     return ""
 
 
-def end_tree(pid: int, spare: Collection[int] = ()) -> None:
-    """End a process and everything it started, but for those in `spare` and what they started."""
-    if WINDOWS and not spare:
+def end_tree(pid: int) -> None:
+    """End a process and everything it started."""
+    if WINDOWS:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, stdin=subprocess.DEVNULL, timeout=30, **QUIET)
         return
     def send(pids, what) -> None:
@@ -258,22 +257,11 @@ def end_tree(pid: int, spare: Collection[int] = ()) -> None:
                 os.kill(p, what)
             except OSError:
                 pass
-
-    def below(tree: list[int]) -> list[int]:
-        new, all_ = [], snapshot()
-        while more := [c for c, (parent, _) in all_.items() if (parent in tree or parent in new) and c not in (*tree, *new, *spare, os.getpid())]:
-            new += more
-        return new
-    tree = [pid]
-    if WINDOWS:                         # nothing can be held here. All of them are looked for first, since one that has ended no longer leads to those below it
-        tree += below(tree)
-        send(tree, signal.SIGTERM)
-        send(below(tree), signal.SIGTERM)          # started meanwhile
-        return
-    send(tree, signal.SIGSTOP)
-    while new := below(tree):           # held first, so that none can start another while the rest are looked for
+    tree, new = [], [pid]
+    while new:                          # held first, so that none can start another while the rest are looked for
         send(new, signal.SIGSTOP)
         tree += new
+        new = [c for c, (parent, _) in snapshot().items() if parent in tree and c not in tree and c != os.getpid()]
     send(tree, signal.SIGKILL)
 
 
