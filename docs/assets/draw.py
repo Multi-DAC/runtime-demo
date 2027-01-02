@@ -9,7 +9,7 @@ from html import escape
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-NAME, LINE = "runtime-demo", "One agent. Any model. Every day."
+NAME, LINE = "Perseverantia", "One agent. Any model. Every day."
 FONT = "system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif"
 LOOKS = {  # the page's own green, a stronger one for the bars, and GitHub's ink on its two grounds
     "light": {"ground": "#fbfaf7", "edge": "#dfdbd1", "ink": "#1f2328", "soft": "#59636e", "main": "#2f6b4f", "bar": "#1a8754", "rest": "#b9c0c7", "base": "#d1d9e0", "hole": "#fbfaf7"},

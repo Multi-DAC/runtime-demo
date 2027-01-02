@@ -19,6 +19,8 @@ Releases are tags (`v1.0.0`). Until the first one, `scripts/update.py` installs 
 - **Outcomes:** what the agent expected comes back on its day. `scripts/exam.py --mistakes` retests its own recorded mistakes, and `--core` asks every model the same ten questions.
 - **Projects:** long work keeps one record of its goal, decisions and failed attempts.
 - **Records that last:** a correction says why and marks what was derived from it. Decisions can be reversed and questions answered without deleting anything. Promises stay until they are kept. Two accounts can stay disputed. Every record names the model that wrote it. [Formats](docs/FORMATS.md#versions)
+- **Since then:** an old log entry or summary that says what was corrected later is shown with what holds now.
+- **Overlooked:** a nightly job names promises, decisions and corrections that stand only in the log. The agent decides what goes on record.
 - **Where things stand:** worked out from the records on request, and shown to a model that takes over.
 - **Export:** `scripts/export.py` writes the home, all messages and all runs into one open file.
 - **Side work:** long jobs and second opinions in a separate session, with a sandbox for commands. [Side work](docs/SIDE-WORK.md)
@@ -30,6 +32,7 @@ Releases are tags (`v1.0.0`). Until the first one, `scripts/update.py` installs 
 
 ### Changed
 
+- The project is called **Perseverantia** now. It was `runtime-demo`; old links still lead here.
 - Setup, web page, chat notices and scripts use the same common words as the docs: runtime, run, scheduled task, model, background job, prompt aid. Setup questions `mind`, `spare` and `clerk` are now `model`, `fallback` and `background`.
 - Switching off a prompt aid no longer takes away the tools that write records, or the mark on a memory that no longer holds.
 - `remember` asks how the agent knows (`basis`) and, for a correction, why. `settle_outcome` is now `settle`.
@@ -42,7 +45,10 @@ Releases are tags (`v1.0.0`). Until the first one, `scripts/update.py` installs 
 ### Fixed
 
 - **Search** finds projects, outcomes, promises and rules, as soon as they are written and from the first day on.
-- **Memory as of an earlier day** includes what was let go since, and can be asked for by the minute.
+- **Memory as of an earlier day** includes what was let go since, leaves out what was written later, and can be asked for by the minute.
+- **Nothing is spoilt by writing:** a file that isn't UTF-8 is refused instead of losing its umlauts.
+- **Morning check:** tells of a second loss in the same file, and of lines lost where others were added.
+- **Searching** no longer waits for the nightly rebuild.
 - **Projects** go by the dates written in them, so a restored home no longer makes all of them look new.
 - **Memory:** an interrupted rebuild or unreadable file no longer leaves the index empty, and a memory is saved even while the index is busy.
 - **Nightly jobs:** empty results count as failed and are retried. Weekly summaries include Sunday, monthly ones the last days.

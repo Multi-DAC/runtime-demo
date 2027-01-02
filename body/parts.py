@@ -34,6 +34,7 @@ class Part:
 
 
 OPUS = "claude-opus-5-6, 31 December 2026: "
+NIGHT = "claude-haiku-5-5, 2 January 2027: "
 
 PARTS = [
     Part("first_talk", "The agent writes first on day one, and is told what a first talk is for",
@@ -81,11 +82,14 @@ PARTS += [
          "the mark on the memory itself is what helped, and it has no switch (docs/BENCHMARKS.md); whether the list does more was not tried"),
     Part("outcomes", "Brings back what the agent expected, on the day on which it can be seen", "the agent rarely learns how its advice turned out",
          OPUS + "and claude-haiku-5-5: right either way on the day itself, in a small memory. Whether advice gets better by it was not tried"),
-    Part("promises", "Opens a session with every promise that is not yet kept", "a promise hung on the handoff, and one night's oversight was the end of it", ""),
+    Part("promises", "Opens a session with every promise that is not yet kept", "a promise hung on the handoff, and one night's oversight was the end of it",
+         NIGHT + "a promise made in passing was written down and named the next day in 4 of 4 runs, and in 4 of 4 without this and on_record"),
     Part("on_record", "Asks, before a session closes, what was promised, decided or corrected in it and isn't on record",
-         "records are only as complete as the agent's habit of writing them", ""),
+         "records are only as complete as the agent's habit of writing them",
+         NIGHT + "what came up in passing was written down in 12 of 12 runs, and in 12 of 12 without it; a session of several hours was not tried"),
     Part("overlooked", "Shows what was promised, decided or corrected in the last two weeks and stands only in the log; a background job looks each night",
-         "a session that breaks off never gets to write down what was settled in it", ""),
+         "a session that breaks off never gets to write down what was settled in it",
+         NIGHT + "the clerk found all four things in 4 of 4 days whose session broke off, and named one too many in 1 of 4 on which all was on record; claude-opus-5-6: 2 of 2, and none too many"),
     Part("second_reader", "Lets a fresh session read a piece of work before it is called done", "whoever has made a mistake tends to read over it",
          OPUS + "nothing gained on short pieces; on the code of this runtime it found dozens of faults that had passed the tests (docs/BENCHMARKS.md)"),
 ]

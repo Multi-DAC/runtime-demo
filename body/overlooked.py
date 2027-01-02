@@ -28,7 +28,7 @@ RECORDS = 6000                              # characters of what is on record th
 ASK = """
 
 Then look through the log once more, for what Agent would need to have on record and has not. Of these kinds:
-PROMISE: Agent said that it would do something later. Not what it did in the same talk or later that day, and not what a schedule does.
+PROMISE: Agent said that it would do something later. Not what it did in the same talk or later that day, not what a schedule does, and not a yes to a rule or a decision.
 DECISION: something was settled for longer than that day. Not a choice of the moment.
 RULE: Operator said how something is to be done from now on.
 CORRECTION: Operator said that something Agent held to be so is not so, or is so no longer.

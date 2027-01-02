@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" role="img" aria-label="runtime-demo. One agent. Any model. Every day." font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" role="img" aria-label="Perseverantia. One agent. Any model. Every day." font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
 <rect x="1" y="1" width="1278" height="318" rx="20" fill="#161b18" stroke="#2c3a32" stroke-width="2"/>
 <rect x="80" y="62" width="84" height="84" rx="21" fill="#7fc3a0"/><circle cx="122" cy="104" r="16" fill="#161b18"/>
-<text x="192" y="128" fill="#f0f6fc" font-size="72" font-weight="700" text-anchor="start" letter-spacing="-1.5">runtime-demo</text>
+<text x="192" y="128" fill="#f0f6fc" font-size="72" font-weight="700" text-anchor="start" letter-spacing="-1.5">Perseverantia</text>
 <text x="82" y="196" fill="#9198a1" font-size="30" font-weight="400" text-anchor="start">One agent. Any model. Every day.</text>
 <path d="M1 250H1279" stroke="#7fc3a0" stroke-width="4"/>
 <circle cx="180" cy="250" r="11" fill="#161b18" stroke="#7fc3a0" stroke-width="4"/>

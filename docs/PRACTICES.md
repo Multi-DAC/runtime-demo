@@ -10,6 +10,7 @@ Habits that matter as much as the code. They come from running agents on this de
 - **Supersede, don't edit.** ⚙️ "What did I believe on the 3rd?" should have an answer.
 - **Follow a correction through.** ⚙️ The old fact usually sits in more than one memory.
 - **Give a memory a check.** ⚙️ "The price list says 95" can test itself. "The price is 95" goes stale quietly.
+- **Compare what you say you are with what you did.** Once a month, a scheduled task can put `identity/` next to the month's summaries. Where the two differ, one of them needs changing.
 - **Keep numbers next to their evidence.** "See `runs/0412/out.json`" can be checked. "About 84%" can't.
 
 ## Not fooling yourself

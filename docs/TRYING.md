@@ -9,7 +9,7 @@ For anyone running this for a week to say how it went. Only its makers have set 
 - You need Python 3.12+ and git.
 
 ```bash
-git clone https://github.com/Multi-DAC/runtime-demo
+git clone https://github.com/Multi-DAC/perseverantia
 ```
 
 ## First hour

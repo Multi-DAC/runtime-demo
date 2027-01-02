@@ -8,7 +8,7 @@ from pathlib import Path
 from .base import Channel, Heard, Refused, Trouble, not_answered
 
 API = "https://discord.com/api/v10"
-AGENT = "DiscordBot (https://github.com/Multi-DAC/runtime-demo, 1.0)"      # Discord wants a program to say what it is, in this form
+AGENT = "DiscordBot (https://github.com/Multi-DAC/perseverantia, 1.0)"      # Discord wants a program to say what it is, in this form
 SPOKEN, NO_PREVIEWS, FORWARD = 1 << 13, 1 << 2, 1
 
 

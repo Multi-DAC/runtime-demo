@@ -15,6 +15,7 @@ Times are local, text is UTF-8. Paths are relative to the agent home (`AGENT_HOM
 | `memory/projects/<name>.md` | [A project](#project). Closed ones go to `memory/projects/closed/` | Agent |
 | `memory/outcomes/<id>.json` | [What the agent expected](#outcome), and what happened | Agent |
 | `memory/promises/<id>.json` | [What the agent promised](#promise), until it is kept or withdrawn | Agent |
+| `memory/overlooked.json` | [What was said and may not be on record](#overlooked) | Runtime |
 | `identity/voice.md`, `identity/letters/` | [Voice samples](#voice-samples-identityvoicemd) and [letters](#letters-identityletters) | Outgoing model |
 | `.claude/skills/<name>/` or `.agents/skills/<name>/` | [A skill](#skill) | Agent |
 | `drives.json` | [Scheduled tasks](#scheduled-task) | Agent |
@@ -35,7 +36,7 @@ Every record shares a few fields:
 
 | Field | Meaning |
 |---|---|
-| `id` | `itm_` memory, `prj_` project entry, `out_` outcome, `prm_` promise. Never reused or changed |
+| `id` | `itm_` memory, `prj_` project entry, `out_` outcome, `prm_` promise. Never reused or changed. The same call repeated within an hour gives the same record |
 | `created` or `at` | When it was written down |
 | `mind` | The model that wrote it |
 | `links` | What it has to do with other records: see below |
@@ -93,10 +94,12 @@ Append-only. An entry starts with `**HH:MM:SS** — speaker: text`, and lines wi
 | `check` | How to see that it still holds: see [checks](#checks). `sum` is the checksum for `same` |
 | `supersedes` | Memories it corrects. They stay, labeled, and `as_of` searches still find them |
 | `correction` | Why. `wrong`: the old one never was true. `changed`: it was, until something happened |
-| `reviewed` | When somebody last confirmed it, and how |
+| `reviewed`, `reviewed_before` | When somebody last confirmed it, and how. Earlier times stay |
 | `faded`, `faded_at`, `faded_reason` | Let go. Hidden from default search, not deleted |
 
-A correction doesn't touch other files. Memories that were `derived_from` the old one are marked until the agent has looked at each. A second correction of the same memory is refused unless it replaces the first or is marked as contradicting it.
+A correction doesn't touch other files. Memories that were `derived_from` the old one are marked until the agent has looked at each. A second correction of the same memory is refused unless it replaces the first or is marked as contradicting it, and a dispute stays open when only one side is corrected.
+
+Logs, chats and summaries stay as they were written. When a search shows an older entry that says what was corrected later, a line below it says what holds now: `Since then, on 2026-12-20: itm_2506a6 The harbor office closes at four on Fridays.` The match goes by words, so an entry that says the old thing in quite different words is not noticed.
 
 Only you can erase words, with `scripts/erase.py` or on the page. `memory/item-questions/<id>.json` may hold questions the memory answers; they are searched but never shown.
 
@@ -133,9 +136,9 @@ Last written: 2026-12-20 09:12
 
 Entries are added and never removed. The sections are `Decided`, `Tried, and did not work`, `Open questions` and `Done`. Earlier next steps move to `What was next before`, each with the time until which it stood, and a finished project ends with `Closed`. Your own sections are left alone.
 
-An entry ends an earlier one with `settles`: a decision that is taken back, a question that is answered. What nothing has settled still stands. A session opens with every standing decision and open question of each project written in during the last 30 days, however old they are, and the newest failures. The dates inside the file count, not the file's own, so a restored home looks the same as before.
+An entry ends an earlier one with `settles`: a decision that is taken back, a question that is answered. What nothing has settled still stands. A session opens with the standing decisions and open questions of each project written in during the last 30 days, however old they are, and the newest failures. If there are too many for the prompt, the oldest are counted instead, and `where_things_stand` shows them all. The dates inside the file count, not the file's own, so a restored home looks the same as before.
 
-Entries you add by hand need only the `- `. One without an id is called by a checksum of its text until something settles it; then the id is written into its line.
+Entries you add by hand need only the `- `. One without an id is called by a checksum of its text and its project until something settles it or links to it; then the id is written into its line. A file that isn't UTF-8 is read as well as possible, and never written to.
 
 ## Outcome
 
@@ -157,6 +160,15 @@ Entries you add by hand need only the `- `. One without an id is called by a che
 `look_on` is the day it is due, if there is one, and never changes: a promise that was put off (`look_again`) is still late. `came` is `kept`, `withdrawn` or `broken`. Until then every session opens with it, whatever the handoff says.
 
 Memories, outcomes and promises that are `derived_from` something which has changed since are marked. `reviewed` takes the mark off: somebody looked, and it still stands.
+
+## Overlooked
+
+```json
+[{"id": "ovl_7a11c4", "day": "2026-12-14", "time": "18:21:07", "who": "Agent", "kind": "promise",
+  "words": "I'll send the plan to the carpenter by Friday.", "found": "2026-12-15T23:21"}]
+```
+
+A session that breaks off can't write down what was settled in it. The background job that sums up a day therefore also names promises, decisions, rules, corrections and failures that stand only in the log. The runtime keeps one only if the words are in that entry, and yours only if you wrote them yourself. The agent sees the words for two weeks, writes the record itself, and answers with `settle`: `recorded` or `not needed`. An answered one never comes back.
 
 ## Rules
 

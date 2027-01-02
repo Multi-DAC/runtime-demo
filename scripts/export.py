@@ -31,7 +31,7 @@ SKIP = {".git", "index", "node_modules", "__pycache__", ".venv", "venv"}
 MANIFEST, MESSAGES, RUNS = "manifest.json", "records/messages.jsonl", "records/runs.jsonl"
 README = """# An agent, in plain files
 
-Exported on {at} by agent-runtime ({version}). Records are of form {form}.
+Exported on {at} by Perseverantia ({version}), a runtime for agents. Records are of form {form}.
 
 - `home/`: what the agent is and knows. `home/AGENTS.md` says who it is and where things are. `FORMATS.md` beside this file explains each kind of file.
 - `{messages}`: every message, one JSON object in each line. `to` is `agent` or `operator`; `own` is what Operator wrote themselves, without what was quoted or forwarded.
