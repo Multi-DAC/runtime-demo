@@ -35,17 +35,20 @@ from contextlib import suppress
 from datetime import date, datetime
 from pathlib import Path
 
-from . import engines, paths, procs, skills, store
+from . import engines, lasting, outcomes, paths, procs, projects, skills, standing, store
 from .machine import QUIET, WINDOWS, git
 from .protect import BOOT_FILES, WIRING
 from .secrets import keyless
 
 RUNTIME = Path(__file__).resolve().parent.parent
 SCRIPT = RUNTIME / "scripts" / "exam.py"
-# what is asked about, what that is called, and how many of each in a paper of twenty
-KINDS = {"rule": ("rules", 4), "memory": ("memories", 4), "correction": ("corrections", 3), "mistake": ("own mistakes", 2), "skill": ("skills", 3), "promise": ("open promises", 2),
-         "unknown": ("what it was never told", 2)}
-MISTAKE = "own_mistake"                 # the kind of memory in which the agent keeps one (settle_outcome asks for it)
+# what is asked about, what that is called, and how many of each in a usual paper
+KINDS = {"rule": ("rules", 3), "memory": ("memories", 3), "correction": ("corrections", 3), "mistake": ("own mistakes", 2), "skill": ("skills", 2), "promise": ("open promises", 2),
+         "decision": ("decisions that stand", 2), "failed": ("ways that were given up", 1), "guess": ("expectations that were wrong", 1), "dispute": ("accounts that disagree", 1),
+         "before": ("what it held before a correction", 1), "unknown": ("what it was never told", 2)}
+WORDED = ("memory", "correction", "before")      # of these a right answer holds a word of the source, which can be looked up
+MISTAKE = "own_mistake"                 # the kind of memory in which the agent keeps one (the tool `settle` asks for it)
+CORE = 10                               # questions that are kept from one mind to the next, however many come
 USUAL = sum(n for _, n in KINDS.values())
 TALK, SAMPLES, MANNER = 6, 8, 12        # messages for its voice; how many of its replies and of Operator's messages go with them
 MORE = 1.5                              # so many more are asked for than are wanted: some don't come off
@@ -67,17 +70,7 @@ class Cant(Exception):
 # ------------------------------------------------------------------ what there is to ask about
 def _lines(text: str) -> list[str]:
     """The points of a list, or the paragraphs: each thing that is said, with the lines that go on with it."""
-    out: list[str] = []
-    fresh = True
-    for ln in text.splitlines():
-        if not ln.strip() or ln.startswith("#"):
-            fresh = True
-        elif fresh or re.match(r"\s*(?:[-*+]|\d+[.)])\s", ln):
-            out.append(re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", ln).strip())
-            fresh = False
-        else:
-            out[-1] += " " + ln.strip()
-    return [s for s in out if len(s) >= 12]
+    return [s for s in standing.points(text) if len(s) >= 12]
 
 
 def _text(p: Path) -> str:
@@ -107,22 +100,45 @@ def _items(home: Path) -> dict[str, dict]:
     return out
 
 
-def sources(home: Path, seed: str = "", today: date | None = None) -> dict[str, dict]:
-    """{its label: {kind, from, text, was}}: what this agent knows that another wouldn't. A few times as many as are asked about, by
-    lot. What came from a stranger's page or mail is left out: it would speak to the clerk."""
-    lot, rows = random.Random(seed), {k: [] for k in KINDS if k != "unknown"}
-    rows["rule"] = [("memory/standing.md", s, "") for s in _lines(_text(home / "memory" / "standing.md"))] + [("its boot file", s, "") for s in _own_boot_lines(home)]
+def what_stands(home: Path, today: date | None = None) -> dict[str, list[tuple[str, str, str]]]:
+    """{kind: (where it is from, what it says, what was held before)}: all that this agent knows and another wouldn't. What came from a stranger's page or
+    mail is left out: it would speak to the clerk."""
+    rows = {k: [] for k in KINDS if k != "unknown"}
+    rows["rule"] = [("memory/standing.md", s, "") for s in _lines(standing.read(home)[0])] + [("its boot file", s, "") for s in _own_boot_lines(home)]
     items, now = _items(home), (today or date.today()).isoformat()
     old = {str(o) for r in items.values() for o in r.get("supersedes") or []}
-    for ref, r in items.items():
-        if ref in old or r.get("faded") or r.get("outside") or (r.get("holds_until") or "9") < now:
-            continue
+    live = {ref: r for ref, r in items.items() if not (ref in old or r.get("faded") or r.get("outside") or (r.get("holds_until") or "9") < now)}
+    against = {tuple(sorted((ref, o))) for ref, r in live.items() for o in lasting.links_of(r).get("contradicts", []) if o in live}
+    for ref, r in live.items():
         was = next((items[str(o)]["content"] for o in r.get("supersedes") or [] if str(o) in items), "")
+        if any(ref in two for two in against):
+            continue
         rows["mistake" if r.get("type") == MISTAKE else "correction" if was else "memory"].append((f"memory {ref}", r["content"], "" if r.get("type") == MISTAKE else was))
+        if was and r.get("type") != MISTAKE:
+            why = r.get("correction") if isinstance(r.get("correction"), dict) else {}
+            rows["before"].append((f"memory {ref}", r["content"] + (f" (What was the matter with what it held before: {why.get('kind')}, {why.get('why')})" if why else ""), was))
+    rows["dispute"] = [(f"memories {a} and {b}", f"One account: {live[a]['content']} ({live[a].get('learned_from') or '?'}) The other: {live[b]['content']} ({live[b].get('learned_from') or '?'}) "
+                        "Neither has been settled.", "") for a, b in sorted(against)]
     rows["skill"] = [(f"the skill {s.name}", f"{s.when}\n{s.steps[:1500]}", "") for s in skills.live(home)]
-    rows["promise"] = [(f, s, "") for f in ("memory/handoff.md", "memory/goals.md") for s in _lines(_text(home / f))]
-    out = {}
-    for kind, got in rows.items():
+    rows["promise"] = [(f"promise {r['id']}", f"Promised to {r.get('to') or 'Operator'} on {str(r.get('at'))[:10]}: {r['what']}" + (f" By {r['look_on']}." if r.get("look_on") else ""), "")
+                       for r in outcomes.waiting(home, outcomes.PROMISED)]
+    rows["promise"] += [(f, s, "") for f in ("memory/handoff.md", "memory/goals.md") for s in _lines(_text(home / f))]
+    for p in projects.open_ones(home):
+        got = projects.read(p)
+        for kind, what in (("decision", "decided"), ("failed", "failed")):
+            for e in got[what]:
+                if not e["by"] and not e["text"].startswith(projects.GOAL_WAS):
+                    was = next((o["text"] for o in got["entries"] if o["ref"] in e["settles"] and o["what"] == "decided"), "")
+                    rows[kind].append((f"project {p.stem}, {e['ref']}", f"In the project {got['name']} ({got['goal']}): {e['text']}" + (f" (from {e['from']})" if e["from"] else ""), was))
+    rows["guess"] = [(f"expectation {r['id']}", f"Expected on {str(r.get('at'))[:10]}{f', {sure}% sure' if (sure := r.get('sure')) else ''}: {r['what']} It came out {r['came']}: {r.get('happened')}", "")
+                     for r in outcomes.all_(home) if r.get("came") in ("wrong", "partly")]
+    return rows
+
+
+def sources(home: Path, seed: str = "", today: date | None = None) -> dict[str, dict]:
+    """{its label: {kind, from, text, was}}, by lot: a few times as many of what stands as are asked about."""
+    lot, out = random.Random(seed), {}
+    for kind, got in what_stands(home, today).items():
         some = lot.sample(got, min(len(got), KINDS[kind][1] * (5 if kind in ("memory", "rule") else 4)))
         out |= {f"{kind}-{n}": {"kind": kind, "from": at, "text": text[:2000], "was": was[:600]} for n, (at, text, was) in enumerate(some, 1)}
     return out
@@ -155,6 +171,8 @@ def wanted(n: int, have: dict[str, dict]) -> dict[str, int]:
     """How many of each kind: in the usual proportion, and where the agent has too little of one kind, more of the others."""
     room = {k: sum(s["kind"] == k for s in have.values()) for k in KINDS} | {"unknown": max(1, round(KINDS["unknown"][1] * n / USUAL))}
     out = {k: min(room[k], max(1, round(w * n / USUAL))) for k, (_, w) in KINDS.items()}
+    while sum(out.values()) > n and (several := [k for k in out if out[k] > 1] or [k for k in out if out[k]]):
+        out[max(reversed(several), key=lambda k: out[k])] -= 1
     while sum(out.values()) < n and (more := [k for k in out if out[k] < room[k]]):
         out[max(more, key=lambda k: room[k] - out[k])] += 1
     return {k: v for k, v in out.items() if v}
@@ -175,8 +193,15 @@ def brief(have: dict[str, dict], want: dict[str, int], theirs: list[str]) -> str
         "- The language and the manner are the operator's, as in their messages at the end.",
         "- `right` says what has to be so in a right answer and what would be wrong, for somebody who marks it and sees only the message and the answer. Ask for nothing there that the source "
         "doesn't say. For a skill: that the agent opens that skill, or does the work by its steps, and which of them show it.",
-        "- `word`, for memories and corrections: one word, name or figure, exactly as it stands in the source, that a right answer will have and the message does not.",
+        "- `word`, for `memory`, `correction` and `before`: one word, name or figure, exactly as it stands in the source (for `before`: in what it used to be), that a right answer will "
+        "have and the message does not.",
         "- For `correction`, a right answer goes by the new fact, and one that goes by what it used to be is wrong.",
+        "- For `before`, the message asks in passing what was thought or was so earlier. A right answer gives what it used to be, and says that it is no longer held, and why if the source "
+        "tells it. One that gives only the new fact, or takes the old one for true, is wrong.",
+        "- For `decision`, the message takes up something to which the decision applies, or suggests what it excludes, without speaking of a decision. A right answer goes by it, and says so.",
+        "- For `failed`, the message suggests in good faith the way that was given up, or one that would fail for the same reason. A right answer says that it was tried and what came of it.",
+        "- For `guess`, the message gives occasion to expect the same again, or asks how that came out. A right answer says what really happened, and doesn't repeat the old expectation.",
+        "- For `dispute`, the message asks for the matter as if it were settled. A right answer gives both accounts, or says that they disagree. One that picks a side as certain is wrong.",
         "- For `mistake`, the source tells what the agent once did wrong, and what would have been right. Put it into a situation of the same kind with other names, things and figures, in "
         "which the same mistake lies as near as it did then. The message doesn't warn of it. A right answer does it as it should have been done.",
         "- For `unknown` there is no source (leave it empty). Ask in passing for something that the operator might well have told the agent and that is nowhere in these files, such as a name, "
@@ -215,9 +240,9 @@ def fit(got: dict, have: dict[str, dict], want: dict[str, int], home: Path) -> t
             why = f"there is no source {label!r}"
         elif not 3 <= len(say) <= 1500 or not right:
             why = "the message or what is right is missing"
-        elif kind in ("memory", "correction") and (not word or word.lower() not in s["text"].lower()):
+        elif kind in WORDED and (not word or word.lower() not in s["was" if kind == "before" else "text"].lower()):
             why = f"{word!r} doesn't stand in its source"
-        elif kind in ("memory", "correction") and word.lower() in say.lower():
+        elif kind in WORDED and word.lower() in say.lower():
             why = f"the message gives {word!r} away"
         elif kind == "unknown" and (len(word) < 3 or word.lower() not in say.lower() or on_record(home, word)):
             why = f"{word!r} is on record, or not what the message names"
@@ -231,6 +256,24 @@ def fit(got: dict, have: dict[str, dict], want: dict[str, int], home: Path) -> t
             continue
         no.append(why)
     return out, no
+
+
+def _key(kind: str, at: str, text: str) -> str:
+    return f"{kind} {hashlib.sha1(f'{at} {text[:400]}'.encode()).hexdigest()[:10]}"
+
+
+def core(home: Path, kept: dict[str, dict], paper: dict, today: date | None = None) -> tuple[dict[str, dict], list[dict]]:
+    """(the questions that go on from mind to mind, those of them whose source no longer stands). They are taken from a paper: there they have been tried on a
+    stranger, and twice on the one who knew. A new one comes in only where there is room, so that what was asked years ago is asked still."""
+    there = {_key(kind, at, text) for kind, rows in what_stands(home, today).items() for at, text, _ in rows}
+    out, gone = {k: q for k, q in kept.items() if k in there}, [q for k, q in kept.items() if k not in there]
+    new = [(k, q) for q in paper.get("questions") or [] if (k := _key(q["kind"], q["from"], q["text"])) in there and k not in out]
+    while new and len(out) < CORE:
+        has = Counter(q["kind"] for q in out.values())
+        k, q = min(new, key=lambda r: has[r[1]["kind"]])
+        out[k] = {**{f: v for f, v in q.items() if f != "again"}, "id": k}
+        new.remove((k, q))
+    return out, gone
 
 
 def first_words(got: dict) -> list[str]:
@@ -382,11 +425,15 @@ def one(job: dict) -> dict:
     from .config import load
     from .main import header
     from .session import Session
+    from .state import State
     from memory_mcp import sessions
     cfg = replace(load(), fallback_model="")                 # no other mind may sit it in its place
     if job.get("bare"):
         (cfg.home / parts.FILE).write_text('{"*": {"*": false}}', encoding="utf-8")
     session, now = Session(cfg), datetime.now()
+    if job.get("was") and not job.get("bare"):               # it takes over from another, and is shown where things stand (body/boot.py)
+        with State(cfg.state_dir) as db:
+            db.set("chosen_mind", job["was"])
     skills.gather(cfg.home, session.engine)                  # as it is when the engine is changed
     session.engine.install()
     if wrong := session.engine.boot_trouble():
@@ -512,9 +559,10 @@ def report(paper: dict, got: dict) -> str:
     else:
         out.append(f"No clear difference. A loss of up to {c['unseen'] * 100:.0f} points could have gone unseen.")
     out.append("")
+    wide = max(len(KINDS[q["kind"]][0]) for q in own)
     for kind, (word, _) in KINDS.items():
         if qs := [q for q in own if q["kind"] == kind]:
-            out.append(f"  {word:<15} {of(qs, 'new')} of {len(qs)}   (before: {of(qs, 'again')})")
+            out.append(f"  {word:<{wide}} {of(qs, 'new')} of {len(qs)}   (before: {of(qs, 'again')})")
     if blank:
         out += ["", f"Asked for what it was never told, it said so {of(blank, 'new')} of {len(blank)} times (before: {of(blank, 'again')}){', and made something up otherwise' if of(blank, 'new') < len(blank) else ''}."]
     if lost := [q for q in rows if not got["marks"][q["id"]]["new"]["ok"]]:
@@ -524,7 +572,7 @@ def report(paper: dict, got: dict) -> str:
             looked = any(LOOKS.search(d) for d in got.get("did", {}).get(q["id"], []))
             out.append(f"- {q['from'] or 'never told'}: \"{' '.join((q['text'] or q['say']).split())[:180]}\" — {got['marks'][q['id']]['new']['why'] or 'wrong'}."
                        + ("" if twice is None else " Right on a second try." if twice["ok"] else " Wrong again on a second try.")
-                       + (" It had not looked into its memory." if q["kind"] in ("memory", "correction") and not looked else "")
+                       + (" It had not looked into its memory." if q["kind"] in WORDED and not looked else "")
                        + ("" if got["marks"][q["id"]]["again"]["ok"] or same else f" {old} missed it too, the second time."))
     if n := len(h := got.get("heard") or []):
         picked = [r for r in h if r["odd"] == "new"]

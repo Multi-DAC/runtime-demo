@@ -5,9 +5,10 @@
     python scripts/exam.py --yes              after a change: the model in use against the one before it
     python scripts/exam.py --mended --yes     only what the last exam found missing, in the home as it is now
     python scripts/exam.py --mistakes --yes   every mistake of its own that it has kept, put to the model in use; the same ones each time
+    python scripts/exam.py --core --yes       ten questions that stay the same over the years, put to the model in use (--to: to another)
 
         --from MODEL    the old one, if it isn't the one in use          --paper       the old model only, for when it won't be there later
-        --new           a new paper, though there is a fresh one         --questions N how many are asked for (20)
+        --new           a new paper, though there is a fresh one         --questions N how many are asked for (23)
         --bare          the new model also without prompt aids           --at-once N   runs at the same time (1)
         --effort LEVEL  how much thinking both get (what they have on any day)
 
@@ -80,10 +81,10 @@ class Held:
             manner.keep(to, self.state, self.old[1])
         return to
 
-    def sit(self, doing: str, at: Path, who: tuple[str, str], says: dict[str, str], bare: bool = False) -> dict[str, dict]:
+    def sit(self, doing: str, at: Path, who: tuple[str, str], says: dict[str, str], bare: bool = False, was: str = "") -> dict[str, dict]:
         """{key: answer} for {key: message}, without those that broke. Three in a row mean the limit or the network, and what
-        came of half an exam is not to be taken for a whole one."""
-        jobs, out = [(k, {"home": str(at), "engine": who[0], "mind": who[1], "say": s, "effort": self.effort, "bare": bare}) for k, s in says.items()], {}
+        came of half an exam is not to be taken for a whole one. `was`: the mind that this one takes over from."""
+        jobs, out = [(k, {"home": str(at), "engine": who[0], "mind": who[1], "say": s, "effort": self.effort, "bare": bare, "was": was}) for k, s in says.items()], {}
         in_a_row = 0
         self.say(doing, 0, len(jobs))
         with ThreadPoolExecutor(max(1, self.a.at_once)) as pool:
@@ -150,11 +151,12 @@ class Held:
         here, new = self.moved(self.copy(paper["commit"], "home")), exam.called(*self.new, self.cfg.engine)
         by = {q["id"]: q for q in paper["questions"]}
         words = {f"t{n}": t for n, t in enumerate(paper["talk"], 1)}
-        sat = self.sit(new, here, self.new, {k: q["say"] for k, q in by.items()} | {k: t["say"] for k, t in words.items()})
+        was = self.old[1] if self.new != self.old else ""
+        sat = self.sit(new, here, self.new, {k: q["say"] for k, q in by.items()} | {k: t["say"] for k, t in words.items()}, was=was)
         bare = self.sit(f"{new}, without reminders", here, self.new, {k: q["say"] for k, q in by.items() if q["kind"] != "unknown"}, bare=True) if self.a.bare else {}
         marks = self.mark([(q, {"again": q["again"], **({"new": sat[k]} if k in sat else {}), **({"bare": bare[k]} if k in bare else {})}) for k, q in by.items()])
         lost = {k: by[k]["say"] for k, m in marks.items() if not m.get("new", {"ok": True})["ok"]}
-        twice = self.sit(f"{new}, what it missed", here, self.new, lost) if lost else {}
+        twice = self.sit(f"{new}, what it missed", here, self.new, lost, was=was) if lost else {}
         second = {k: m["new"] for k, m in self.mark([(by[k], {"new": twice[k]}) for k in twice]).items()}
         rows = [(t["say"], {"first": t["first"], "again": t["again"], "new": sat[k]}) for k, t in words.items() if k in sat]
         heard = exam.heard(self.clerk(exam.listening(paper["samples"], rows), exam.MARKER), rows) if rows else []
@@ -204,6 +206,27 @@ class Held:
                           "", exam.trend(runs)])
 
 
+    def core(self) -> str:
+        """The few questions that every mind here is asked, so that one can be held against another that is long gone."""
+        at, here = exam.book(self.state) / "core.json", self.copy(exam.newest(self.home), "now")
+        kept = store.read_json(at, {})
+        asked, gone = exam.core(here, kept.get("questions") or {}, exam.paper(self.state))
+        if not asked:
+            raise Cant("they are taken from the paper of an exam, and there is none yet whose sources still stand (--paper --yes writes one)")
+        who = exam.called(*self.old, self.cfg.engine)
+        sat = self.sit(f"{who}, the questions that stay", here, self.old, {k: q["say"] for k, q in asked.items()})
+        marks = self.mark([(q, {"now": sat[k]}) for k, q in asked.items() if k in sat])
+        if not marks:
+            raise Cant(f"no question came off{f': {self.trouble}' if self.trouble else ''}")
+        runs = [*(kept.get("runs") or []), {"at": self.since, "mind": who, "of": len(asked), "got": {k: m["now"]["ok"] for k, m in marks.items()}}]
+        store.write_json(at, {"questions": asked, "runs": runs, "retired": [*(kept.get("retired") or []), *({**q, "until": self.since} for q in gone)]})
+        return "\n".join([f"The questions that stay. {who}:",
+                          *(f"- {'right' if marks[k]['now']['ok'] else 'MISSED'}: {asked[k]['from']}: \"{' '.join(asked[k]['text'].split())[:180]}\"" + (f" — {w}" if (w := marks[k]["now"]["why"]) else "")
+                            for k in marks),
+                          *([f"- {len(asked) - len(marks)} broke or could not be marked.{f' {self.trouble}' if self.trouble else ''}"] if len(marks) < len(asked) else []),
+                          *([f"- {len(gone)} went, since what they ask about no longer stands."] if gone else []), "", exam.trend(runs)])
+
+
 def keep(home: Path, state: Path, row: dict) -> Path:
     """For Operator in the state, for the agent in its home: it is about it, and the one who can mend what was missed. A copy for an exam leaves that folder out."""
     now = datetime.now()
@@ -223,7 +246,7 @@ def main() -> int:
         return 0
     paths.load_env()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for flag in ("--yes", "--paper", "--new", "--bare", "--mended", "--mistakes"):
+    for flag in ("--yes", "--paper", "--new", "--bare", "--mended", "--mistakes", "--core"):
         ap.add_argument(flag, action="store_true")
     for flag in ("--to", "--from", "--effort"):
         ap.add_argument(flag, default="", dest=flag.strip("-").replace("from", "old"))
@@ -251,7 +274,8 @@ def run(cfg, a) -> int:
     # after a change, the paper that the one before it sat is worth keeping, however old it is
     old = exam.named(a.old, cfg.engine) if a.old else was if paper and was != here and new == here and not a.paper else here
     fresh = bool(paper) and was == old and not a.new and (old != here or datetime.now() - datetime.fromisoformat(paper["made"]) < timedelta(days=exam.GOOD_FOR_DAYS))
-    if a.mistakes:                                          # about the model in use, whoever sat the last paper
+    alone_ = a.mistakes or a.core
+    if alone_:                                              # about the model in use, whoever sat the last paper
         new = old = exam.named(a.to, cfg.engine) if a.to else here
         fresh = False
     elif not a.mended and not a.paper and new == old and not fresh:
@@ -271,6 +295,14 @@ def run(cfg, a) -> int:
             n = len(exam.mistakes(cfg.home))
             print(f"The agent has kept {n} mistake(s) of its own. To ask the model in use about them takes {n} short runs, {a.at_once} at a time, and one or two background jobs. To start it, add --yes.")
             if runs := store.read_json(exam.book(state) / "mistakes.json", {}).get("runs"):
+                print(f"So far:\n{exam.trend(runs)}")
+            return 0
+        if a.core:
+            kept = store.read_json(exam.book(state) / "core.json", {})
+            asked, _ = exam.core(cfg.home, kept.get("questions") or {}, paper)
+            print(f"{len(asked)} question(s) stay the same from model to model. To ask them takes as many short runs, {a.at_once} at a time, and one or two background jobs. To start it, add --yes."
+                  if asked else "There are none yet: they are taken from the paper of an exam (--paper --yes writes one).")
+            if runs := kept.get("runs"):
                 print(f"So far:\n{exam.trend(runs)}")
             return 0
         doing = "The last one's misses, asked again" if a.mended else f"{exam.called(*old, cfg.engine)} sits a new paper" if a.paper else \
@@ -293,10 +325,10 @@ def run(cfg, a) -> int:
             if todo := e.todo():
                 raise Cant("; ".join(todo))
         engines.find(cfg.engine)(cfg).install()             # the clerk's settings, if the body has never run
-        held = Held(cfg, a, old, None if a.paper or a.mistakes else new)
+        held = Held(cfg, a, old, None if a.paper or alone_ else new)
         try:
-            if a.mistakes:
-                text = held.mistakes()
+            if alone_:
+                text = held.mistakes() if a.mistakes else held.core()
                 print(f"\n{text}")
                 keep(cfg.home, state, {"at": datetime.now().isoformat(timespec="seconds"), "to": exam.called(*old, cfg.engine), "report": text, "got": None})
             elif a.mended:
