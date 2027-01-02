@@ -188,6 +188,39 @@ def test_who_sits_it_can_write_to_nobody_and_no_other_mind_takes_its_place():
     assert seen["AGENT_REHEARSAL"] == str(h) and seen["AGENT_HOME"] != str(h)
 
 
+def test_nothing_is_kept_of_a_sitting_in_the_programs_own_folders_either():
+    """Claude Code names a record after the home's path and writes a hyphen for every _ in it, so the name can't be looked for there as it is."""
+    from body.engines.claude_code import ClaudeCode
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(Path, "home", lambda: Path(tmp).resolve()):
+        kept = Path(tmp).resolve() / ".claude"
+        for how in ("fine", "broke"):
+            for broken in (subprocess.TimeoutExpired("x", 1), None):
+                seen = []
+
+                def run(args, **k):
+                    at = ClaudeCode._project(Path(k["env"]["AGENT_HOME"]))
+                    _write(at / "s1.jsonl", "{}\n")
+                    _write(at / "memory" / "x.md", "x")
+                    _write(kept / "file-history" / "s1" / "a@v1", "x")
+                    _write(kept / "projects" / "another" / "s2.jsonl", "{}\n")
+                    _write(kept / "file-history" / "s2" / "a@v1", "x")
+                    seen.append(at)
+                    if broken:
+                        raise broken
+                    return mock.Mock(returncode=how == "broke", stdout='{"said": "x"}', stderr="it broke")
+                with mock.patch.object(exam.subprocess, "run", run), mock.patch.object(exam.shutil, "copytree"), \
+                        mock.patch.object(exam.tempfile, "mkdtemp", lambda prefix: str(_made(Path(tmp) / f"{prefix}_a_b"))):
+                    exam.sit({"home": "x", "engine": "claude_code", "mind": "m", "say": "x"})
+                assert "--a-b-home" in seen[0].name and not seen[0].exists() and not (kept / "file-history" / "s1").exists()
+                assert (kept / "projects" / "another" / "s2.jsonl").exists() and (kept / "file-history" / "s2").exists()
+                assert not (Path(tmp) / "exam-_a_b").exists()
+
+
+def _made(d: Path) -> Path:
+    d.mkdir()
+    return d
+
+
 def test_a_mind_is_named_with_its_program_or_without():
     assert exam.named("agy:gemini-9", "claude_code") == ("agy", "gemini-9") and exam.named("opus", "claude_code")[1].startswith("claude-opus")
     assert exam.named("qwen3:32b", "direct") == ("direct", "qwen3:32b")                # a colon in the name of a model is no program

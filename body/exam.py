@@ -282,6 +282,14 @@ def apart(root: Path) -> dict[str, str]:
             "AGENT_ARCHIVE": str(root / "archive"), "AGENT_POSTBOX": str(root / "post"), "AGENT_CHANNELS": "none", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
 
 
+def gone(root: Path, engine: str) -> None:
+    """Take such a folder away, and with it what the program has written down elsewhere of the sessions in it. This is for whoever made
+    it to call, since a run that broke or took too long can't."""
+    if engine in engines.NAMES:
+        engines.find(engine).forget(root / "home")
+    shutil.rmtree(root, ignore_errors=True)
+
+
 def furnish(there: Path, home: Path) -> str:
     """Build the search index of a copy, once for all who sit in it. Returns what went wrong, or ""."""
     for f in (home / "index").rglob("embeddings-*"):       # what each text means is worked out already
@@ -324,7 +332,7 @@ def sit(job: dict) -> dict:
     except (subprocess.TimeoutExpired, OSError, ValueError, IndexError, shutil.Error) as e:
         return {"broke": str(e)[:300]}
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        gone(root, job["engine"])
 
 
 def one(job: dict) -> dict:
@@ -345,14 +353,9 @@ def one(job: dict) -> dict:
     if wrong := session.engine.boot_trouble():
         raise SystemExit(wrong)
     daylog.append("Operator", job["say"], now)
-    try:
-        res = session.breathe(f"{header(now, 'a message from Operator')}\n\n{REHEARSAL}\n\n{job['say']}{session.bearing(job['say'])}", kind="conversation", label="exam",
-                              effort=job.get("effort") or None, timeout=STEP_S, model=job["mind"] or None)
-        did = [t[:200] for d in sessions.days_with_transcripts() for _, who, t in sessions.entries_for_day(d) if who.startswith("tool")]
-    finally:
-        record = session.engine.transcript_dir(cfg.home)
-        if record and cfg.home.parent.name in record.name:          # the CLI's record of a home that is gone in a moment
-            shutil.rmtree(record, ignore_errors=True)
+    res = session.breathe(f"{header(now, 'a message from Operator')}\n\n{REHEARSAL}\n\n{job['say']}{session.bearing(job['say'])}", kind="conversation", label="exam",
+                          effort=job.get("effort") or None, timeout=STEP_S, model=job["mind"] or None)
+    did = [t[:200] for d in sessions.days_with_transcripts() for _, who, t in sessions.entries_for_day(d) if who.startswith("tool")]
     return {"said": res.text.strip()[:4000], "did": did[:30], "tokens": sum(int(res.usage.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "output_tokens"))}
 
 

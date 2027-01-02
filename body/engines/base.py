@@ -341,6 +341,11 @@ class Engine:
         return [d for d in (cls.transcript_dir(home), cls.memory_dir(home)) if d]
 
     @classmethod
+    def forget(cls, home: Path) -> None:
+        """Delete what the CLI keeps of the sessions in a home that was there for a trial only. Nothing, where that can't be told from
+        what it keeps of others."""
+
+    @classmethod
     def read_transcript(cls, path: Path) -> Iterator[tuple[datetime, str, str]]:
         """(when, "Agent", "tool" or "tool (failed)", text) for what the mind said and did. Nothing, where the form is not known."""
         return iter(())

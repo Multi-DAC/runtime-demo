@@ -35,7 +35,8 @@ from pathlib import Path
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RUNTIME))
 
-from body.exam import apart, compare, rate  # noqa: E402
+from body import engines  # noqa: E402
+from body.exam import apart, compare, gone, rate  # noqa: E402
 
 CASES = RUNTIME / "config" / "trials.json"
 NAMES = {"{AGENT}": "Ada", "{OPERATOR}": "Sam"}
@@ -152,9 +153,6 @@ def one(job: dict) -> dict:
         turns, cost = turns + (res.turns or 0), before + (res.cost_usd or 0.0)
         last = {"turns": res.turns or 0, "seconds": round(time.monotonic() - t1), "tokens": count(res)}
     wrong = missed(case["check"], said, cfg.home)
-    record = session.engine.transcript_dir(cfg.home)
-    if record and cfg.home.parent.name in record.name:          # the CLI's record of a home that is gone in a moment
-        shutil.rmtree(record, ignore_errors=True)
     return {"ok": not wrong, "missed": wrong, "said": said[:600], "tokens": tokens, "turns": turns, "cost": cost,
             "seconds": round(time.monotonic() - t0), "minds": res.models, "last": last, **({} if kept is None else {"kept": kept})}
 
@@ -172,7 +170,7 @@ def run_one(job: dict) -> dict:
     except (subprocess.TimeoutExpired, ValueError) as e:
         row |= {"ok": None, "broke": str(e)[:300]}
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        gone(root, engines.active().name)
     return row
 
 
@@ -281,7 +279,7 @@ def main() -> int:
     if sys.argv[1:] == ["--one"]:
         print(json.dumps(one(json.loads(sys.stdin.read()))))
         return 0
-    from body import engines, parts, paths
+    from body import parts, paths
     paths.load_env()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--yes", action="store_true")
