@@ -8,7 +8,8 @@ flowchart LR
     inbox --> ctx["Context<br/>your rules, today,<br/>related memories"]
     ctx --> run["Model run"]
     run --> reply["Reply"]
-    reply --> log[("Log, commit,<br/>push")]
+    reply --> log["Log"]
+    log --> git["Commit<br/>and push"]
     run <-->|each tool call| guard{"Guard"}
 ```
 
