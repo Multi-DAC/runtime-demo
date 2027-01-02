@@ -76,8 +76,10 @@ def note(home: Path, name: str, what: str, text: str, now: datetime | None = Non
         store.put(f, _put_in(body, what, line) if what != "closed" else f"{body.rstrip()}\n\nClosed {now:%Y-%m-%d}: {said}\n")
         if what == "closed":
             old.parent.mkdir(parents=True, exist_ok=True)
+            if old.exists():                            # somebody has made the open one by hand, beside a closed one of that name
+                old = old.with_name(f"{at}-{now:%Y%m%d-%H%M%S}.md")
             f.replace(old)
-            return f"{at} is closed; its record is in {CLOSED.as_posix()}/{at}.md. If some of it will come back in other work, keep that as a skill or a memory."
+            return f"{at} is closed; its record is in {CLOSED.as_posix()}/{old.name}. If some of it will come back in other work, keep that as a skill or a memory."
     return f"Written down in {FOLDER.as_posix()}/{at}.md" + (", which begins with this." if new else ".")
 
 

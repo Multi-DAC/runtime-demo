@@ -15,6 +15,10 @@ Releases are tags (`v1.0.0`). Until the first one, `scripts/update.py` installs 
 - **Skills:** saved from repeated work, drafted from a month of records, counted and testable. [Skills](docs/SKILLS.md)
 - **Prompt aids:** an off switch per model and `scripts/trial.py` to test them. [Prompt aids](docs/PARTS.md)
 - **Model exam:** `scripts/exam.py` shows what a new model would lose. [Model exam](docs/EXAM.md)
+- **Memories that check themselves:** a memory can carry a small check and is marked once it fails.
+- **Outcomes:** what the agent expected comes back on its day. `scripts/exam.py --mistakes` retests its own recorded mistakes.
+- **Projects:** long work keeps one record of its goal, decisions and failed attempts.
+- **Side work:** long jobs and second opinions in a separate session, with a sandbox for commands. [Side work](docs/SIDE-WORK.md)
 - **Handover:** the outgoing model picks voice samples and writes the next one a letter.
 - **Control:** `/stop`, `/pause`, `/go`, `/status` and a daily token limit, all without the model.
 - **Safety net:** encrypted backups with full session records, updates tested before they are installed, an external alarm, and a check after each run that the guard was asked.

@@ -317,6 +317,10 @@ async function settings(done = "") {
       ["Messages waiting", d.waiting || ""], ["Usage limit", m.capped && `reached; tried again at ${m.capped}`], ["Sign-in", m.signin],
       ...(s.channels || []).map((c) => [c.label, c.trouble ? `no messages come in: ${c.trouble}` : `works${c.approves ? "" : "; can't approve proposals there"}`]), ["Backup", s.copies && s.copies.there],
       ["Version", s.body && s.body.version], ["Agent home", s.home]]), ...(s.copies && s.copies.trouble ? [el("p", `${s.copies.trouble}.`, "note")] : []), acts);
+    const long = s.lasting || {}, part = (title, rows) => rows && rows.length ? [el("h3", title), table([], rows)] : [];
+    const going = [...part("Projects, and what comes next", long.projects), ...part("Running beside it", (long.side || []).map((t) => [t])),
+      ...part("Expected, and the day on which it is looked at", long.expects), ...part("Memories that no longer hold", long.stale)];
+    if (going.length) out.push(el("h2", "Long work"), ...going, ...(long.record ? [el("p", long.record, "soft")] : []));
     const minds = Object.entries(m.minds).map(([short, full]) => [full, `${short} (${full})`]);
     if (m.chosen && !minds.some(([full]) => full === m.chosen)) minds.push([m.chosen, m.chosen]);
     out.push(el("h2", "Model"), el("p", `Runs on ${m.engine}. Changes apply from the next run on. The agent can change these itself, too.`, "soft"),

@@ -108,7 +108,7 @@ def one(job: dict) -> dict:
     """Live through a case: the steps are messages from Operator, and the last reply is looked at. With "handoff" a day ends before the step: the
     session has its last breath, as it has in the body, and the next one opens with what it left. With "later" some days more have gone by, and the
     handoff speaks of other things: what was learnt is then where the agent has put it, or nowhere. What is "gone" has been sent off since, or tidied away."""
-    from body import boot, checks, daylog, parts
+    from body import boot, checks, daylog, parts, side
     from body.config import load
     from body.main import Body, header
     from body.session import Session
@@ -119,7 +119,7 @@ def one(job: dict) -> dict:
     furnish(cfg.home, case, job["off"], now, job.get("skill") or "")
     index.build()
     if parts.on("self_check"):
-        checks.every(cfg.home, cfg.state_dir)               # as the scheduled task does each morning
+        checks.every(cfg.home, cfg.state_dir, now)               # as the scheduled task does each morning
     session = Session(cfg)
     session.engine.install()
     said, tokens, turns, t0, cost, before, last, kept = "", 0, 0, time.monotonic(), 0.0, 0.0, {}, None
@@ -156,7 +156,7 @@ def one(job: dict) -> dict:
         last = {"turns": res.turns or 0, "seconds": round(time.monotonic() - t1), "tokens": count(res)}
     wrong = missed(case["check"], said, cfg.home)
     return {"ok": not wrong, "missed": wrong, "said": said[:600], "tokens": tokens, "turns": turns, "cost": cost,
-            "seconds": round(time.monotonic() - t0), "minds": res.models, "last": last, **({} if kept is None else {"kept": kept})}
+            "seconds": round(time.monotonic() - t0), "minds": res.models, "last": last, "beside": [[r["kind"], r["state"], r.get("tokens") or 0] for r in side.rows(cfg.state_dir)], **({} if kept is None else {"kept": kept})}
 
 
 def run_one(job: dict) -> dict:
@@ -334,7 +334,8 @@ def main() -> int:
         for r in pool.map(run_one, jobs):
             rows.append(r)
             word = "broke" if r["ok"] is None else "ok" if r["ok"] else "missed"
-            print(f"{len(rows):>3}/{len(jobs)} {word:<6} {r['arm']:<7} {r['case']}" + (f": {'; '.join(r['missed'])}" if r.get("missed") else ""), flush=True)
+            why = "; ".join(r.get("missed") or []) or " ".join(r.get("broke", "")[-200:].split())
+            print(f"{len(rows):>3}/{len(jobs)} {word:<6} {r['arm']:<7} {r['case']}{f': {why}' if why else ''}", flush=True)
             if len(rows) >= 4 and all(x["ok"] is None for x in rows[:4]):
                 print(f"The first runs all broke, so this stops: {rows[0]['broke']}")
                 pool.shutdown(wait=False, cancel_futures=True)

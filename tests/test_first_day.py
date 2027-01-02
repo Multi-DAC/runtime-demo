@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import here  # noqa: E402, F401
 import test_setup  # noqa: E402
-from body import boot, habits, main, overview, parts, paths, scheduler, settings, skills, store  # noqa: E402
+from body import boot, habits, main, outcomes, overview, parts, paths, projects, scheduler, settings, skills, store  # noqa: E402
 from body.state import State  # noqa: E402
 from test_channels import _page, _sign_in  # noqa: E402
 
@@ -162,6 +162,11 @@ def test_how_it_is_and_what_can_be_set_stands_on_the_page():
         got = web.get("/api/state", headers=me).json()
         assert got["name"] == "Robin" and "unread" not in got and got["mind"]["minds"] and got["day"]["limit"] == "0" and len(got["lately"]) == 1, got
         assert got["channels"] == [{"label": "Local page", "trouble": "the port is taken", "approves": True}] and all(p["on"] for p in got["parts"]["rows"])
+        assert got["lasting"] == {"projects": [], "side": [], "expects": [], "record": "", "stale": []}
+        projects.note(home, "The Kiln", "goal", "No cracks.")
+        outcomes.expect(home, "The roof stays dry.", "+30d", 80)
+        row = web.get("/api/state", headers=me).json()["lasting"]
+        assert row["projects"] == [["The Kiln", "No cracks."]] and row["expects"][0][1] == "The roof stays dry."
         assert put("mind", "fable").status_code == 200 and "fable" in settings.chosen(c.state_dir, "model")["model"] and "fable" in parts.mind()
         assert put("effort", "low").status_code == 200 and put("limit", "2M").status_code == 200 and put("part", "off", "timeline").status_code == 200
         got = web.get("/api/state", headers=me).json()

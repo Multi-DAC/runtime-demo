@@ -331,6 +331,20 @@ def test_a_clerk_has_neither_shell_nor_name():
         assert not list((s.state_dir / "direct-sessions").glob("*")) if (s.state_dir / "direct-sessions").exists() else True
 
 
+def test_a_session_in_a_room_has_the_one_tool_server_it_was_given():
+    from here import RUNTIME
+    with _body({"calls": [("mcp__room__run", {"command": "echo hi"}), ("mcp__agent__body_status", {})]}, {"text": "done"}) as s:
+        servers = {"room": {"command": sys.executable, "args": [str(RUNTIME / "body" / "room_tools.py")]}}
+        for room, ran in (("room+work+commands", True), ("room+work", False)):
+            s.fake.todo[:] = [{"calls": [("mcp__room__run", {"command": "echo hi"}), ("mcp__agent__body_status", {})]}, {"text": "done"}]
+            s.fake.asked.clear()
+            with mock.patch.dict(os.environ, {"AGENT_ROOM": room, "AGENT_SANDBOX": "none"}):
+                r = s.engine.clerk("do it", "You are a worker.", mind="big", effort="low", tools="Read,mcp__room__run", max_turns=5, timeout=60, servers=servers)
+            assert r.text == "done" and {t["function"]["name"] for t in s.fake.asked[0]["tools"]} == {"Read", "mcp__room__run"}
+            said = _results(s.fake.asked[1])
+            assert ("nothing here that could keep" in said[0]) is ran and ("BLOCKED" in said[0]) is not ran and "no tool called" in said[1], said
+
+
 def test_a_mind_that_is_given_too_little_room_is_not_started():
     with _body({"text": "x"}, provider="ollama", models=[{"id": "big"}],
                extra={"/api/ps": {"models": [{"name": "big", "context_length": 4096}]}, "/api/generate": {"done": True}}) as s:

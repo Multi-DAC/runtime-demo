@@ -12,6 +12,8 @@ Times are local, text is UTF-8. Paths are relative to the agent home (`AGENT_HOM
 | `memory/handoff.md` | Note to the next session. Old ones go to `memory/archive/` | Agent |
 | `memory/YYYY-MM-DD.md` | [Daily log](#daily-log) | Runtime |
 | `memory/items/<id>.json` | [A memory](#memory) | Agent |
+| `memory/projects/<name>.md` | [A project](#project). Closed ones go to `memory/projects/closed/` | Agent |
+| `memory/outcomes/<id>.json` | [What the agent expected](#outcome), and what happened | Agent |
 | `identity/voice.md`, `identity/letters/` | [Voice samples](#voice-samples-identityvoicemd) and [letters](#letters-identityletters) | Outgoing model |
 | `.claude/skills/<name>/` or `.agents/skills/<name>/` | [A skill](#skill) | Agent |
 | `drives.json` | [Scheduled tasks](#scheduled-task) | Agent |
@@ -46,6 +48,7 @@ Append-only. An entry starts with `**HH:MM:SS** — speaker: text`, and lines wi
   "said": {"words": "they close at four on fridays", "at": "2026-10-14T13:03:22"},
   "outside": true,
   "holds_until": "2027-06-30",
+  "check": "has work/harbor.md :: close at four",
   "created": "2026-10-14T13:05:10.120000",
   "supersedes": ["itm_0469ed"],
   "feeling": null
@@ -58,10 +61,46 @@ Append-only. An entry starts with `**HH:MM:SS** — speaker: text`, and lines wi
 | `said` | Your exact sentence, added by the runtime after finding it in your messages |
 | `outside` | Came from somewhere a stranger could have written. Never recalled unprompted |
 | `holds_until` | Last day it is expected to be true |
+| `check` | How to see that it still holds: see [checks](#checks). `sum` is the checksum for `same` |
 | `supersedes` | Memories it corrects. They stay, labeled, and `as_of` searches still find them |
 | `faded`, `faded_at`, `faded_reason` | Let go. Hidden from default search, not deleted |
 
 Only you can erase words, with `scripts/erase.py` or on the page. `memory/item-questions/<id>.json` may hold questions the memory answers; they are searched but never shown.
+
+### Checks
+
+| Check | Holds while |
+|---|---|
+| `exists PATH`, `gone PATH` | The file or folder is there, or isn't |
+| `has PATH :: TEXT`, `lacks PATH :: TEXT` | The file contains the text, or doesn't. Case and spacing don't matter |
+| `same PATH` | The file is unchanged |
+| `newer PATH :: 2d` | The file, or the newest in the folder, is at most that old (`h` for hours) |
+| `run tools/checks/x.py` | The agent's own script exits with 0. 1 means the memory no longer holds |
+
+Checks run every morning and when a memory is shown. They only read, except what the agent's own script does. A check that can't be made proves nothing. A failed one marks the memory; only a correction changes it.
+
+## Project
+
+```markdown
+# The kiln
+Goal: Bowls come out without cracks.
+Next: Press the foot of each bowl, then fire eight.
+
+## Tried, and did not work
+- 2026-12-14 18:20: Half the speed, 75 degrees an hour: three of eight cracked.
+```
+
+Entries are added and never rewritten. The sections are `Decided`, `Tried, and did not work`, `Open questions` and `Done`; your own sections are left alone. A session opens with the newest entries of each project touched in the last 30 days.
+
+## Outcome
+
+```json
+{"id": "out_5f21c0", "at": "2026-12-14T18:20", "what": "The roof stays dry through the winter.",
+ "why": "the beams are new", "sure": 80, "look_on": "2027-03-01",
+ "came": "wrong", "happened": "Water came in by the chimney", "settled": "2027-03-01T09:10"}
+```
+
+`sure` is a percentage from 50 to 100. `came` is `right`, `partly`, `wrong` or `never known`, and missing until then.
 
 ## Voice samples: `identity/voice.md`
 
@@ -162,7 +201,9 @@ Approvals count in `state/approvals.json`, not in the proposal, which the agent 
 | `memory/imported/<name>/` | Notes and chats from other assistants, searchable but marked as imported |
 | `memory/auto-memory/` | A copy of the model program's own memory |
 | `state/body.db` | Every message in full, runs and usage |
-| `state/exams/` | The latest exam with every answer |
+| `state/exams/` | The latest exam with every answer, and how each of the agent's own mistakes did over time |
+| `state/side/` | [Side jobs and second looks](SIDE-WORK.md), running and ended |
+| `state/checks.json` | When each memory's check last held |
 | `state/records.json`, `state/sealed.json` | Progress of the morning check, and which session files are in which backup |
 | `index/` | The search index. Safe to delete |
 

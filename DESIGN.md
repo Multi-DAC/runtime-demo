@@ -45,8 +45,15 @@ Every message and scheduled task takes this path, one at a time.
 - **Unprompted recall** attaches up to three memories that share rare words with your message. It takes milliseconds and no model. Corrected or outside memories never come this way.
 - **Provenance** is required. Quotes of you are checked against your real messages, and outside text stays marked.
 - **Corrections supersede.** The old memory stays, labeled, and `as_of` searches still see it.
+- **Checks.** A memory can say how to see that it still holds: a file that exists, a line in it. Checks run each morning and whenever the memory is shown. [Formats](docs/FORMATS.md#checks)
+- **Outcomes.** What the agent expects can come back on a set day with the question what happened. Mistakes it records become permanent questions in the [exam](docs/EXAM.md#the-agents-own-mistakes).
+- **Projects.** Work that takes weeks has one file with its goal, decisions and failed attempts. New and compacted sessions open with the short version.
 - **Nightly**, each day becomes a digest and a summary. Missed days are caught up.
 - **Every morning**, messages, session records and memory files are checked against each other. Anything missing is reported once.
+
+## Side work
+
+Long work and second opinions go to a separate session with copies of the named files and nothing else. The agent keeps answering meanwhile and is woken with a report. Commands run only inside a real sandbox. [Side work](docs/SIDE-WORK.md)
 
 ## Changing the runtime
 
@@ -105,6 +112,8 @@ The code and the agent's own files have their own terms. The docs, the setup and
 | `body/shell.py`, `removal.py`, `protect.py`, `hooks/` | The guard |
 | `body/secrets.py`, `sync.py`, `backup.py`, `records.py` | Secret scan, git sync, backups, morning check |
 | `body/skills.py`, `habits.py`, `parts.py`, `exam.py`, `manner.py` | Skills, prompt aids, model exam, handover |
+| `body/checks.py`, `outcomes.py`, `projects.py` | Memories that check themselves, expectations, long work |
+| `body/side.py`, `sandbox.py`, `room_tools.py` | Side jobs, second looks and the sandbox for commands |
 | `memory_mcp/` | MCP server and memory index |
 | `scripts/` | Everything you run by hand |
 | `tests/` | Unit tests, plus `benchmark_recall.py` |

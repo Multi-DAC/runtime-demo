@@ -32,7 +32,7 @@ def name(home: Path) -> str:
 def look(state: Path, home: Path) -> dict:
     """Everything at once; each piece by itself, so that one that can't be read doesn't hide the others."""
     out, now = {"name": name(home), "home": str(home), "words": WORDS}, datetime.now()
-    for key, piece in (("mind", _mind), ("day", _day), ("channels", _channels), ("parts", _parts), ("lately", _lately), ("body", _body), ("copies", _copies)):
+    for key, piece in (("mind", _mind), ("day", _day), ("channels", _channels), ("parts", _parts), ("lately", _lately), ("body", _body), ("copies", _copies), ("lasting", _lasting)):
         try:
             out[key] = piece(state, now)
         except Exception as e:  # noqa: BLE001
@@ -86,6 +86,17 @@ def _lately(state: Path, now: datetime) -> list[str]:
 def _copies(state: Path, now: datetime) -> dict:
     from .records import copies
     return copies(paths.home(), now)
+
+
+def _lasting(state: Path, now: datetime) -> dict:
+    """What goes on for longer than a day: projects, work beside the agent's own, what it expects, and memories that no longer hold."""
+    from . import checks, outcomes, projects, side
+    home, open_ = paths.home(), []
+    for p in projects.open_ones(home):
+        got = projects.read(p)
+        open_.append([got["name"], got["next"] or got["goal"]])
+    return {"projects": open_, "side": side.in_words(state, now), "expects": [[r["look_on"], r["what"]] for r in outcomes.waiting(home)], "record": outcomes.record(home),
+            "stale": [[str(r.get("content")), saw] for r, saw in checks.failing(home, state)]}
 
 
 def _body(state: Path, now: datetime) -> dict:

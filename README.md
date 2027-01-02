@@ -40,6 +40,8 @@ runtime-demo keeps one agent running on your own computer, day after day. It ans
 <tr><td width="27%"><b>Memory you can check</b></td><td>Hybrid search with a reranker. Every memory names its source, quotes of you are verified against what you wrote, and corrections supersede instead of overwriting.</td></tr>
 <tr><td width="27%"><b>Unprompted recall</b></td><td>Relevant memories arrive with your message, before the agent knows it should look.</td></tr>
 <tr><td width="27%"><b>Habits become skills</b></td><td>Work that took three tries is kept as a <a href="https://agentskills.io">skill</a>. A weekly job mines the last month for more.</td></tr>
+<tr><td width="27%"><b>Long work</b></td><td>Projects keep their decisions and failed attempts for weeks. Side jobs run in a separate, closed-off session while the agent keeps answering you.</td></tr>
+<tr><td width="27%"><b>Learns how it turned out</b></td><td>Predictions come back on their day, memories check whether they still hold, and the agent's own mistakes become a test it can retake.</td></tr>
 <tr><td width="27%"><b>One conversation everywhere</b></td><td>Telegram, Discord, Slack, Matrix, Signal, email and a local web page share one thread.</td></tr>
 <tr><td width="27%"><b>Works on its own</b></td><td>Scheduled tasks, reminders the agent sets itself, and wake-ups when a process exits, a file appears or a webhook calls.</td></tr>
 <tr><td width="27%"><b>You approve runtime changes</b></td><td>The agent doesn't edit its own runtime. It proposes, you reply <code>ok</code>, tests run, and a failure rolls back.</td></tr>
@@ -89,6 +91,7 @@ python scripts/configure.py         # What is set and what is missing
 python scripts/check_engine.py      # Test the engine for real in a throwaway home
 python scripts/exam.py              # What would another model lose?
 python scripts/trial.py             # Which prompt aids does this model need?
+python scripts/side.py              # Side jobs: what runs, and how the last ones ended
 python scripts/backup.py            # Encrypted backup (--restore brings it back)
 python scripts/update.py            # See what is new (--yes installs it after testing)
 python scripts/import_memory.py     # Import from ChatGPT, Claude or a folder of notes
@@ -167,6 +170,7 @@ Most samples are small, and the last two charts come from invented agents. Sizes
 | Change the model safely | [Model exam](docs/EXAM.md) |
 | Teach it repeatable work | [Skills](docs/SKILLS.md) |
 | Trim what the model is told | [Prompt aids](docs/PARTS.md) |
+| Give long work away | [Side work](docs/SIDE-WORK.md) |
 | See every measurement | [Benchmarks](docs/BENCHMARKS.md) |
 | Read or write the agent's files | [File formats](docs/FORMATS.md) |
 | Run an agent well over months | [Practices](docs/PRACTICES.md) |

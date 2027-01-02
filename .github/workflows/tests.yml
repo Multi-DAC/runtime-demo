@@ -26,4 +26,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install --disable-pip-version-check --require-hashes -r requirements/base.txt
+      # the sandbox for the commands of a side job (docs/SIDE-WORK.md); a Mac has one of its own
+      - if: runner.os == 'Linux'
+        run: docker pull -q python:3.12-slim && echo "AGENT_TEST_SANDBOX=docker" >> "$GITHUB_ENV"
       - run: python tests/run.py -j 4

@@ -192,6 +192,9 @@ def test_a_project_is_added_to_and_never_written_anew():
         assert "is closed" in projects.note(h, "The Kiln", "closed", "Twelve bowls, no crack.") and not projects.open_ones(h)
         projects.note(h, "The Kiln", "goal", "Now the big plates.")
         assert "three bowls" in f.read_text(encoding="utf-8") and "Closed" in f.read_text(encoding="utf-8")       # taken up again, with all that is known
+        (h / projects.CLOSED / "the-kiln.md").write_text("# The Kiln\nGoal: an older one.\n", encoding="utf-8")
+        projects.note(h, "The Kiln", "closed", "Done with plates.")
+        assert "an older one" in (h / projects.CLOSED / "the-kiln.md").read_text(encoding="utf-8") and len(list((h / projects.CLOSED).glob("the-kiln*.md"))) == 2
 
 
 def test_a_session_opens_with_the_open_projects_and_so_does_a_compacted_one():
@@ -203,7 +206,7 @@ def test_a_session_opens_with_the_open_projects_and_so_does_a_compacted_one():
         for n in range(20):
             server.project_note("The Kiln", "failed", f"Way number {n}: it cracked. " + "x" * 400)
         server.project_note("An old one", "goal", "Nobody has touched this for long.")
-        long_ago = time.time() - 50 * 86400
+        long_ago = time.time() - 50 * 86400 - 3600                 # not to the second: the file's clock is coarser than ours
         os.utime(h / projects.FOLDER / "an-old-one.md", (long_ago, long_ago))
         for text in (boot.compose(), boot.compose(after_compaction=True)):
             about = text[text.index("## Your open projects"):text.index("Add to a record")]

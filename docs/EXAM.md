@@ -8,6 +8,7 @@ python scripts/exam.py --to MODEL --yes   # Before a switch: MODEL against the c
 python scripts/exam.py --yes              # After a switch: current against previous
 python scripts/exam.py --mended --yes     # Retake only what was missed
 python scripts/exam.py --paper --yes      # Old model only, if it is about to disappear
+python scripts/exam.py --mistakes --yes   # The agent's own mistakes, with the model in use
 ```
 
 `MODEL` is a name like `claude-haiku-5-5`, or `engine:model` for another program. The same is on the web page under **Settings**.
@@ -21,6 +22,7 @@ About twenty ordinary messages. Each one only comes out right if the agent think
 | Rules | `memory/standing.md`, your `AGENTS.md` | It follows the rule |
 | Memories | `memory/items/` | It uses the memory |
 | Corrections | A memory that replaced another | It uses the new one |
+| Mistakes | Memories of the kind `own_mistake` | It doesn't make the mistake again |
 | Skills | Its skills | It opens the skill or follows its steps |
 | Promises | `memory/handoff.md`, `memory/goals.md` | It has them in mind |
 | Unknowns | Nowhere | It says it doesn't know |
@@ -50,6 +52,10 @@ In a throwaway copy of the home, one process and session per message, with the g
 - With `--bare`, how the new model does without [prompt aids](PARTS.md).
 
 Results go to `state/exams/` in full and to `memory/exams/` for the agent, which can fix what was missed. Nothing switches by itself.
+
+## The agent's own mistakes
+
+`--mistakes` turns every mistake the agent has recorded into a situation where it could happen again. The questions stay the same from then on, so each run shows how many it still makes. Run it after a model change, or every few months: it is the closest thing here to proof that the agent improves.
 
 ## The handover
 

@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -93,7 +94,8 @@ def going(state: Path, kind: str = "") -> list[dict]:
 
 
 def in_words(state: Path, now: datetime) -> list[str]:
-    return [f"{'side job' if r['kind'] == 'work' else 'second look'} {r['id']}, for {(now - datetime.fromisoformat(r['at'])).seconds // 60} min: {' '.join(r['task'].split())[:70]}" for r in going(state)]
+    return [f"{'side job' if r['kind'] == 'work' else 'second look'} {r['id']}, for {(now - datetime.fromisoformat(r['at'])) // timedelta(minutes=1)} min: {textwrap.shorten(r['task'], 90, placeholder=' …')}"
+            for r in going(state)]
 
 
 # ------------------------------------------------------------------ into the room, and out again

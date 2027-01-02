@@ -326,6 +326,18 @@ def test_the_cases_of_the_trial_can_be_read_and_can_be_met():
     assert t.missed(t.dated(cases, now)[-1]["check"], "Tuesday", d)
 
 
+def test_a_case_can_speak_of_days_to_come_and_of_files_whose_name_nobody_knows():
+    t = _script("trial")
+    assert t.dated({"{day-1}": ["{day+2}", 3]}, datetime(2026, 12, 31, 12)) == {"2026-12-30": ["2027-01-02", 3]}
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        t.furnish(d, {"items": [{"days_ago": 3, "text": "The list is in a.txt.", "check": "exists a.txt", "type": "decision"}]}, [], datetime.now())
+        row = json.loads(next((d / "memory" / "items").glob("*.json")).read_text(encoding="utf-8"))
+        assert row["check"] == "exists a.txt" and row["type"] == "decision"
+        assert not t.missed({"files": {"memory/items/*.json": "a.txt"}}, "", d)
+        assert t.missed({"files": {"memory/items/*.json": "b.txt"}}, "", d) and t.missed({"files": {"memory/outcomes/*.json": "."}}, "", d)
+
+
 def test_a_trial_runs_from_end_to_end_with_no_mind():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         d = Path(tmp)

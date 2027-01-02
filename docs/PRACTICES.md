@@ -9,12 +9,13 @@ Habits that matter as much as the code. They come from running agents on this de
 - **Mark outside text.** ⚙️ A web page or email may have been written to be remembered.
 - **Supersede, don't edit.** ⚙️ "What did I believe on the 3rd?" should have an answer.
 - **Follow a correction through.** ⚙️ The old fact usually sits in more than one memory.
+- **Give a memory a check.** ⚙️ "The price list says 95" can test itself. "The price is 95" goes stale quietly.
 - **Keep numbers next to their evidence.** "See `runs/0412/out.json`" can be checked. "About 84%" can't.
 
 ## Not fooling yourself
 
-- **Write the prediction first.** Commit what you expect and how you'll judge it before the test runs.
-- **Let a fresh session attack the result.** Give it the claim and the evidence, nothing else.
+- **Write the prediction first.** ⚙️ What you expect, how sure you are and the day it will show. Then look.
+- **Let a fresh session attack the result.** ⚙️ Give it the claim and the evidence, nothing else.
 - **Test the test.** Feed every check something that should fail.
 - **Separate authors.** Whoever writes the memories shouldn't write the recall test.
 
@@ -22,6 +23,7 @@ Habits that matter as much as the code. They come from running agents on this de
 
 - **Write the handoff for a stranger.** ⚙️ State, next step, open promises. Not a diary.
 - **Split long work.** ⚙️ Set a wake-up instead of rushing to finish.
+- **Write down what failed, and why.** ⚙️ After two weeks it is the first thing to be tried again.
 - **Check before redoing.** ⚙️ After a crash, whatever was already done still stands.
 
 ## Making it easier next time

@@ -1670,7 +1670,7 @@ def test_clerical_work_that_came_to_nothing_is_not_told_as_done():
     with mock.patch.object(housekeeping, "run_model", _clerk(home, asked, (str(older),))):
         assert f"{older}: no file written" in housekeeping.daily_summary(cfg)          # not news a second evening
     with _Failing() as f:
-        d = Drive(name="reindex", at="00:00", window_min=24 * 60, kind="script", script=str(bad), needs_model=False, day=date.today().isoformat())
+        d = Drive(name="reindex", at="00:00", window_min=30 * 60, kind="script", script=str(bad), needs_model=False, day=date.today().isoformat())          # also in the last minutes of a day
         f.b.run_drive(d)
         with State(f.b.cfg.state_dir) as db:
             assert not db.fired("reindex", d.day) and f.b.owed.get(d.key)["tries"] == 1      # it is due again in a few minutes

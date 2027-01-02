@@ -278,6 +278,7 @@ def test_a_real_sandbox_keeps_commands_in():
     """Where this computer has one. On those that the tests run on by themselves, a Mac always has."""
     from body import sandbox
     there = [k for k in sandbox.KINDS if sandbox._works(k)]
+    assert os.environ.get("AGENT_TEST_SANDBOX", "") in ("", *there), f"only {there} work here"
     if not there:
         assert not MAC, "sandbox-exec is part of the system, and did not work"
         raise SkipTest("for a computer with bubblewrap, docker or podman")

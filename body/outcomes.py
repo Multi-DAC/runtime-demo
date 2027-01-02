@@ -83,6 +83,11 @@ def settle(home: Path, ref: str, came: str, what_happened: str, look_again: str 
         return dict(row)
 
 
+def waiting(home: Path) -> list[dict]:
+    """What has not been settled, the next first."""
+    return sorted((r for r in all_(home) if not r.get("came")), key=lambda r: str(r.get("look_on")))
+
+
 def due(home: Path, today: date) -> list[dict]:
     return [r for r in all_(home) if not r.get("came") and str(r.get("look_on")) <= today.isoformat()]
 

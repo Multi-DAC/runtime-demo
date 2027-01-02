@@ -25,6 +25,8 @@
 | Borrowed tools | Only MCP servers in `config/mcp.json` are allowed | Each server you add is another target |
 | The guard is switched off | Hook settings are compared before every run; afterwards the record is checked for unguarded commands | A program that stops calling hooks is noticed after the run, not before |
 
+A [side job](docs/SIDE-WORK.md) gets copies of the files named for it and no keys, channels or memory. With web access it can send those copies out. Its commands run only in a sandbox without a network, and not at all where there is none.
+
 Email counts only if your own mail server vouches for the sender, and it can never approve anything. Security settings are read from `.env` alone, not from environment variables.
 
 ## The web page

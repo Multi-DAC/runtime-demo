@@ -74,10 +74,10 @@ PARTS = [
 ]
 PARTS += [
     Part("projects", "Opens a session with the open long projects: aim, next step, decisions, and what did not work",
-         "the handoff carries a day; after a week it no longer said why the other way had been given up, and it was tried again", ""),
-    Part("self_check", "Looks each day, and whenever a memory is shown, whether what it says still holds", "a memory of where something lies stayed wrong until you noticed", ""),
-    Part("outcomes", "Brings back what the agent expected, on the day on which it can be seen", "the agent never learned how its advice had turned out", ""),
-    Part("second_reader", "Lets a fresh session read a piece of work before it is called done", "whoever had made it read over the same mistake each time", ""),
+         "the handoff carries one day, and why a way was given up may no longer be in it after a week", ""),
+    Part("self_check", "Looks each day, and whenever a memory is shown, whether what it says still holds", "a memory of where something lies stays wrong until somebody notices", ""),
+    Part("outcomes", "Brings back what the agent expected, on the day on which it can be seen", "the agent rarely learns how its advice turned out", ""),
+    Part("second_reader", "Lets a fresh session read a piece of work before it is called done", "whoever has made a mistake tends to read over it", ""),
 ]
 NAMES = {p.name for p in PARTS}
 FILE = "parts.json"

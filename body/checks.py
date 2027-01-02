@@ -230,6 +230,12 @@ def every(home: Path, state: Path, now: datetime) -> tuple[int, list[tuple[dict,
     return len(rows), broke, back
 
 
+def failing(home: Path, state: Path) -> list[tuple[dict, str]]:
+    """What the last look found wrong, and what was seen, for the page: nothing is looked at again for it."""
+    book = _book(state)
+    return [(r, row["saw"]) for r in _watched(home) if (row := book.get(r["id"]) or {}).get("fails")]
+
+
 def orientation(home: Path, state: Path) -> list[str]:
     """What the last look found wrong and is so still, for a new session."""
     book = _book(state)
