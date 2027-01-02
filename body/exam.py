@@ -29,10 +29,11 @@ import sys
 import tarfile
 import tempfile
 from collections import Counter
+from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 
-from . import engines, paths, skills, store
+from . import engines, paths, procs, skills, store
 from .machine import QUIET, git
 from .protect import BOOT_FILES, WIRING
 from .secrets import keyless
@@ -318,8 +319,24 @@ def called(engine: str, mind: str, beside: str) -> str:
     return mind if engine == beside else f"{engines.find(engine).cli}, {mind}"
 
 
-def sit(job: dict) -> dict:
-    """One message, in a process, a session and a copy of its own. What broke is no answer, and is kept apart."""
+def _apart_from_us(job: dict, env: dict[str, str], cwd: Path, started: Callable[[int | None], None], limit: int) -> tuple[int, str, str]:
+    """(exit code, what it printed, what it said of errors) of one sitting in its own process."""
+    with subprocess.Popen([sys.executable, str(SCRIPT), "--one"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                          errors="replace", env=env, cwd=cwd, **QUIET) as p:
+        started(p.pid)
+        try:
+            out, err = p.communicate(json.dumps(job), timeout=limit)
+        except BaseException:
+            procs.end_tree(p.pid)                            # with the mind that it has started
+            raise
+        finally:
+            started(None)
+    return p.returncode, out, err
+
+
+def sit(job: dict, started: Callable[[int | None], None] = lambda pid: None, limit: int = STEP_S * 2) -> dict:
+    """One message, in a process, a session and a copy of its own. What broke is no answer, and is kept apart. `started` is told the process, so
+    that somebody can end it."""
     root = Path(tempfile.mkdtemp(prefix="exam-")).resolve()
     try:
         env = apart(root)
@@ -327,9 +344,8 @@ def sit(job: dict) -> dict:
             env = {k: v for k, v in env.items() if k not in ("AGENT_PROGRAM", "AGENT_FALLBACK_MODEL", "AGENT_HOUSEKEEPING_MODEL", "ROTATE_AT_TOKENS", "ROTATE_AFTER_COMPACTIONS")}
         env |= {"AGENT_ENGINE": job["engine"], "AGENT_SELF_MODEL": job["mind"], "AGENT_OTHER_SERVERS": "", "AGENT_REHEARSAL": str(paths.home())}
         shutil.copytree(job["home"], root / "home", dirs_exist_ok=True)
-        p = subprocess.run([sys.executable, str(SCRIPT), "--one"], input=json.dumps(job), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           env=env, cwd=root, timeout=STEP_S * 2, **QUIET)
-        return json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 else {"broke": (p.stderr or p.stdout).strip()[-400:] or f"exit {p.returncode}"}
+        code, out, err = _apart_from_us(job, env, root, started, limit)
+        return json.loads(out.strip().splitlines()[-1]) if code == 0 else {"broke": (err or out).strip()[-400:] or f"exit {code}"}
     except (subprocess.TimeoutExpired, OSError, ValueError, IndexError, shutil.Error) as e:
         return {"broke": str(e)[:300]}
     finally:
@@ -337,7 +353,8 @@ def sit(job: dict) -> dict:
 
 
 def one(job: dict) -> dict:
-    """In that process: the message arrives as any does, with all that the body puts before it."""
+    """In that process: the message arrives as any does, with all that the body puts before it. `plainly`: it is no message and no rehearsal, but what the
+    body itself has to say."""
     from dataclasses import replace
 
     from . import daylog, parts
@@ -353,8 +370,12 @@ def one(job: dict) -> dict:
     session.engine.install()
     if wrong := session.engine.boot_trouble():
         raise SystemExit(wrong)
-    daylog.append("Operator", job["say"], now)
-    res = session.breathe(f"{header(now, 'a message from Operator')}\n\n{REHEARSAL}\n\n{job['say']}{session.bearing(job['say'])}", kind="conversation", label="exam",
+    if job.get("plainly"):
+        prompt = f"{header(now, 'drive: handover')}\n\n{job['say']}"
+    else:
+        daylog.append("Operator", job["say"], now)
+        prompt = f"{header(now, 'a message from Operator')}\n\n{REHEARSAL}\n\n{job['say']}{session.bearing(job['say'])}"
+    res = session.breathe(prompt, kind="conversation", label="exam",
                           effort=job.get("effort") or None, timeout=STEP_S, model=job["mind"] or None)
     did = [t[:200] for d in sessions.days_with_transcripts() for _, who, t in sessions.entries_for_day(d) if who.startswith("tool")]
     return {"said": res.text.strip()[:4000], "did": did[:30], "tokens": sum(int(res.usage.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "output_tokens"))}
