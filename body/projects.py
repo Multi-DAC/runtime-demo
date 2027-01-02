@@ -32,7 +32,7 @@ GOAL_WAS = "The goal changed. It was:"
 BEGUN, STAMP = "Begun", "Last written"                             # in the head. The file's own date is that of the last copy, and not of the last word
 LINES, WHOLE, MOST = (320, 200, 120), 3000, 7000                   # characters of an entry (fewer where there are many), of a project, and of all of them
 ASLEEP = timedelta(days=30)                                        # a project in which nobody has written for so long is only named
-AGAIN = timedelta(hours=1)                                         # the same words within so long are the same entry, said once more with what it settles
+AGAIN = lasting.AGAIN                                              # the same words within so long are the same entry, said once more with what it settles
 DAY = re.compile(r"\b(\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?")
 ENTRY = re.compile(r"\s*[-*]\s+(?:(\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?(?: \[(prj_[0-9a-f]{6})\])?: |\[(prj_[0-9a-f]{6})\]:? )?(.*)", re.S)
 TAIL = re.compile(r"\s\[((?:from|settles|by) [^\[\]]+)\]$")          # [from Operator, 14 Dec · settles prj_1a2b3c · by claude-opus-5-6]
@@ -47,7 +47,13 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8-sig", errors="replace")
 
 
-def _entry(what: str, line: str, rows: tuple[int, int]) -> dict:
+def where(folder: Path, name: str) -> Path:
+    """The file of the project of this name. Somebody may have made it by hand, and called it Kiln.md."""
+    at = folder / f"{name}.md"
+    return at if at.is_file() else next((p for p in sorted(folder.glob("*.md")) if slug(p.stem) == name and store.SET_ASIDE not in p.name), at)
+
+
+def _entry(what: str, line: str, rows: tuple[int, int], project: str) -> dict:
     """`rows`: where in the file it stands, from this line to before that one."""
     day, time, ref, alone, text = ENTRY.match(line).groups()
     ref = ref or alone
@@ -57,8 +63,8 @@ def _entry(what: str, line: str, rows: tuple[int, int]) -> dict:
         if set(said) <= {"from", "settles", "by"}:
             text = text[:m.start()]
             out |= {"from": said.get("from", ""), "settles": re.findall(r"prj_[0-9a-f]{6}", said.get("settles", "")), "mind": said.get("by", "")}
-    # one from before there were names, or by hand, is called by what it says
-    return {**out, "text": text.strip(), "ref": ref or "prj_" + hashlib.sha1(line.strip().encode()).hexdigest()[:6], "named": bool(ref)}
+    # one from before there were names, or by hand, is called by what it says, and in which project
+    return {**out, "text": text.strip(), "ref": ref or "prj_" + hashlib.sha1(f"{project} {line.strip()}".encode()).hexdigest()[:6], "named": bool(ref)}
 
 
 def read(path: Path) -> dict:
@@ -83,7 +89,8 @@ def read(path: Path) -> dict:
                 fresh = False
             else:
                 lines[-1][1], lines[-1][3] = f"{lines[-1][1]} {ln.strip()}", n + 1
-    entries = [_entry(what, ln, (a, b)) for what, ln, a, b in lines]
+    project = re.sub(r"-\d{8}-\d{6}$", "", slug(path.stem))                # as it was before it was closed a second time
+    entries = [_entry(what, ln, (a, b), project) for what, ln, a, b in lines]
     by = {ref: e for e in entries for ref in e["settles"] if ref != e["ref"]}
     for e in entries:
         e["by"] = by.get(e["ref"])
@@ -126,7 +133,7 @@ def _stamps(text: str) -> list[datetime]:
 def _head(text: str, name: str, line: str) -> str:
     rows = text.rstrip("\n").split("\n")
     top = next((n for n, r in enumerate(rows) if r.startswith("## ")), len(rows))                # below it, a line that begins like this is somebody's own
-    at = next((n for n, r in enumerate(rows[:top]) if r.startswith(f"{name}: ")), None)
+    at = next((n for n, r in reversed(list(enumerate(rows[:top]))) if r.startswith(f"{name}: ")), None)          # the last of them, if somebody has added one: that one is read
     if at is not None:
         rows[at] = f"{name}: {line}"
     else:
@@ -192,7 +199,9 @@ def note(home: Path, name: str, what: str, text: str, now: datetime | None = Non
         raise Unfit("say in `learned_from` who decided it, or what it rests on: 'Operator, today', 'my own choice, after the test of 03-14'")
     if settles.strip() and what not in LISTS:
         raise Unfit(f"only an entry can settle another: {', '.join(LISTS)}")
-    f, old = home / FOLDER / f"{at}.md", home / CLOSED / f"{at}.md"
+    if learned_from.strip() and what not in LISTS:                # these are lines without a place of their own for it
+        said += f" (from {' '.join(learned_from.split())})"
+    f, old = where(home / FOLDER, at), where(home / CLOSED, at)
     f.parent.mkdir(parents=True, exist_ok=True)
     with store.held(f):
         new = not f.exists()
@@ -200,9 +209,10 @@ def note(home: Path, name: str, what: str, text: str, now: datetime | None = Non
             have = ", ".join(p.stem for p in open_ones(home)) or "none"
             raise Unfit(f"there is no open project {at!r} (open: {have}). Begin one with what='goal'")
         if new and old.exists():                        # taken up again: with all that is known of it
+            lasting.to_change(old)
             old.replace(f)
             new = False
-        body, done, beside = f"# {name.strip()}\n" if new else _text(f), "", []
+        body, done, beside = f"# {name.strip()}\n" if new else lasting.to_change(f), "", []
         mind = str(lasting.signed().get("mind") or "")
         got = read(f) if not new else {"entries": [], "goal": "", "next": ""}
         ref = lasting.name("prj", f"{now.isoformat()}{said}", lambda r: find(home, r))
@@ -218,10 +228,7 @@ def note(home: Path, name: str, what: str, text: str, now: datetime | None = Non
         elif what in LISTS:
             gone = _settled(got, settles)
             for e in gone:
-                if not e["named"]:                          # from now on it is called that, also when somebody mends a word in it
-                    a, b = e["rows"]
-                    rows_ = body.split("\n")[a:b]
-                    body = _put(body, e, _named(e, rows_[0]), *rows_[1:])
+                body = _with_name(body, e)
             just = lambda e: (at := _stamp(e["day"], e["time"])) and e["time"] and abs(now - at) <= AGAIN
             same = next((e for e in got[what] if e["text"] == said and not e["by"] and e["named"] and just(e)), None) if got["entries"] else None
             if same and gone and same not in gone:          # the same words again, now with what they settle: the entry is the same
@@ -245,6 +252,24 @@ def note(home: Path, name: str, what: str, text: str, now: datetime | None = Non
     return (f"Written down in {FOLDER.as_posix()}/{at}.md{done}" + (", which begins with this." if new else ".")
             + ("\nThese still stand beside it. If it takes the place of one, call this again with the same words and `settles`:\n"
                + "\n".join(f"- {e['ref']} ({e['day']}): {e['text'][:200]}" for e in beside) if beside else ""))
+
+
+def _with_name(text: str, e: dict) -> str:
+    """With the name by which it goes written into it: from now on it is called that, also when somebody mends a word in it."""
+    if e["named"]:
+        return text
+    a, b = e["rows"]
+    lines = text.split("\n")[a:b]
+    return _put(text, e, _named(e, lines[0]), *lines[1:])
+
+
+def fix_name(home: Path, ref: str) -> None:
+    """Something else is about to refer to this entry."""
+    if (found := find(home, ref)) and not found[1]["named"]:
+        with store.held(found[0]):
+            text = lasting.to_change(found[0])
+            if e := next((e for e in read(found[0])["entries"] if e["ref"] == ref), None):
+                store.put(found[0], _with_name(text, e))
 
 
 def _named(e: dict, line: str) -> str:

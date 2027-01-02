@@ -278,7 +278,7 @@ def _watched(home: Path) -> list[dict]:
             continue
         if isinstance(row, dict):
             rows[str(row.get("id") or p.stem)] = row
-    old = {str(o) for r in rows.values() for o in r.get("supersedes") or []}
+    old = {o for r in rows.values() for o in lasting.olds(r)}
     return [{**r, "id": ref} for ref, r in sorted(rows.items()) if r.get("check") and ref not in old and not r.get("faded")]
 
 

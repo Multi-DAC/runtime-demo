@@ -10,10 +10,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import paths
 
+AGAIN = timedelta(hours=1)  # the very same call within so long is one that was sent twice: its answer got lost on the way
 VERSION = 2                 # of the records' form. 1: until January 2027, without `format`
 REF = re.compile(r"(?:itm|out|prm|prj)_[0-9a-z]{1,40}")
 KINDS = {"derived_from": "rests on", "supports": "supports", "contradicts": "says otherwise than", "belongs_to": "belongs to the project"}
@@ -46,6 +48,32 @@ def read(path: Path) -> dict:
         return found if isinstance(found, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def to_change(path: Path) -> str:
+    """The text of a file that is about to be written back. One that isn't UTF-8 would lose each sign that can't be read, and nobody would see it. Raises Unfit."""
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise Unfit(f"{path.name} is not saved as UTF-8, and writing in it would spoil what is there. Save it as UTF-8 first (an editor's Save As), and look whether every letter is right") from None
+
+
+def olds(row: dict) -> list[str]:
+    """What a memory takes the place of. Somebody who writes one by hand may put a single name there, or several in one line."""
+    got = row.get("supersedes") or []
+    return [n for n in re.split(r"[\s,;]+", got) if n] if isinstance(got, str) else [str(n) for n in got] if isinstance(got, list) else []
+
+
+def reviews(row: dict) -> list[dict]:
+    """Each time that somebody looked and found that it still holds, the oldest first."""
+    before = row.get("reviewed_before") if isinstance(row.get("reviewed_before"), list) else []
+    return [r for r in (*before, row.get("reviewed")) if isinstance(r, dict) and r.get("at")]
+
+
+def review(row: dict, why: str, now: datetime) -> None:
+    if had := reviews(row):
+        row["reviewed_before"] = had
+    row["reviewed"] = {"at": now.isoformat(timespec="seconds"), "why": why}
 
 
 def words_of(row: dict, most: int = 240) -> str:
@@ -88,10 +116,12 @@ def links(said: str, home: Path, among: tuple[str, ...] = tuple(KINDS)) -> dict[
         for name in filter(None, (n.strip(" :") for n in names.split(","))):
             if kind == "belongs_to":
                 name = projects.slug(name)
-                if not any((home / f / f"{name}.md").is_file() for f in (projects.FOLDER, projects.CLOSED)):
+                if not any(projects.where(home / f, name).is_file() for f in (projects.FOLDER, projects.CLOSED)):
                     raise Unfit(f"there is no project {name!r}; the open ones: {', '.join(p.stem for p in projects.open_ones(home)) or 'none'}")
             elif not REF.fullmatch(name) or not there(home, name):
                 raise Unfit(f"there is no record {name!r}")
+            elif name.startswith("prj_"):
+                projects.fix_name(home, name)
             if name not in out.setdefault(kind, []):
                 out[kind].append(name)
     return out

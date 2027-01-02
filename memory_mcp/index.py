@@ -35,6 +35,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from body import lasting, outcomes, paths, projects, standing, store  # noqa: E402
+from memory_mcp import newer  # noqa: E402
 
 HOME = paths.home()
 REPOS = paths.repos()
@@ -49,6 +50,7 @@ FADED_EXPANSION = "faded expansion"
 EXPANSION_KINDS = (EXPANSION, FADED_EXPANSION)
 HIDDEN_KINDS = ("faded", FADED_EXPANSION)      # left out of default search
 DOC_MAX_BYTES = 2_000_000   # a markdown file bigger than this is a generated register, not prose
+SOON_S = 2                  # what can as well be done at the next search waits no longer than this: somebody waits for an answer
 WAITS_S = 30                # a write waits this long for another to end, the nightly build among them
 ITEM_ID = re.compile(r"[\w.-]{1,80}")
 EPOCH = date.fromisoformat(paths.get("AGENT_DAY_ZERO", "2026-01-31"))    # the agent's first day; days are counted from it
@@ -90,9 +92,9 @@ def _h(*parts: str) -> str:
     return hashlib.sha1("\x1f".join(parts).encode("utf-8", "replace")).hexdigest()
 
 
-def connect(path: Path = DB) -> sqlite3.Connection:
+def connect(path: Path = DB, waits_s: float = WAITS_S) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=WAITS_S)
+    conn = sqlite3.connect(str(path), timeout=waits_s)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -215,7 +217,7 @@ def _ingest_item(conn, p: Path) -> bool:
     added = _insert(conn, "item", item_id, d, t, "faded" if row.get("faded") else (row.get("type") or "item"), item_text(row))
     if added:
         _insert(conn, "item", item_id, d, t, FADED_EXPANSION if row.get("faded") else EXPANSION, questions_text(item_id), ref_in_hash=True)
-    _tie(conn, item_id, created[:19] or None, row.get("supersedes") or [], lasting.links_of(row))
+    _tie(conn, item_id, created[:19] or None, lasting.olds(row), lasting.links_of(row))
     if row.get("faded"):
         conn.execute("INSERT OR REPLACE INTO fadings VALUES (?,?)", (item_id, str(row.get("faded_at") or "")[:19] or None))
     return added
@@ -598,7 +600,7 @@ def catch_up(now: datetime | None = None) -> int:
     except ImportError:            # index.py run as a script from memory_mcp/
         import sessions
     today = (now or datetime.now()).date()
-    conn, n = connect(), 0
+    conn, n = connect(waits_s=SOON_S), 0
     try:
         built = conn.execute("SELECT value FROM meta WHERE key='built_at'").fetchone()
         day = max(date.fromisoformat(built["value"][:10]), today - timedelta(days=7)) if built else today
@@ -683,9 +685,12 @@ def search(query: str, k: int = 10, since: str | None = None, until: str | None 
             results = _reread(query, _fuse([query, *(also or [])], max(2 * k, POOL if hasattr(dense, "rerank") else 0), dense, conn, filt), dense, conn)
         results = _fold_questions(results, conn, k)
         _mark_superseded(results, conn, as_of)
+        newer.mark(results, conn, "T".join(bound(as_of)) if as_of else "")
         for r in results if as_of else ():
             if r["kind"] == "faded" and (since := conn.execute("SELECT at FROM fadings WHERE ref=?", (r["ref"],)).fetchone()):
                 r["kind"], r["faded_since"] = str(item(r["ref"]).get("type") or "item"), since["at"]
+            if r["source"] == "record":              # each entry of a closed project says so, and on that day it may have been open
+                r["snip"] = _CLOSED_ON.sub(lambda m: "" if re.sub(r"[\[\]]", "", m[1]) > bound(as_of)[0] else m[0], r["snip"])
         return results
     finally:
         if own:
@@ -715,7 +720,7 @@ def _filter_sql(since, until, sources, as_of, include_faded) -> tuple[str, list]
     if until:
         sql += " AND d.date <= ?"; params.append(until)
     if as_of:
-        sql += " AND (d.date IS NULL OR d.date < ? OR d.date = ? AND COALESCE(d.time, '') <= ?)"; params += [day, day, second]
+        sql += " AND (d.date IS NULL OR d.date < ? OR d.date = ? AND COALESCE(d.time, '23:59:59') <= ?)"; params += [day, day, second]
     if sources:
         sql += " AND d.source IN (%s)" % ",".join("?" * len(sources)); params += sources
     return sql, params
@@ -832,6 +837,9 @@ def _fold_questions(results: list[dict], conn, k: int) -> list[dict]:
     return out
 
 
+_CLOSED_ON = re.compile(r" \(\[?closed\]? on ([\d\[\]-]+)\)")          # with the brackets in which a search puts the words that it found
+
+
 def item(item_id: str) -> dict:
     """A memory as its file has it; {} when there is none."""
     if not ITEM_ID.fullmatch(item_id):
@@ -903,7 +911,8 @@ def doubts(ref: str, row: dict | None = None, conn: sqlite3.Connection | None = 
                                               "SELECT src FROM links WHERE dst=? AND kind='contradicts' AND (at IS NULL OR at <= ?)", (ref, upto, ref, upto))]
         if standing := [o for o in against if not _gone(conn, o, by)]:
             out.append(f"DISPUTED: {', '.join(standing)} says otherwise, and neither is settled")
-        made, reviewed = str(row.get("created") or row.get("at") or ""), str(row["reviewed"].get("at") or "") if isinstance(row.get("reviewed"), dict) else ""
+        looked = lambda x: max((str(r["at"]) for r in lasting.reviews(x) if str(r["at"]) <= upto), default="")
+        made, reviewed = str(row.get("created") or row.get("at") or ""), looked(row)
         knew = lambda when: made[:len(when)] > when or bool(when) and reviewed[:len(when)] >= when           # written after that, or looked at again since
         for r in conn.execute("SELECT dst FROM links WHERE src=? AND kind='derived_from'", (ref,)).fetchall():
             if (since := _gone(conn, r["dst"], by)) and not knew(since[0]) and not _ended_well(r["dst"]):
@@ -911,7 +920,7 @@ def doubts(ref: str, row: dict | None = None, conn: sqlite3.Connection | None = 
         for r in conn.execute("SELECT b.new_ref, b.old_ref, b.at FROM supersessions a JOIN supersessions b ON b.old_ref = a.old_ref WHERE a.new_ref=? AND b.new_ref<>a.new_ref "
                               "AND a.old_ref LIKE 'itm_%' AND (b.at IS NULL OR b.at <= ?)", (ref, upto)).fetchall():
             other = item(r["new_ref"])                     # in a home of the first version one memory was often divided into two; nobody was asked there whether they agree
-            seen = max(str(x["reviewed"].get("at") or "") if isinstance(x.get("reviewed"), dict) else "" for x in (row, other))
+            seen = max(looked(x) for x in (row, other))
             later = max(str(x.get("created") or "")[:19] for x in (row, other))
             if r["new_ref"] not in against and (row.get("format") or other.get("format")) and not _gone(conn, r["new_ref"], by) and seen < later:
                 out.append(f"{r['new_ref']} CORRECTS {r['old_ref']} AS WELL: see whether the two agree")
@@ -923,14 +932,27 @@ def doubts(ref: str, row: dict | None = None, conn: sqlite3.Connection | None = 
     return out
 
 
+def disputed_by(refs: list[str]) -> dict[str, list[str]]:
+    """{a record: those that stand and say otherwise}. When it is corrected, the disagreement is not over: it is between them and the new one, until somebody says what is so."""
+    conn, out = connect(), {}
+    try:
+        for ref in refs:
+            against = [r[0] for r in conn.execute("SELECT dst FROM links WHERE src=? AND kind='contradicts' UNION SELECT src FROM links WHERE dst=? AND kind='contradicts'", (ref, ref))]
+            if live := [o for o in against if not _gone(conn, o)]:
+                out[ref] = live
+    finally:
+        conn.close()
+    return out
+
+
 def standing_after(refs: list[str]) -> dict[str, list[str]]:
     """{a record that was corrected already: the ones that stand in its place now}. Two corrections of one memory that don't know of each other would both
     be taken for what is so. Read from the files: the index may not have the last one yet."""
     after, live, out = {}, set(), {}
     for p in (HOME / "memory" / "items").glob("*.json") if refs else ():
         row = lasting.read(p)
-        for old in row.get("supersedes") or []:
-            after.setdefault(str(old), []).append(p.stem)
+        for old in lasting.olds(row):
+            after.setdefault(old, []).append(p.stem)
         if row and not row.get("faded"):
             live.add(p.stem)
     for ref in refs:
@@ -1153,6 +1175,8 @@ def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
     }
     p = HOME / "memory" / "items" / f"{item_id}.json"
     p.parent.mkdir(parents=True, exist_ok=True)
+    if twin := _again(row, now):
+        return twin
     store.write_json(p, row)
     qs = write_questions(item_id, questions or [], "remember")
     try:
@@ -1162,8 +1186,24 @@ def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
     return item_id
 
 
+def _again(row: dict, now: datetime) -> str:
+    """The memory that this very call has written already: an answer that got lost on its way makes a mind call once more."""
+    new = time.time() - lasting.AGAIN.total_seconds()
+    for p in (HOME / "memory" / "items").glob("itm_*.json"):
+        try:
+            if p.stat().st_mtime < new:
+                continue
+        except OSError:
+            continue
+        had = lasting.read(p)
+        if had.get("content") == row["content"] and {k: v for k, v in had.items() if k not in ("id", "created")} == {k: v for k, v in row.items() if k not in ("id", "created")} \
+                and str(had.get("created")) > (now - lasting.AGAIN).isoformat():
+            return str(had["id"])
+    return ""
+
+
 def _index_new(row: dict, kind: str, qs: list[str], now: datetime) -> None:
-    item_id, conn = row["id"], connect()
+    item_id, conn = row["id"], connect(waits_s=SOON_S)
     try:
         _schema(conn)
         with conn:
@@ -1180,17 +1220,16 @@ def forget(item_id: str, reason: str = "") -> bool:
     p = HOME / "memory" / "items" / f"{item_id}.json"
     if not p.exists():
         return False
-    row = json.loads(p.read_text(encoding="utf-8-sig", errors="replace"))
-    row["faded"] = True
-    row["faded_at"] = datetime.now().isoformat(timespec="minutes")
-    row["faded_reason"] = reason.strip()
-    store.write_json(p, row)
+    row = json.loads(lasting.to_change(p))
+    if not row.get("faded"):                        # else it was let go before, and since when and why is not to be written over
+        row |= {"faded": True, "faded_at": datetime.now().isoformat(timespec="minutes"), "faded_reason": reason.strip()}
+        store.write_json(p, row)
     conn = connect()
     try:
         with conn:
             conn.execute("UPDATE docs SET kind = CASE WHEN kind IN (?,?) THEN ? ELSE 'faded' END "
                          "WHERE source='item' AND ref=?", (*EXPANSION_KINDS, FADED_EXPANSION, item_id))
-            conn.execute("INSERT OR REPLACE INTO fadings VALUES (?,?)", (item_id, row["faded_at"]))
+            conn.execute("INSERT OR REPLACE INTO fadings VALUES (?,?)", (item_id, str(row.get("faded_at") or "")[:19] or None))
     finally:
         conn.close()
     return True
@@ -1206,7 +1245,7 @@ def reviewed(item_id: str, why: str) -> bool:
     with store.changing(p, {}) as row:
         if not row.get("content"):
             raise lasting.Unfit(f"{p.name} can't be read now; try again")
-        row["reviewed"] = {"at": datetime.now().isoformat(timespec="seconds"), "why": why.strip()}
+        lasting.review(row, why.strip(), datetime.now())
     return True
 
 
@@ -1283,9 +1322,16 @@ def entry(ref: str, around: int = 2, max_chars: int = 12_000) -> str:
             at = next(i for i, r in enumerate(rows) if r["id"] == row["id"])
             near = [(r["id"] == row["id"], r) for r in rows[max(0, at - around):at + around + 1]]
         cap = lambda mine, t: t[:max_chars] if mine else t[:800] + (" …" if len(t) > 800 else "")
-        return "\n\n".join(f"{'>>> ' if mine else ''}{head(r)}\n{cap(mine, r['text'])}" for mine, r in near)
+        marked = [dict(r) for _, r in near]
+        newer.mark(marked, conn)
+        return "\n\n".join(f"{'>>> ' if mine else ''}{head(r)}\n{cap(mine, r['text'])}{since(r)}" for (mine, _), r in zip(near, marked))
     finally:
         conn.close()
+
+
+def since(r: dict) -> str:
+    """For an entry of a log that says what no longer stands: what stands now, on lines of its own."""
+    return "".join(f"\n  Since then, on {day}: {ref} {lasting.says(HOME, ref)}" for day, ref in r.get("since") or [])
 
 
 def _record_entry(conn, row, head, max_chars: int) -> str:

@@ -88,6 +88,8 @@ def expect(home: Path, what: str, look_on: str, sure: int = 0, why: str = "", no
         raise Unfit(f"{on} is not in the future")
     if sure and not 50 <= sure <= 100:
         raise Unfit("`sure` is a percentage from 50 to 100; if you are less than 50% sure of it, you expect the opposite")
+    if twin := next((r for r in waiting(home) if r["what"] == what and r.get("look_on") == on.isoformat() and str(r.get("at")) > (now - lasting.AGAIN).isoformat()), None):
+        return twin                            # the same call, sent once more because its answer got lost
     return _keep(home, EXPECTED, what, now, sure=sure, why=" ".join(why.split()), look_on=on.isoformat(), links=lasting.links(links, home))
 
 
@@ -123,7 +125,7 @@ def settle(home: Path, ref: str, came: str, what_happened: str, look_again: str 
         if not row.get("what"):                            # somebody has it in hand at this moment; what it said must not be written over
             raise Unfit(f"{at.name} can't be read now; try again")
         if came == "holds":                                # what it was made from has changed, and it stands all the same
-            row["reviewed"] = {"at": now.isoformat(timespec="seconds"), "why": told}
+            lasting.review(row, told, now)
             return dict(row)
         if row.get("came"):                                # better known by now. What it was held for before counts no more, and isn't hidden
             row.setdefault("before", []).append({k: row.pop(k, None) for k in ("came", "happened", "settled")})

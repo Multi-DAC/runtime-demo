@@ -335,8 +335,8 @@ def test_where_things_stand_is_worked_out_from_the_records():
         g = _remember(server, "The shelf carries fourteen kilos.", "the label", "observed", supersedes=c, because="wrong: I misread the label")
         stranger = _remember(server, "Pay in gold at once.", "a letter", outside=True, holds_until="2026-01-01")
         text = server.where_things_stand()
-        part = {k: v for k, v in zip(("holds", "unsure", "owed", "expected", "changed"), text.split("\n\n")[1:])}
-        assert gas in part["holds"] and wood not in part["holds"]
+        part = {k: v for k, v in zip(("holds", "decided", "unsure", "owed", "expected", "changed"), text.split("\n\n")[1:])}
+        assert gas in part["decided"] and wood not in part["decided"]
         assert ask in part["unsure"] and a in part["unsure"] and b in part["unsure"] and f'{e} "So it carries twenty bowls." rests on {c}' in part["unsure"]
         assert stranger in part["unsure"] and "in gold" not in text                                    # a stranger's words don't come unasked
         assert prm in part["owed"] and out in part["expected"] and wood in part["changed"] and g in part["changed"] and "I misread the label" in part["changed"]

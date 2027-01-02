@@ -84,6 +84,8 @@ PARTS += [
     Part("promises", "Opens a session with every promise that is not yet kept", "a promise hung on the handoff, and one night's oversight was the end of it", ""),
     Part("on_record", "Asks, before a session closes, what was promised, decided or corrected in it and isn't on record",
          "records are only as complete as the agent's habit of writing them", ""),
+    Part("overlooked", "Shows what was promised, decided or corrected in the last two weeks and stands only in the log; a background job looks each night",
+         "a session that breaks off never gets to write down what was settled in it", ""),
     Part("second_reader", "Lets a fresh session read a piece of work before it is called done", "whoever has made a mistake tends to read over it",
          OPUS + "nothing gained on short pieces; on the code of this runtime it found dozens of faults that had passed the tests (docs/BENCHMARKS.md)"),
 ]

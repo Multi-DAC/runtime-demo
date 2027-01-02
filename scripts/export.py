@@ -24,7 +24,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RUNTIME))
 
 from body import lasting, paths, sync  # noqa: E402
-from body.secrets import MAX_BYTES, classify, without_secrets  # noqa: E402
+from body.secrets import MAX_BYTES, classify, without_private_keys, without_secrets  # noqa: E402
 from body.state import State  # noqa: E402
 
 SKIP = {".git", "index", "node_modules", "__pycache__", ".venv", "venv"}
@@ -55,8 +55,13 @@ def files(home: Path, private: bool) -> Iterator[tuple[str, Path]]:
 
 
 def _by_pieces(blob: bytes, size: int = 1_000_000) -> tuple[bytes, str]:
-    """without_secrets for a file that is too large to be looked through at once, cut where lines end."""
-    out, kinds, a = [], [], 0
+    """without_secrets for a file that is too large to be looked through at once, cut where lines end. A private key goes over many lines, so those are looked for in the whole."""
+    for bom, wide in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):                  # what Windows PowerShell's `>` writes
+        if blob.startswith(bom):
+            text, kinds = _by_pieces(blob[2:].decode(wide, "replace").encode("utf-8", "replace"), size)
+            return (bom + text.decode("utf-8", "replace").encode(wide), kinds) if kinds else (blob, "")
+    blob, n = without_private_keys(blob)
+    out, kinds, a = [], ["private key"] * bool(n), 0
     while a < len(blob):
         b = len(blob) if len(blob) - a <= size else blob.rfind(b"\n", a, a + size) + 1 or a + size
         piece, kind = without_secrets(blob[a:b])
@@ -71,6 +76,18 @@ def messages(state: Path) -> Iterator[dict]:
         rows = [{"at": r["received"], "to": "agent", "channel": r["channel"], "text": r["text"], "own": _own(r["meta"]), "answered": r["answered_at"]} for r in db.conn.execute("SELECT * FROM inbox")]
         rows += [{"at": r["at"], "to": "operator", "channel": r["channel"], "text": r["text"], "file": r["file"]} for r in db.conn.execute("SELECT * FROM said")]
     yield from ({k: v for k, v in r.items() if v} for r in sorted(rows, key=lambda r: str(r["at"])))
+
+
+def _cleaned(rows: Iterator[dict], kinds: list[str]) -> Iterator[dict]:
+    """Each text for itself, before it becomes JSON: there a line break is a backslash and an n, and what begins the next line no longer begins a word."""
+    for r in rows:
+        for k, v in r.items():
+            if isinstance(v, str) and len(v) >= 12:
+                clean, found = without_secrets(v.encode("utf-8", "replace"))
+                if found:
+                    r[k] = clean.decode("utf-8", "replace")
+                    kinds += [x for x in found.split(", ") if x not in kinds]
+        yield r
 
 
 def _own(meta: str | None) -> str:
@@ -114,21 +131,26 @@ def write(to: Path, home: Path, state: Path, private: bool = False) -> dict:
                     continue
                 if what:
                     left.append(f"home/{name}: {f'{kind}, blacked out' if what == 'redact' else f'it may hold a {kind}; look before you pass this on'}")
-                if not what and len(blob) > MAX_BYTES and b"\0" not in blob[:8000]:
-                    blob, found = _by_pieces(blob)
-                    if found:
-                        left.append(f"home/{name}: {found}, blacked out")
+                if not what and len(blob) > MAX_BYTES:
+                    if b"\0" in blob[:8000] and blob[:2] not in (b"\xff\xfe", b"\xfe\xff"):
+                        left.append(f"home/{name}: too large to be looked through for keys, and no text")
+                    else:
+                        blob, found = _by_pieces(blob)
+                        if found:
+                            left.append(f"home/{name}: {found}, blacked out")
                 put(f"home/{name}", without_secrets(blob)[0] if what == "redact" else blob)
             n["files"] = len(sums)
             for name, rows in ((MESSAGES, messages(state)), (RUNS, runs(state))):
-                lines = [json.dumps(r, ensure_ascii=False) for r in rows]
-                blob, found = _by_pieces(("\n".join(lines) + "\n").encode("utf-8", "replace") if lines else b"")
+                found: list[str] = []
+                lines = [json.dumps(r, ensure_ascii=False) for r in _cleaned(rows, found)]
                 if found:
-                    left.append(f"{name}: {found}, blacked out")
-                put(name, blob)
+                    left.append(f"{name}: {', '.join(found)}, blacked out")
+                put(name, ("\n".join(lines) + "\n").encode("utf-8", "replace") if lines else b"")
                 n[Path(name).stem] = len(lines)
             if not private and (home / "private").is_dir():
                 left.append("home/private/: left out, it is the agent's own (--private takes it in)")
+            if (home / "index").is_dir():
+                left.append("home/index/: left out, the search index is made again from the files")
             formats = RUNTIME / "docs" / "FORMATS.md"
             put("FORMATS.md", formats.read_bytes() if formats.is_file() else b"")
             put("README.md", README.format(at=f"{datetime.now():%Y-%m-%d %H:%M}", version=sync._git(RUNTIME, "describe", "--always", "--tags")[1].strip() or "?", form=lasting.VERSION, messages=MESSAGES, runs=RUNS,
@@ -152,6 +174,7 @@ def check(at: Path) -> list[str]:
                 wrong.append(f"{name} is missing")
             elif hashlib.sha256(z.read(name)).hexdigest() != want:
                 wrong.append(f"{name} has been changed")
+        wrong += [f"{name} is not in the list, so it was added later" for name in sorted(names - set(sums) - {MANIFEST})]
         theirs = [json.loads(ln) for ln in z.read(MESSAGES).decode("utf-8").split("\n") if ln.strip()]          # some signs that a message may hold end a line for splitlines()
         by = {}
         for m in theirs:

@@ -96,7 +96,7 @@ def _own() -> list[bytes]:
     return [v.encode(e) for v in held for e in ("utf-8", "utf-16-le", "utf-16-be")]
 
 
-def _without_private_keys(blob: bytes) -> tuple[bytes, int]:
+def without_private_keys(blob: bytes) -> tuple[bytes, int]:
     """Step by step from one edge to the next: a pattern for the whole would try each beginning against all that follows it."""
     out, at, n, begun = [], 0, 0, None
     for edge in _KEY_EDGE.finditer(blob):
@@ -119,7 +119,7 @@ def without_secrets(blob: bytes) -> tuple[bytes, str]:
             return (blob[:2] + text.decode().encode(wide), kinds) if kinds else (blob, "")
         except UnicodeError:
             pass
-    blob, n = _without_private_keys(blob)
+    blob, n = without_private_keys(blob)
     kinds = ["private key"] * bool(n)
     for v in _own():
         if v in blob:

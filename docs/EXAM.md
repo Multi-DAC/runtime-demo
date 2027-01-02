@@ -65,7 +65,7 @@ Results go to `state/exams/` in full and to `memory/exams/` for the agent, which
 
 ## Questions that stay
 
-A new exam asks new questions, so two exams years apart can't be compared. `--core` keeps ten questions from the first paper, spread over the kinds, and asks every later model the same ones. A question leaves only when what it asks about no longer stands, and a new one from the latest paper takes its place. Run it at each model change: the report lines up all the models so far.
+A new exam asks new questions, so two exams years apart can't be compared. `--core` keeps ten questions from the first paper, spread over the kinds, and asks every later model the same ones. A question leaves only when what it asks about no longer stands, and a new one from the latest paper takes its place. Nothing comes from the handoff, which is out of date in a day. Run it at each model change: the report lines up all the models so far.
 
 ## The handover
 

@@ -292,6 +292,7 @@ class Body:
         if not mind:
             with may_fail("where things stand, for another mind"):
                 prompt = self.taken_over(prompt, model)
+        stood_in = False
         try:
             try:
                 res = self.session.breathe(prompt, kind=kind, label=label, effort=effort, model=model, **kw)
@@ -305,13 +306,14 @@ class Body:
                 try:
                     res = self.session.breathe(prompt + (BROKE_OFF if e.began else ""), kind=kind, label=label,
                                                effort=effort, model=fb, **kw)
+                    stood_in = True
                 except BreathError as e2:
                     e2.began = e2.began or e.began
                     raise
             self.last_good = stamp(datetime.now())
             if not mind:
-                with may_fail("noting which mind was chosen"), State(self.cfg.state_dir) as db:
-                    db.set("chosen_mind", boot.as_chosen(model))            # not the one that is chosen by now: that one hasn't been here yet
+                with may_fail("noting which mind was chosen"):
+                    boot.note_chosen(self.cfg.state_dir, model, came=not stood_in)            # not the one that is chosen by now: that one hasn't been here yet
             self.tools_were_there(began, label)
             with may_fail("the look at the guard"):
                 self.guard_was_there(began, label)
@@ -408,6 +410,8 @@ class Body:
         with State(self.cfg.state_dir) as db:
             was, its, to = db.get("mind"), db.get("mind_engine") or engine.name, f"{engine.name}:{new}"
             here = its == engine.name
+            if here and new == was and db.get("handed_over"):        # it stays after all, so the next choice is another matter, also one of the same mind
+                db.set("handed_over", "")
             if not was or here and new in ("", was) or db.get("handed_over") == to or not parts.on("manner"):
                 return
             if new in json.loads(db.get("minds") or "[]") and (bearings.days_away(self.cfg.state_dir, new, now.date()) or 0) < AWAY_DAYS:

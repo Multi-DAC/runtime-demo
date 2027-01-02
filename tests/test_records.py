@@ -251,7 +251,7 @@ def test_a_memory_that_is_gone_or_empty_is_told_of_with_the_way_back():
         log.write_text("\n".join(log.read_text(encoding="utf-8").splitlines()[:3]) + "\n", encoding="utf-8")
         _commit(home, "and it is committed like that")
         [words] = _told(d)
-        assert "4 file(s)" in words and "itm_1.json (gone)" in words and "itm_2.json (empty)" in words and "itm_3.json (can't be read)" in words and "lines fewer" in words, words
+        assert "4 file(s)" in words and "itm_1.json (gone)" in words and "itm_2.json (empty)" in words and "itm_3.json (can't be read)" in words and "line(s) gone" in words, words
         back = words.split(" show ")[1]
         assert "harbour" in sync._git(home, "show", back)[1] or "one" in sync._git(home, "show", back)[1]
         assert _told(d) == []
@@ -276,7 +276,7 @@ def test_a_project_that_is_closed_is_no_loss_and_one_that_is_gone_is():
         f.write_text("\n".join(f.read_text(encoding="utf-8").splitlines()[:3]), encoding="utf-8")                 # somebody has tidied up
         (home / outcomes.PROMISED.folder / f"{ref}.json").unlink()
         [words] = _told(d)
-        assert "cellar.md" in words and "lines fewer" in words and f"{ref}.json (gone)" in words and "roof" not in words
+        assert "cellar.md" in words and "line(s) gone" in words and f"{ref}.json (gone)" in words and "roof" not in words
 
 
 def test_what_came_and_went_between_two_looks_is_missed_too():

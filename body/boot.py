@@ -16,7 +16,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
-from body import bearings, checks, engines, manner, outcomes, parts, paths, projects, skills, standing  # noqa: E402
+from body import bearings, checks, engines, manner, outcomes, overlooked, parts, paths, projects, skills, standing  # noqa: E402
 from body.machine import git  # noqa: E402
 from body.secrets import keyless  # noqa: E402
 from memory_mcp import index  # noqa: E402
@@ -153,7 +153,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False, mind: s
 
     # what is on record, for a mind that wasn't here yesterday: whether it is new, or comes back to what it left some weeks ago
     try:
-        if was := changed_from(state, mind):
+        if was := changed_from(state, mind, fresh=True):
             lines += ["", NEW_MIND.format(was=was), "", bearings.view(home, state, now)]
     except Exception as e:  # noqa: BLE001
         lines.append(f"(where things stand could not be worked out: {e}; where_things_stand may do it)")
@@ -165,6 +165,13 @@ def compose(now: datetime | None = None, after_compaction: bool = False, mind: s
                 lines += ["", *about]
         except Exception as e:  # noqa: BLE001 — one file that somebody has spoilt must not cost the rest of this
             lines.append(f"(your promises, {outcomes.PROMISED.folder.as_posix()}/, could not be read: {e})")
+
+    if parts.on("overlooked") and not after_compaction:
+        try:
+            if about := overlooked.orientation(home, now.date()):
+                lines += ["", *about]
+        except Exception as e:  # noqa: BLE001
+            lines.append(f"({overlooked.FILE.as_posix()} could not be read: {e})")
 
     # the long work, after a compaction too: the handoff is of one day, and a summary forgets first what did not work
     if parts.on("projects"):
@@ -297,11 +304,24 @@ def as_chosen(mind: str) -> str:
     return f"{engines.active().name}:{manner.plain(mind)}"
 
 
-def changed_from(state: Path, mind: str = "") -> str:
-    """The one that was asked for last time, in words; "" when it is the same as now (`mind`, or the one that is chosen), or nobody knows."""
+def note_chosen(state: Path, mind: str, came: bool = True) -> None:
+    """Which mind was asked for. `came`: whether it did the run; if another stood in for it, it has seen nothing yet of what was shown in this session."""
     from body.state import State
     with State(state) as db:
-        noted = db.get("chosen_mind") or ""
+        was, now_ = db.get("chosen_mind") or "", as_chosen(mind)
+        if came:
+            db.set("unseen", "")
+        elif was and was != now_:
+            db.set("unseen", was)
+        db.set("chosen_mind", now_)
+
+
+def changed_from(state: Path, mind: str = "", fresh: bool = False) -> str:
+    """The one that was asked for last time, in words; "" when it is the same as now (`mind`, or the one that is chosen), or nobody knows. `fresh`: for a new session,
+    in which nothing stands of what the one before was shown while another mind stood in."""
+    from body.state import State
+    with State(state) as db:
+        noted = fresh and db.get("unseen") or db.get("chosen_mind") or ""
     now_, (engine, _, was) = as_chosen(mind or parts.mind()), noted.partition(":")
     if engine not in engines.NAMES:                          # a name alone
         engine, was = engines.active().name, noted

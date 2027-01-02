@@ -6,6 +6,7 @@ the locked copy. Then it looks at what came and went since the last time, and Op
 itself: what is missing from the daily log may have been taken out on purpose."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -99,14 +100,16 @@ def look(home: Path, state: Path, now: datetime) -> tuple[list[tuple[str, str]],
 
 def _messages(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:
     """Each message, of either side, against the daily log of its day. The body's own notices are not written there."""
-    plain, logs, out = lambda t: " ".join(t.split()), {}, []
+    plain, logs, out, marks = lambda t: " ".join(t.split()), {}, [], {}
 
-    def days(at: datetime) -> list[date]:
-        """Its own and the next, and shortly after midnight the one before: what was written down at 23:59 may have gone out at 00:01."""
-        return sorted({(at - timedelta(minutes=30)).date(), at.date(), at.date() + timedelta(days=1)})
+    def days(at: datetime, late: bool = False) -> list[date]:
+        """Its own and the next, and shortly after midnight the one before: what was written down at 23:59 may have gone out at 00:01. One that could not be sent at
+        first stands in the log of the day on which it was written."""
+        back = {at.date() - timedelta(days=n) for n in range(1, FIRST_LOOK.days + 1)} if late else set()
+        return sorted({(at - timedelta(minutes=30)).date(), at.date(), at.date() + timedelta(days=1), *back})
 
-    def logged(at: datetime, text: str) -> bool:
-        for d in days(at):
+    def logged(at: datetime, text: str, late: bool) -> bool:
+        for d in days(at, late):
             if d not in logs:
                 try:
                     logs[d] = plain((home / "memory" / f"{d}.md").read_text(encoding="utf-8", errors="replace"))
@@ -124,16 +127,18 @@ def _messages(home: Path, state: Path, now: datetime, was: dict, new: dict) -> l
             at = datetime.fromisoformat(r[when])
             if now - at < SETTLED:
                 break
-            new[table] = r["id"]
+            marks[table] = r["id"]
+            late = table == "said" and bool(LATE.match(r["text"] or ""))
             text = plain(daylog.as_kept(LATE.sub("", r["text"] or "")))[:ENOUGH]
-            if table == "said" and (r["file"] or NOTICE.match(text)) or not text or logged(at, text):
+            if table == "said" and (r["file"] or NOTICE.match(text)) or not text or logged(at, text, late):
                 continue
-            if table == "inbox" or not any(CUT in logs[d] for d in days(at)):        # else it may be the end of a long one, which the log leaves out and says so
+            if table == "inbox" or not any(CUT in logs[d] for d in days(at, late)):        # else it may be the end of a long one, which the log leaves out and says so
                 lost.append(at)
-        new.setdefault(table, 0)
+        marks.setdefault(table, was.get(table, 0))
         if lost:
             out.append((f"{table} {lost[0]:%m-%d %H:%M}", f"{len(lost)} message(s) {who} are not in the daily log, the first of {lost[0]:%Y-%m-%d %H:%M}. "
                                                          "They stand whole in state/body.db, and on the page"))
+    new |= marks                            # not before both are through: what is found now and then lost with an error would never be looked for again
     return out
 
 
@@ -164,7 +169,7 @@ def _memory(home: Path, state: Path, now: datetime, was: dict, new: dict) -> lis
         if code:
             raise OSError(out[-150:])
         for added, gone, name in (ln.split("\t", 2) for ln in out.split("\n") if ln.count("\t") >= 2):
-            if KEPT.fullmatch(name) and name not in found and (wrong := _wrong_with(home / name, added, gone)):
+            if KEPT.fullmatch(name) and name not in found and (wrong := _wrong_with(home / name) or gone != "0" and _lines_lost(home, base, name)):
                 found[name] = wrong, base[:10]
     if since != head:                                                           # and what came and went in between
         code, out = sync._git(home, "-c", "core.quotepath=false", "log", "--format=:%H", "--name-only", "--diff-filter=D", "--no-renames", f"{since}..{head}", "--", "memory")
@@ -174,31 +179,57 @@ def _memory(home: Path, state: Path, now: datetime, was: dict, new: dict) -> lis
         for ln in filter(None, out.split("\n")):
             if ln.startswith(":"):
                 at = f"{ln[1:11]}^"
-            elif KEPT.fullmatch(ln) and ln not in found and _wrong_with(home / ln, "", "") == "gone":
+            elif KEPT.fullmatch(ln) and ln not in found and _wrong_with(home / ln) == "gone":
                 found[ln] = "gone", at
     new["commit"] = head                                                        # not before: what couldn't be looked through now is looked through tomorrow
     if not found:
         return []
     name, (_, at) = next(iter(found.items()))
     first = ", ".join(f"{n} ({w})" for n, (w, _) in list(found.items())[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
-    return [(f"memory {len(found)} {name}", f"{len(found)} file(s) of its memory have lost something since the last look: {first}. As it was: git -C \"{home}\" show {at}:{name}")]
+    which = hashlib.sha1(repr(sorted((n, w) for n, (w, _) in found.items())).encode()).hexdigest()[:10]        # the loss itself: a second one in the same file is news
+    return [(f"memory {which}", f"{len(found)} file(s) of its memory have lost something since the last look: {first}. As it was: git -C \"{home}\" show {at}:{name}")]
 
 
-def _wrong_with(f: Path, added: str, gone: str) -> str:
+def _moved(f: Path) -> list[Path]:
+    """Where the record of a project is now that was closed since, or taken up again."""
+    other = {"projects": f.parent / projects.CLOSED.name, "closed": f.parent.parent}.get(f.parent.name)
+    return [p for p in other.glob("*.md") if re.fullmatch(rf"{re.escape(f.stem)}(-\d{{8}}-\d{{6}})?", p.stem)] if other else []
+
+
+def _lines_lost(home: Path, base: str, name: str) -> str:
+    """What a file that is only added to had then and has no more. A line in which somebody has put a word right is not lost, nor is one that got a name or a mark."""
+    f = home / name
+    if not (GROWS.fullmatch(f.name) or GROWS.fullmatch(f"{f.parent.name}/{f.name}")):
+        return ""
+    code, out = sync._git(home, "show", f"{base}:{name}")
+    if code:
+        raise OSError(out[-150:])
+    if f.parent.name in ("projects", "closed"):                                                             # above the entries stand the goal and the next step, which change
+        out = "".join(out.partition("\n## ")[1:])
+    has = [ln for p in ([f] if f.exists() else _moved(f)) for ln in p.read_text(encoding="utf-8-sig", errors="replace").splitlines()]
+    words, there, new = lambda ln: set(re.findall(r"\w+", ln.lower())), {ln.strip() for ln in has}, []
+    gone = [ln.strip() for ln in out.splitlines() if ln.strip() and not ln.startswith("#") and ln.strip() not in there]
+    if gone:
+        old = {ln.strip() for ln in out.splitlines()}
+        new = [words(ln) for ln in has if ln.strip() not in old]
+    lost = [ln for ln in gone if (w := words(ln)) and not any(len(w & n) >= 0.6 * len(w) for n in new)]
+    return f"{len(lost)} line(s) gone, the first: {lost[0][:60]}" if lost else ""
+
+
+def _wrong_with(f: Path) -> str:
     try:
         text = f.read_text(encoding="utf-8-sig", errors="replace")
     except FileNotFoundError:
-        other = {"projects": f.parent / projects.CLOSED.name, "closed": f.parent.parent}.get(f.parent.name)          # closed since, or taken up again
-        return "" if other and any(re.fullmatch(rf"{re.escape(f.stem)}(-\d{{8}}-\d{{6}})?", p.stem) for p in other.glob("*.md")) else "gone"
+        return "" if _moved(f) else "gone"
     if not text.strip():
         return "empty"
     if f.suffix == ".json":
         try:
-            return "" if isinstance(json.loads(text), dict) else "not a memory any more"
+            row = json.loads(text)
         except ValueError:
             return "can't be read"
-    lines = int(gone) - int(added) if added.isdigit() and gone.isdigit() and (GROWS.fullmatch(f.name) or GROWS.fullmatch(f"{f.parent.name}/{f.name}")) else 0
-    return f"{lines} lines fewer" if lines > 0 else ""
+        return "" if isinstance(row, dict) and str(row.get("content" if f.parent.name == "items" else "what") or "").strip() else "says nothing any more"
+    return ""
 
 
 def _forms(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:

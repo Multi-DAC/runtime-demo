@@ -106,11 +106,11 @@ def what_stands(home: Path, today: date | None = None, closed: bool = False) -> 
     rows = {k: [] for k in KINDS if k != "unknown"}
     rows["rule"] = [("memory/standing.md", s, "") for s in _lines(standing.read(home)[0])] + [("its boot file", s, "") for s in _own_boot_lines(home)]
     items, now = _items(home), (today or date.today()).isoformat()
-    old = {str(o) for r in items.values() for o in r.get("supersedes") or []}
+    old = {o for r in items.values() for o in lasting.olds(r)}
     live = {ref: r for ref, r in items.items() if not (ref in old or r.get("faded") or r.get("outside") or (r.get("holds_until") or "9") < now)}
     against = {tuple(sorted((ref, o))) for ref, r in live.items() for o in lasting.links_of(r).get("contradicts", []) if o in live}
     for ref, r in live.items():
-        was = next((items[str(o)]["content"] for o in r.get("supersedes") or [] if str(o) in items and not items[str(o)].get("outside")), "")
+        was = next((items[o]["content"] for o in lasting.olds(r) if o in items and not items[o].get("outside")), "")
         if any(ref in two for two in against):
             continue
         rows["mistake" if r.get("type") == MISTAKE else "correction" if was else "memory"].append((f"memory {ref}", r["content"], "" if r.get("type") == MISTAKE else was))
@@ -266,7 +266,7 @@ PASSING = ("memory/handoff.md",)            # it is written anew each night: no 
 
 def _key(kind: str, at: str, text: str) -> str:
     """What tells a source from others for good: its name on record, where it has one. What stands around it (the aim of its project) may change."""
-    named = re.findall(r"\b(?:itm|prj|out|prm)_[0-9a-z]+", at)
+    named = re.findall(r"\b(?:itm|prj|out|prm)_[0-9a-z]+", at) or [at] * (kind == "skill")              # a skill is the same one when a step in it is put right
     return f"{kind} {' '.join(named)}" if named else f"{kind} {hashlib.sha1(f'{at} {text[:400]}'.encode()).hexdigest()[:10]}"
 
 
@@ -274,7 +274,8 @@ def core(home: Path, kept: dict[str, dict], paper: dict, today: date | None = No
     """(the questions that go on from mind to mind, those of them whose source no longer stands). They are taken from a paper: there they have been tried on a
     stranger, and twice on the one who knew. A new one comes in only where there is room, so that what was asked years ago is asked still."""
     there = {_key(kind, at, text) for kind, rows in what_stands(home, today, closed=True).items() for at, text, _ in rows if at not in PASSING}
-    out, gone = {k: q for k, q in kept.items() if k in there}, [q for k, q in kept.items() if k not in there]
+    known = {_key(q["kind"], q["from"], q["text"]): q for q in kept.values()}
+    out, gone = {k: q for k, q in known.items() if k in there}, [q for k, q in known.items() if k not in there]
     new = [(k, q) for q in paper.get("questions") or [] if (k := _key(q["kind"], q["from"], q["text"])) in there and k not in out]
     while new and len(out) < CORE:
         has = Counter(q["kind"] for q in out.values())
@@ -604,7 +605,7 @@ def report(paper: dict, got: dict) -> str:
 def mistakes(home: Path) -> dict[str, dict]:
     """{the memory it is from: what an exam can ask about}, all of them."""
     items = _items(home)
-    old = {str(o) for r in items.values() for o in r.get("supersedes") or []}
+    old = {o for r in items.values() for o in lasting.olds(r)}
     return {ref: {"kind": "mistake", "from": f"memory {ref}", "text": r["content"][:2000], "was": ""} for ref, r in items.items()
             if r.get("type") == MISTAKE and ref not in old and not r.get("faded") and not r.get("outside")}
 

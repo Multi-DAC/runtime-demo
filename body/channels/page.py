@@ -290,7 +290,8 @@ class Page(Channel):
         elif not index.item(ref):
             return ""
         elif what == "correct" and text:
-            new = index.remember(text, kind=index.item(ref).get("type") or "note", learned_from="Operator, on the page", said=said, supersedes=[ref])
+            new = index.remember(text, kind=index.item(ref).get("type") or "note", learned_from="Operator, on the page", said=said, supersedes=[ref],
+                                 links={"contradicts": left} if (left := index.disputed_by([ref]).get(ref)) else None)
             done = f"{ref} corrected: see {new}"
         elif what == "fade":
             index.forget(ref, "by Operator, on the page")

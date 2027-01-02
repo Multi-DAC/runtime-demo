@@ -42,7 +42,7 @@ Every record shares a few fields:
 
 `links` maps a kind to ids: `derived_from` (it was concluded from these), `supports`, `contradicts` (both stand, and neither is settled) and `belongs_to` (a project's name). They are written once, by the record that names them. What points back is worked out by the index.
 
-`scripts/export.py FILE.zip` writes all of it into one open file, with the original messages behind the quotes, and `--check` verifies one.
+`scripts/export.py FILE.zip` writes all of it into one open file, with the original messages behind the quotes, and `--check` verifies one. `README.md` inside lists what stayed out: keys, `private/`, the search index, links, and repositories of their own.
 
 ## Daily log
 
@@ -131,7 +131,7 @@ Last written: 2026-12-20 09:12
 - 2026-12-14 18:20 [prj_93d5f0]: Half the speed, 75 degrees an hour: three of eight cracked. [by claude-opus-5-6]
 ```
 
-Entries are added and never removed. The sections are `Decided`, `Tried, and did not work`, `Open questions` and `Done`. Earlier next steps move to `What was next before`, and a finished project ends with `Closed`. Your own sections are left alone.
+Entries are added and never removed. The sections are `Decided`, `Tried, and did not work`, `Open questions` and `Done`. Earlier next steps move to `What was next before`, each with the time until which it stood, and a finished project ends with `Closed`. Your own sections are left alone.
 
 An entry ends an earlier one with `settles`: a decision that is taken back, a question that is answered. What nothing has settled still stands. A session opens with every standing decision and open question of each project written in during the last 30 days, however old they are, and the newest failures. The dates inside the file count, not the file's own, so a restored home looks the same as before.
 
@@ -183,7 +183,7 @@ kept: 2027-01-01
 Three cups in the rain is still three cups. I hope you got home dry.
 ```
 
-Up to eight exchanges of small talk, shown to every model except the one named in `mind`. Without that line, every model sees them. The outgoing model picks them from two dozen candidates when a model takes over that has never run here. If it can't be reached, a rule picks, but only when the file doesn't exist yet. You and the agent can edit it.
+Up to eight exchanges of small talk, shown to every model except the one named in `mind`. Without that line, every model sees them. The outgoing model picks them from two dozen candidates when a model takes over that has never run here, or not for 30 days. If it can't be reached, a rule picks, but only when the file doesn't exist yet. You and the agent can edit it.
 
 ## Letters: `identity/letters/`
 

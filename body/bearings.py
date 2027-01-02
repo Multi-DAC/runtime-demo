@@ -9,13 +9,13 @@ import logging
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import checks, lasting, outcomes, projects, standing
+from . import checks, lasting, outcomes, overlooked, projects, standing
 
 log = logging.getLogger("body.bearings")
 LATELY = timedelta(days=14)
 MOST, EACH, WORDS = 6000, 8, 240            # characters of the whole, entries of each kind, and characters of an entry; where one matter is asked for, four times as much and no limit of entries
-HOLDS, UNSURE, OWED, AHEAD, CHANGED = "What holds", "What is uncertain", "What you have promised", "What you expect", "What has changed in the last two weeks"
-OF_ONE_KIND = {"decisions": HOLDS, "questions": UNSURE, "promises": OWED, "expectations": AHEAD, "changes": CHANGED}         # in place of a matter: all of one kind
+HOLDS, DECIDED, UNSURE, OWED, AHEAD, CHANGED = "What holds", "What was decided, and stands", "What is uncertain", "What you have promised", "What you expect", "What has changed in the last two weeks"
+OF_ONE_KIND = {"decisions": DECIDED, "questions": UNSURE, "promises": OWED, "expectations": AHEAD, "changes": CHANGED}         # in place of a matter: all of one kind
 WELL = ("right", "kept")                    # an end that gives no reason to doubt what was made from it
 
 
@@ -30,11 +30,11 @@ def _items(home: Path) -> dict[str, dict]:
 
 def _projects(home: Path, slug: str) -> tuple[list[tuple[str, dict, bool]], list[str]]:
     """([(name, what it says, whether it is open)], what could not be read). Closed ones only when that one is asked for."""
-    some = [(p, True) for p in projects.open_ones(home)] + [(p, False) for p in (home / projects.CLOSED).glob("*.md") if slug and slug in p.stem]
+    some = [(p, True) for p in projects.open_ones(home)] + [(p, False) for p in (home / projects.CLOSED).glob("*.md") if slug and slug in projects.slug(p.stem)]
     out, bad = [], []
     for p, is_open in some:
         try:
-            out.append((p.stem, projects.read(p), is_open))
+            out.append((projects.slug(p.stem), projects.read(p), is_open))
         except Exception as e:  # noqa: BLE001 — somebody may have written anything into it
             log.warning("%s could not be read: %r", p.name, e)
             bad.append(f"Project {p.stem} could not be read ({e}): look into the file")
@@ -65,8 +65,8 @@ def gather(home: Path, state: Path, now: datetime, about: str = "") -> dict[str,
     names, entries = {p[0] for p in chosen}, {e["ref"]: e for _, got, _ in mine for e in got["entries"]}
     news: dict[str, list[dict]] = {}
     for r in sorted(items.values(), key=lambda r: str(r.get("created"))):
-        for o in r.get("supersedes") or []:
-            news.setdefault(str(o), []).append(r)
+        for o in lasting.olds(r):
+            news.setdefault(o, []).append(r)
     live = {ref: r for ref, r in items.items() if ref not in news and not r.get("faded")}
     owing, hoping = outcomes.waiting(home, outcomes.PROMISED), outcomes.waiting(home)
 
@@ -91,8 +91,8 @@ def gather(home: Path, state: Path, now: datetime, about: str = "") -> dict[str,
             return str(news[ref][-1].get("created"))[:19], f"corrected by {news[ref][-1]['id']}", True
         r = items.get(ref) or {}
         return (str(r.get("faded_at") or ""), "let go", True) if r.get("faded") else None
-    out: dict[str, list[str]] = {k: [] for k in (HOLDS, UNSURE, OWED, AHEAD, CHANGED)}
-    holds, unsure, owes, expects, changed = out.values()
+    out: dict[str, list[str]] = {k: [] for k in (HOLDS, DECIDED, UNSURE, OWED, AHEAD, CHANGED)}           # each with room of its own: a dozen projects must not hide what was decided
+    holds, decided, unsure, owes, expects, changed = out.values()
 
     rules, decisions, failed = standing.points(standing.read(home)[0]), [], []
     if about:
@@ -116,7 +116,8 @@ def gather(home: Path, state: Path, now: datetime, about: str = "") -> dict[str,
                     failed.append(f"{name}, tried and did not work {projects.line_of(e, WORDS)}")
             elif e["by"] and _since(f"{e['by']['day']} {e['by']['time']}", start):
                 changed.append(f"{e['by']['day']} {name}: {e['ref']} \"{e['text'][:120]}\" was settled: {e['by']['text'][:WORDS]}")
-    holds += [line for *_, line in sorted(decisions, reverse=True)] + failed
+    decided += [line for *_, line in sorted(decisions, reverse=True)]
+    holds += failed
     if about:
         holds += [f"{ref} ({str(r.get('created'))[:10]}): {lasting.words_of(r, WORDS)}" for ref, r in sorted(live.items(), key=lambda i: str(i[1].get("created")), reverse=True)
                   if fits(str(r.get("content")), r)]
@@ -141,6 +142,7 @@ def gather(home: Path, state: Path, now: datetime, about: str = "") -> dict[str,
         if ref in live and (until := str(r.get("holds_until") or "")) and until < today.isoformat() and fits(str(r.get("content")), r):
             unsure.append(f"{ref} \"{says(ref)}\" was held to be so until {until}")
     unsure += [f"{r['id']} \"{lasting.words_of(r, 160)}\" no longer holds: {saw}" for r, saw in checks.failing(home, state) if fits(str(r.get("content")), r)]
+    unsure += [f"Said, and perhaps not on record: {overlooked.line_of(r)}" for r in overlooked.waiting(home, today) if fits(r["words"])]
 
     owes += [outcomes.line_of(r, outcomes.PROMISED, today, WORDS) for r in owing if fits(r["what"], r)]
     expects += [outcomes.line_of(r, outcomes.EXPECTED, today, WORDS) for r in hoping if fits(r["what"], r)]

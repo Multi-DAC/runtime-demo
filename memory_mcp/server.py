@@ -101,7 +101,7 @@ ITEM_TIER = 5
 
 def _result_line(r: dict, then: str = "") -> str:
     """`then`: the earlier moment that was asked about. What came to be known after it is left out."""
-    when = f"{r['date'] or '????-??-??'} {r['time'] or ''}".strip()
+    when = f"{r['date'] or '????-??-??'} {r['time'] or ''}".strip() + (" (without a date: as it stands now, not then)" if then and not r["date"] else "")
     tag = ""
     if r.get("superseded_by"):
         tag = (f" ⟶ {'superseded' if r['source'] == 'item' else 'settled'} by {r['superseded_by']}" + (f" on {r['superseded_at']}" if r.get("superseded_at") else "")
@@ -115,13 +115,14 @@ def _result_line(r: dict, then: str = "") -> str:
     elif r["source"] == "record" and live:
         who = " · ".join(index.doubts(r["ref"], by=then))
     who = f" · {who}" if who else ""
-    return f"- {when} [{r['source']}/{r['kind']}] {r['ref']}{who}{via}{tag}\n  {r['snip']}"
+    return f"- {when} [{r['source']}/{r['kind']}] {r['ref']}{who}{via}{tag}\n  {r['snip']}{index.since(r)}"
 
 
 @mcp.tool()
 def open_memory(ref: str, around: int = 2) -> str:
     """One entry whole, with the `around` entries before and after it: what was said just then. `ref` is the reference that
     search_memory shows, such as itm_0469ed or memory/2026-03-01.md#12."""
+    _catch_up()
     return index.entry(ref, max(0, min(around, 20)))
 
 
@@ -183,6 +184,11 @@ def remember(text: str, learned_from: str, basis: str, kind: str = "note", keywo
             rows = "; ".join(f"{n}: \"{lasting.says(home, n, 200)}\"" for n in left)
             return (f"Nothing was written: {old} was corrected already, and this stands in its place: {rows}. If yours is the better one, supersede that too. If the two disagree and you "
                     f"can't tell which is right, add links='contradicts {', '.join(left)}'. If it says the same, there is nothing to write.")
+    for old, others in index.disputed_by(olds).items():
+        if left := [n for n in others if n not in olds and n not in ties.get("contradicts", [])]:
+            rows = "; ".join(f"{n}: \"{lasting.says(home, n, 200)}\"" for n in left)
+            return (f"Nothing was written: {old} is disputed, and this stands against it: {rows}. If yours settles that, or says the same, supersede both. If the two still disagree, "
+                    f"add links='contradicts {', '.join(left)}'.")
     said = None
     if words := " ".join(quote.split()):
         from body.config import load
@@ -230,6 +236,8 @@ def _correction(olds: list[str], because: str) -> dict | None:
     """Why what is superseded no longer stands. Whoever reads the old one later has to know whether it ever was true."""
     from body.lasting import Unfit
     if not olds:
+        if because.strip():
+            raise Unfit("`because` says why an earlier memory no longer stands, and `supersedes` names none. Name it there, or leave `because` empty and say it in `text`")
         return None
     if gone := [o for o in olds if not index.known(o)]:
         raise Unfit(f"there is no memory {', '.join(gone)}")
@@ -265,7 +273,11 @@ def _still_true(text: str, item_id: str, olds: list[str]) -> str:
 def forget(item_id: str, reason: str = "") -> str:
     """Let a memory fade, on purpose. The file stays in memory/items, marked with when and why, but
     default search no longer returns it; search_memory(include_faded=True) still can. Nothing is deleted."""
-    ok = index.forget(item_id, reason)
+    from body.lasting import Unfit
+    try:
+        ok = index.forget(item_id, reason)
+    except Unfit as e:
+        return f"Nothing was written: {e}."
     return f"{item_id} will fade from default search (kept in the file)." if ok else f"No item {item_id}."
 
 
@@ -332,13 +344,19 @@ def promise(what: str, to: str = "Operator", by: str = "", links: str = "") -> s
 def settle(ref: str, came: str, what_happened: str = "", look_again: str = "") -> str:
     """Say what became of something that was open. `came`, for what you expected (out_…): right, partly, wrong, never known; for a promise (prm_…): kept, withdrawn (who took it back,
     and why), broken; for both: not yet (`look_again`: when to look next). holds: for a memory (itm_…), or any of these, that is marked because something it rests on has changed, and that is
-    right all the same. `what_happened`: what is so now and how you know it, looked up or told and not recalled."""
-    from body import lasting, outcomes
+    right all the same. For what a clerk found in the log (ovl_…): recorded, once you have written it down where it belongs, or not needed. `what_happened`: what is so now and how you know it,
+    looked up or told and not recalled."""
+    from body import lasting, outcomes, overlooked
     if ref.strip().startswith("itm_"):
         if came.strip().lower() != "holds" or not what_happened.strip():
             return "Nothing was written: of a memory, `came` can only be `holds`, with how you know in `what_happened`. One that doesn't hold is superseded with remember, or let go with forget."
         try:
             return f"Written down: you looked at {ref.strip()} again, and it holds." if index.reviewed(ref.strip(), what_happened) else f"There is no memory {ref!r}."
+        except lasting.Unfit as e:
+            return f"Nothing was written: {e}."
+    if ref.strip().startswith("ovl_"):
+        try:
+            return f"{ref.strip()}: {overlooked.settle(paths.home(), ref.strip(), came, what_happened, datetime.now())['answer']}. It doesn't come again."
         except lasting.Unfit as e:
             return f"Nothing was written: {e}."
     if ref.strip().startswith("prj_"):
