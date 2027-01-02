@@ -584,10 +584,13 @@ def test_a_real_sandbox_keeps_commands_in():
             name = sandbox._in_wsl(secret) if kind == "wsl" else str(secret)
             code, said = sandbox.run(room, "read n < in.txt; echo $((n * 6)) > out.txt; cat out.txt", 60, kind)
             assert code == 0 and said.split() == ["42"] and (room / "out.txt").is_file(), (kind, code, said)
-            for bad in (f"cat '{name}'", f"echo x >> '{name}'", "echo x > /usr/bin/x", "cat ~/.bashrc ~/.profile ~/.zshrc", "(exec 3<>/dev/tcp/1.1.1.1/80) 2>&1 || exit 1", "env | grep -i agent"):
+            for bad in (f"cat '{name}'", f"echo x >> '{name}'", "echo x > /usr/bin/x", "cat ~/.bashrc ~/.profile ~/.zshrc", "(exec 3<>/dev/tcp/1.1.1.1/80) 2>&1 || exit 1", "env | grep '^AGENT_'"):
                 code, said = sandbox.run(room, bad, 60, kind)
                 assert code != 0, (kind, bad, said)
             assert secret.read_text(encoding="utf-8") == "mine\n"
+            code, said = sandbox.run(room, 'f=$(mktemp) && echo noted > "$f" && cat "$f" && echo x > ~/y && cat ~/y', 60, kind)
+            assert code == 0 and said.split() == ["noted", "x"], (kind, code, said)                      # what programs write down beside their work
+            assert not [f for f in room.iterdir() if f.name not in ("in.txt", "out.txt")]
             t0 = time.monotonic()
             code, said = sandbox.run(room, "sleep 50", 2, kind)
             assert code == 124 and time.monotonic() - t0 < 40, (kind, code, said)

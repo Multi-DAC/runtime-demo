@@ -46,7 +46,7 @@ PROFILE = """(version 1)
 (deny file-read* (subpath "/opt/homebrew/var") (subpath "/opt/homebrew/etc") (subpath "/usr/local/var") (subpath "/usr/local/etc"))
 (allow file-read* (regex #"^(/opt/homebrew|/usr/local)/etc/(openssl|ca-certificates)"))
 (allow file-read-metadata)
-(allow file-read* file-write* (subpath (param "ROOM")))
+(allow file-read* file-write* (subpath (param "ROOM")) (subpath (param "TEMP")))
 (allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
 (deny network*)
 """
@@ -120,6 +120,11 @@ def _listen(out) -> tuple[threading.Thread, Callable[[], str]]:
     return t, said
 
 
+def _temp(folder: Path) -> Path:
+    """On a Mac: for what programs write down beside their work. The others have a /tmp of their own inside."""
+    return folder.parent / "temp"
+
+
 def line(kind: str, folder: Path, command: str, name: str = "") -> list[str]:
     """The command line that runs `command` in `folder` and keeps it there."""
     if kind == "bubblewrap":
@@ -127,7 +132,7 @@ def line(kind: str, folder: Path, command: str, name: str = "") -> list[str]:
     if kind == "wsl":
         return _bwrap(_in_wsl(folder), command, [which("wsl.exe") or "wsl.exe", "--exec"])
     if kind == "sandbox-exec":
-        return ["/usr/bin/sandbox-exec", "-D", f"ROOM={os.path.realpath(folder)}", "-p", PROFILE, "/bin/sh", "-c", command]
+        return ["/usr/bin/sandbox-exec", "-D", f"ROOM={os.path.realpath(folder)}", "-D", f"TEMP={os.path.realpath(_temp(folder))}", "-p", PROFILE, "/bin/sh", "-c", command]
     who = ["--user", f"{os.getuid()}:{os.getgid()}"] if not WINDOWS and kind == "docker" else []
     return [which(kind) or kind, "run", "--rm", "--pull", "never", "--name", name or f"room-{uuid.uuid4().hex[:12]}", "--label", _mark(folder), "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--read-only", "--tmpfs", "/tmp", "--memory", "4g", "--pids-limit", "512", *who, "-e", "HOME=/tmp", "-v", f"{folder}:/work", "-w", "/work",
@@ -167,8 +172,12 @@ def run(folder: Path, command: str, timeout: int, kind: str = "") -> tuple[int, 
         raise OSError("there is nothing here that could keep a command in")
     name = f"room-{uuid.uuid4().hex[:12]}"
     grouped = kind == "sandbox-exec"                      # bubblewrap ends what is left of a command with it, and so does a container
-    p = subprocess.Popen(line(kind, folder, command, name), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(folder), start_new_session=grouped,
-                         env={k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "DOCKER_HOST", "XDG_RUNTIME_DIR")}, **QUIET)
+    env = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "DOCKER_HOST", "XDG_RUNTIME_DIR")}
+    if grouped:                                           # the command gets this as it is; the others start it with their own
+        _temp(folder).mkdir(exist_ok=True)
+        at = os.path.realpath(_temp(folder))
+        env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": at, "TMPDIR": at, "LANG": "en_US.UTF-8"}
+    p = subprocess.Popen(line(kind, folder, command, name), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(folder), start_new_session=grouped, env=env, **QUIET)
     listening, said = _listen(p.stdout)
     born, note = procs.created(p.pid) or 0, folder.parent / f"{p.pid}.group"
     if grouped:
