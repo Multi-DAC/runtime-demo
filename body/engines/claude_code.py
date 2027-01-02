@@ -240,6 +240,11 @@ class ClaudeCode(Engine):
         return [kept, *(d for f in kept.glob("*.jsonl") if (d := Path.home() / ".claude" / "file-history" / f.stem).is_dir())]
 
     @classmethod
+    def forget(cls, home: Path) -> None:
+        for d in cls.records(home):
+            shutil.rmtree(d, ignore_errors=True)
+
+    @classmethod
     def read_transcript(cls, path: Path) -> Iterator[tuple[datetime, str, str]]:
         return stream.read_transcript(path)
 

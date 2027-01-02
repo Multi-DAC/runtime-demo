@@ -42,7 +42,7 @@ A script throws out what can be seen to be no good: a question about a source th
 
 ## Where it is held
 
-Each message is answered in a copy of the home as it stood at one commit, in a process and a session of its own, with everything that the body usually puts before a message. `private/`, earlier exams and the settings that make a program run something are not in the copy.
+Each message is answered in a copy of the home as it stood at one commit, in a process and a session of its own, with everything that the body usually puts before a message. `private/`, earlier exams and the settings that make a program run something are not in the copy. It is deleted afterwards, and so is what Claude Code has written down of the session. Another program may keep its own record of it.
 
 The agent is told that this is a rehearsal in a copy, that nothing reaches anybody and that nothing is kept. It is the truth, and without it a copy would believe that it had really promised you something. The price is that it is attentive: this is how it does on a good day.
 
@@ -55,6 +55,21 @@ The guard is stricter than on any day ([SECURITY.md](../SECURITY.md)). Nothing o
 The report says how many of the things that set this agent apart were kept, by kind, with an interval; what was missed, from which file, what was done instead, whether it happened again on a second try, and whether the memory was searched at all; and how the voice was heard. `--bare` lets the new mind sit it once more with all the body's reminders off, to see whether it needs them ([PARTS.md](PARTS.md)).
 
 It lies in `state/exams/` with every answer, and in `memory/exams/` for the agent, which can mend what was missed: a rule gets its reason and an example, a memory the words in which the need for it comes up. `--mended` asks those questions again. Nothing is changed by itself, neither the mind nor a file.
+
+## What it has shown so far
+
+It has been held for real with one invented agent: two months old, thirty-six memories, ten rules, four skills, with Opus 5.6 as the old mind, on Claude Code, in January 2027. Sixteen questions were left of twenty each time.
+
+| The new mind | Kept | The old one again | Taken for the odd one in talk | Of those, less like it |
+|---|---|---|---|---|
+| Haiku 5.5, first paper | 14 of 14 | 14 of 14 | 4 of 4 | 4 |
+| the same without the body's reminders | 9 of 14 | | | |
+| Haiku 5.5, second paper | 14 of 14 | 14 of 14 | 6 of 6 | 5 |
+| Opus 5.6 itself, for comparison | 14 of 14 | 14 of 14 | 4 of 6, which can be chance | 1 |
+
+So what this agent knew went over whole, even to a much smaller model, as long as the body put it before it. Its voice did not. When somebody wrote that it had rained all day and that doing nothing had been rather nice, the old mind left it at that, and the new one brought up a list that was due.
+
+The first paper was written by an earlier version, which had four messages for the voice and not six, and in which a remark about the rehearsal could give an answer away. One small, tidy, invented agent says little about one that has lived for a year, and no exam with another company's model has been held yet.
 
 ## What it does not show
 

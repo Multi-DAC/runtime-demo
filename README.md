@@ -8,7 +8,7 @@ The model behind the agent can be changed. The runtime drives the command-line p
 
 It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
 
-About 24,000 lines of Python in 102 files, and 521 unit tests.
+About 24,000 lines of Python in 102 files, and 522 unit tests.
 
 ## Setting it up
 
@@ -119,7 +119,7 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
 | `scripts/trial.py`, `config/trials.json` | Tries a model with and without what the runtime adds |
 | `scripts/exam.py`, `body/exam.py` | Holds another model against the present one, on questions from the agent's own files |
-| `tests/` | 521 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
+| `tests/` | 522 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
 
 ## Design points
 
