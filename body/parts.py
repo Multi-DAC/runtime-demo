@@ -72,6 +72,13 @@ PARTS = [
     Part("skill_mining", "Drafts skills from a month of work, in a background job", "nobody noticed the weekly routine",
          OPUS + "from a real month of 826 runs, its skills hidden, three drafts, each of something that agent had made a skill of by itself; not yet tried over weeks"),
 ]
+PARTS += [
+    Part("projects", "Opens a session with the open long projects: aim, next step, decisions, and what did not work",
+         "the handoff carries a day; after a week it no longer said why the other way had been given up, and it was tried again", ""),
+    Part("self_check", "Looks each day, and whenever a memory is shown, whether what it says still holds", "a memory of where something lies stayed wrong until you noticed", ""),
+    Part("outcomes", "Brings back what the agent expected, on the day on which it can be seen", "the agent never learned how its advice had turned out", ""),
+    Part("second_reader", "Lets a fresh session read a piece of work before it is called done", "whoever had made it read over the same mistake each time", ""),
+]
 NAMES = {p.name for p in PARTS}
 FILE = "parts.json"
 

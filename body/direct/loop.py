@@ -164,8 +164,7 @@ class Breath:
         self.name = name
 
         trouble = {}
-        if not self.clerk:
-            specs = {n: s for n, s in (self.head.get("servers") or {}).items() if window >= SMALL or n == "agent"}
+        if specs := {n: s for n, s in (self.head.get("servers") or {}).items() if window >= SMALL or n in ("agent", "room")}:
             with (self.state / "direct-servers.log").open("w", encoding="utf-8", errors="replace") as log:
                 trouble = await self.servers.start(specs, self.env, self.cwd, log)
         tools = self.tools.specs(self.only) + ([] if self.clerk else [HELPER]) + self.servers.specs()

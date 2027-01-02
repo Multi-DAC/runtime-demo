@@ -429,6 +429,23 @@ class Scheduler:
         log.warning("scheduled tasks wait until %s", until.isoformat(timespec="minutes"))
 
 
+def wake_id(items: list[dict]) -> str:
+    """HHMMSS, or the next second whose id is free: if two wakes set within one second shared an id,
+    cancelling one would cancel both."""
+    t, taken = datetime.now(), {w.get("id") for w in items}
+    while t.strftime("%H%M%S") in taken:
+        t += timedelta(seconds=1)
+    return t.strftime("%H%M%S")
+
+
+def set_wake(state: Path, entry: dict) -> str:
+    """Put a wake-up on the list, from whichever process. Returns its id; raises OSError when the list can't be changed now."""
+    with changing(state / "wakeups.json", []) as items:
+        wid = wake_id(items)
+        items.append({"id": wid, **entry})
+    return wid
+
+
 def check_file(name: str, home: Path) -> tuple[Path | None, str]:
     """(the check that an "if" names, what is wrong with it)."""
     p = (home / name).resolve()

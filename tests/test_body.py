@@ -4769,10 +4769,10 @@ def test_wakes_outlive_an_error_between_breaths_and_the_body_itself():
 
 
 def test_two_wakes_with_one_id_are_two_wakes():
-    from memory_mcp import server
+    from body.scheduler import wake_id
     now = datetime.now()
     taken = [{"id": (now + __import__("datetime").timedelta(seconds=s)).strftime("%H%M%S")} for s in range(5)]
-    assert server._wake_id(taken) not in {w["id"] for w in taken} and len(server._wake_id([])) == 6
+    assert wake_id(taken) not in {w["id"] for w in taken} and len(wake_id([])) == 6
     with _Failing(_outage("network"), "a", "b", wakes=[_wake("x", note="A"), _wake("x", note="B")]) as f:
         f.tick()
         assert f.scheduled() == ["x", "x"]

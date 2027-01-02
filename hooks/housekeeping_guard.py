@@ -5,6 +5,9 @@ Agent's home, and read only in that home. Everything else on the machine is off 
 no shell at all. A brief tells it what to do; this is what makes the brief a boundary.
 
 This is also the list of its tools: one that isn't here is refused, whatever the CLI offers.
+
+A side job or a second look (body/side.py) is held by the same hook. It lives in a room of its own, which is its home here, and AGENT_ROOM
+says what it may do there: work (write in it), web, commands (the one tool that runs them shut in).
 """
 import os
 import sys
@@ -30,14 +33,26 @@ READERS = {"read_file", "view_file", "list_dir", "find_by_name", "grep_search", 
            "grep", "todo_write", "glob", "list_directory"}                                         # Grok Build, Qwen Code
 
 
+WEB = {"WebSearch", "WebFetch", "web_search", "web_fetch", "google_web_search", "search_web", "read_url_content"}
+ROOM = set(filter(None, os.environ.get("AGENT_ROOM", "").split("+")))
+
+
 def reason(call: wire.Call) -> str | None:
     cwd = call.cwd or os.getcwd()
+    if call.server:
+        return None if call.server == "room" and "commands" in ROOM else f"no {call.tool} in a clerical session"
     if call.kind == "shell":
         return "no shell in a clerical session"
     if call.kind == "write":
-        bad = [p for p in call.paths if not guard.within(p, cwd, ALLOWED)]
+        bad = [p for p in call.paths if not guard.within(p, cwd, ([HOME] if "work" in ROOM else []) if ROOM else ALLOWED)]
         if bad or not call.paths:
             return f"write to {', '.join(bad) or 'a place it did not name'}"
+        if ROOM:
+            from body.side import orders_for_a_cli
+            if bad := [p for p in call.paths if orders_for_a_cli(Path(p))]:
+                return f"{', '.join(bad)} is a name under which a CLI would take it for its orders; give it another"
+    elif call.tool in WEB and "web" in ROOM:
+        return None
     elif call.tool not in READERS:
         return f"no {call.tool} in a clerical session"
     elif call.kind in ("read", "list"):
@@ -53,7 +68,8 @@ def main() -> int:
     except wire.Unreadable as e:
         return wire.refuse_unread(e)
     why = reason(call)
-    return call.refuse(f"BLOCKED: housekeeping sessions may only write summaries and skill drafts ({why}).") if why else call.allow()
+    here = f"you have the files in {HOME} and nothing else" if ROOM else "housekeeping sessions may only write summaries and skill drafts"
+    return call.refuse(f"BLOCKED: {here} ({why}).") if why else call.allow()
 
 
 if __name__ == "__main__":

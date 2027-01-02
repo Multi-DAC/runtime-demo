@@ -16,7 +16,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
-from body import engines, manner, parts, paths, skills  # noqa: E402
+from body import checks, engines, manner, outcomes, parts, paths, projects, skills  # noqa: E402
 from body.machine import git  # noqa: E402
 from body.secrets import keyless  # noqa: E402
 from memory_mcp import index  # noqa: E402
@@ -146,6 +146,14 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
         if parts.on("first_talk") and new_here(home, state, now):
             lines += ["", FIRST_DAYS]
 
+    # the long work, after a compaction too: the handoff is of one day, and a summary forgets first what did not work
+    if parts.on("projects"):
+        try:
+            if about := projects.orientation(home, now):
+                lines += ["", *about]
+        except OSError as e:
+            lines.append(f"(your projects, {projects.FOLDER.as_posix()}/, could not be read: {e})")
+
     # what Operator wants kept to: after a compaction too, for a summary seldom keeps the words
     standing = home / "memory" / "standing.md"
     if parts.on("look_first"):
@@ -173,6 +181,15 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
 
     if after_compaction:
         return "\n".join(lines)
+
+    # what stopped being so, and what can be seen by now of what was expected
+    for on, what, find in ((parts.on("self_check"), "the checks of your memories", lambda: checks.orientation(home, state)),
+                           (parts.on("outcomes"), "what you expected", lambda: outcomes.orientation(home, now.date()))):
+        try:
+            if on and (about := find()):
+                lines += ["", *about]
+        except Exception as e:  # noqa: BLE001
+            lines.append(f"({what} could not be looked at: {e})")
 
     # resurfacing: memory is partly what one is reminded of
     try:

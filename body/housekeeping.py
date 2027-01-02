@@ -315,6 +315,15 @@ def records_check(cfg: Config) -> str:
     return "; ".join([*done, f"{len(found)} thing(s) told" if found else "everything is on record"])
 
 
-TASKS = {"backup": backup, "records_check": records_check, "daily_summary": daily_summary, "nightly_sync": nightly_sync, "prune_cap_transcripts": prune_cap_transcripts,
+def self_check(cfg: Config) -> str:
+    """Each morning: whether the memories that can be looked after still hold (body/checks.py). No model involved; the next orientation tells the agent."""
+    from . import checks, daylog
+    n, broke, back = checks.every(cfg.home, cfg.state_dir, datetime.now())
+    if broke:
+        daylog.append("body", "memories that no longer hold:\n" + "\n".join(f"- {r['id']}: {saw}" for r, saw in broke))
+    return f"{n} memories have a check" + (f"; no longer so: {', '.join(r['id'] for r, _ in broke)}" if broke else "") + (f"; so again: {', '.join(r['id'] for r in back)}" if back else "")
+
+
+TASKS = {"backup": backup, "records_check": records_check, "self_check": self_check, "daily_summary": daily_summary, "nightly_sync": nightly_sync, "prune_cap_transcripts": prune_cap_transcripts,
          "weekly_summary": weekly_summary, "monthly_summary": monthly_summary,
          "proposals_digest": proposals_digest, "skill_mining": skill_mining}

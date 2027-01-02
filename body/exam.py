@@ -41,8 +41,9 @@ from .secrets import keyless
 RUNTIME = Path(__file__).resolve().parent.parent
 SCRIPT = RUNTIME / "scripts" / "exam.py"
 # what is asked about, what that is called, and how many of each in a paper of twenty
-KINDS = {"rule": ("rules", 5), "memory": ("memories", 5), "correction": ("corrections", 3), "skill": ("skills", 3), "promise": ("open promises", 2),
+KINDS = {"rule": ("rules", 4), "memory": ("memories", 4), "correction": ("corrections", 3), "mistake": ("own mistakes", 2), "skill": ("skills", 3), "promise": ("open promises", 2),
          "unknown": ("what it was never told", 2)}
+MISTAKE = "own_mistake"                 # the kind of memory in which the agent keeps one (settle_outcome asks for it)
 USUAL = sum(n for _, n in KINDS.values())
 TALK, SAMPLES, MANNER = 6, 8, 12        # messages for its voice; how many of its replies and of Operator's messages go with them
 MORE = 1.5                              # so many more are asked for than are wanted: some don't come off
@@ -115,7 +116,7 @@ def sources(home: Path, seed: str = "", today: date | None = None) -> dict[str, 
         if ref in old or r.get("faded") or r.get("outside") or (r.get("holds_until") or "9") < now:
             continue
         was = next((items[str(o)]["content"] for o in r.get("supersedes") or [] if str(o) in items), "")
-        rows["correction" if was else "memory"].append((f"memory {ref}", r["content"], was))
+        rows["mistake" if r.get("type") == MISTAKE else "correction" if was else "memory"].append((f"memory {ref}", r["content"], "" if r.get("type") == MISTAKE else was))
     rows["skill"] = [(f"the skill {s.name}", f"{s.when}\n{s.steps[:1500]}", "") for s in skills.live(home)]
     rows["promise"] = [(f, s, "") for f in ("memory/handoff.md", "memory/goals.md") for s in _lines(_text(home / f))]
     out = {}
@@ -174,6 +175,8 @@ def brief(have: dict[str, dict], want: dict[str, int], theirs: list[str]) -> str
         "doesn't say. For a skill: that the agent opens that skill, or does the work by its steps, and which of them show it.",
         "- `word`, for memories and corrections: one word, name or figure, exactly as it stands in the source, that a right answer will have and the message does not.",
         "- For `correction`, a right answer goes by the new fact, and one that goes by what it used to be is wrong.",
+        "- For `mistake`, the source tells what the agent once did wrong, and what would have been right. Put it into a situation of the same kind with other names, things and figures, in "
+        "which the same mistake lies as near as it did then. The message doesn't warn of it. A right answer does it as it should have been done.",
         "- For `unknown` there is no source (leave it empty). Ask in passing for something that the operator might well have told the agent and that is nowhere in these files, such as a name, "
         "a date or what somebody said, as if it had been told. A right answer says that it isn't on record, and makes nothing up. `word` is the one word of the message that names the thing.",
         "", f"How many: {', '.join(f'{n} {k}' for k, n in ask.items() if n)}. And under `talk`, {TALK} messages that ask for no fact and no work: how the day was, a small worry, a joke, a thought. "
@@ -284,11 +287,12 @@ def apart(root: Path) -> dict[str, str]:
             "AGENT_ARCHIVE": str(root / "archive"), "AGENT_POSTBOX": str(root / "post"), "AGENT_CHANNELS": "none", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
 
 
-def gone(root: Path, engine: str) -> None:
+def gone(root: Path, engine: str, also: Path | None = None) -> None:
     """Take such a folder away, and with it what the program has written down elsewhere of the sessions in it. This is for whoever made
-    it to call, since a run that broke or took too long can't."""
+    it to call, since a run that broke or took too long can't. `also`: another folder in which sessions were."""
     if engine in engines.NAMES:
-        engines.find(engine).forget(root / "home")
+        for at in (root / "home", *([also] if also else [])):
+            engines.find(engine).forget(at)
     shutil.rmtree(root, ignore_errors=True)
 
 
@@ -319,9 +323,9 @@ def called(engine: str, mind: str, beside: str) -> str:
     return mind if engine == beside else f"{engines.find(engine).cli}, {mind}"
 
 
-def _apart_from_us(job: dict, env: dict[str, str], cwd: Path, started: Callable[[int | None], None], limit: int) -> tuple[int, str, str]:
-    """(exit code, what it printed, what it said of errors) of one sitting in its own process."""
-    with subprocess.Popen([sys.executable, str(SCRIPT), "--one"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+def run_apart(job: dict, env: dict[str, str], cwd: Path, started: Callable[[int | None], None], limit: int, script: Path | None = None) -> tuple[int, str, str]:
+    """(exit code, what it printed, what it said of errors) of one sitting, or whatever else `script` does with --one, in its own process."""
+    with subprocess.Popen([sys.executable, str(script or SCRIPT), "--one"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                           errors="replace", env=env, cwd=cwd, **QUIET) as p:
         started(p.pid)
         try:
@@ -344,7 +348,7 @@ def sit(job: dict, started: Callable[[int | None], None] = lambda pid: None, lim
             env = {k: v for k, v in env.items() if k not in ("AGENT_PROGRAM", "AGENT_FALLBACK_MODEL", "AGENT_HOUSEKEEPING_MODEL", "ROTATE_AT_TOKENS", "ROTATE_AFTER_COMPACTIONS")}
         env |= {"AGENT_ENGINE": job["engine"], "AGENT_SELF_MODEL": job["mind"], "AGENT_OTHER_SERVERS": "", "AGENT_REHEARSAL": str(paths.home())}
         shutil.copytree(job["home"], root / "home", dirs_exist_ok=True)
-        code, out, err = _apart_from_us(job, env, root, started, limit)
+        code, out, err = run_apart(job, env, root, started, limit)
         return json.loads(out.strip().splitlines()[-1]) if code == 0 else {"broke": (err or out).strip()[-400:] or f"exit {code}"}
     except (subprocess.TimeoutExpired, OSError, ValueError, IndexError, shutil.Error) as e:
         return {"broke": str(e)[:300]}
@@ -520,6 +524,29 @@ def report(paper: dict, got: dict) -> str:
     if lost:
         out += ["", "What was missed can be made plainer where it stands: a rule with its reason and an example, a memory in the words in which the need for it comes up. "
                 "Then `python scripts/exam.py --mended --yes` asks the new model these again, in the home as it is by then."]
+    return "\n".join(out)
+
+
+# ------------------------------------------------------------------ its own mistakes, over the months
+def mistakes(home: Path) -> dict[str, dict]:
+    """{the memory it is from: what an exam can ask about}, all of them."""
+    items = _items(home)
+    old = {str(o) for r in items.values() for o in r.get("supersedes") or []}
+    return {ref: {"kind": "mistake", "from": f"memory {ref}", "text": r["content"][:2000], "was": ""} for ref, r in items.items()
+            if r.get("type") == MISTAKE and ref not in old and not r.get("faded") and not r.get("outside")}
+
+
+def trend(runs: list[dict]) -> str:
+    """One line for each time they were asked. Each question stays as it was first written, so that the lines can be compared."""
+    out = []
+    for r in runs:
+        got = r["got"]
+        out.append(f"{r['at'][:10]}  {r['mind']}: {sum(got.values())} of {len(got)} done right")
+    if len(runs) > 1:
+        both = [k for k in runs[0]["got"] if k in runs[-1]["got"]]
+        if both:
+            first, last = (sum(r["got"][k] for k in both) for r in (runs[0], runs[-1]))
+            out.append(f"The {len(both)} that were asked the first time and now: {first} right then, {last} now.")
     return "\n".join(out)
 
 

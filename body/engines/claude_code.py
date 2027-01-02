@@ -42,7 +42,7 @@ class ClaudeCode(Engine):
     mind = "Claude"
     program = "claude"
     processes = ("claude",)
-    can = Can(checked="daily use since September 2026")
+    can = Can(clerk_servers=True, checked="daily use since September 2026")
     others_servers = True            # left out below, unless some are let in by name; then the guard keeps out the rest
     minds = {"opus": OPUS, "fable": FABLE, "sonnet": SONNET, "haiku": HAIKU}
     default_mind, spare_mind = OPUS, SPARE
@@ -187,10 +187,12 @@ class ClaudeCode(Engine):
         return stream.result(data, text=stream.join([*(data.get("earlier_results") or []), text]), sid=t.session, model=t.mind,
                        models=[t.mind] if any(m.startswith(t.mind) for m in used) else used)
 
-    def clerk(self, prompt: str, system: str, *, mind: str, effort: str, tools: str, max_turns: int, timeout: int) -> Result:
+    def clerk(self, prompt: str, system: str, *, mind: str, effort: str, tools: str, max_turns: int, timeout: int, servers: dict | None = None) -> Result:
         """Not --bare: bare mode skips the subscription login. Instead the working directory is a neutral folder with no
         boot file above it, no project settings, no MCP servers, and the brief is appended to the system prompt. The
         self tree is reachable through --add-dir for reading and writing files."""
+        if servers:
+            (at := self._local / "clerk-mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
         args = [
             *self.start, "-p",
             "--output-format", "json",
@@ -199,7 +201,7 @@ class ClaudeCode(Engine):
             "--append-system-prompt", system,
             "--setting-sources", "user",
             "--settings", str(self._local / "claude-housekeeping.json"),   # the housekeeping guard
-            "--strict-mcp-config",
+            "--strict-mcp-config", *(["--mcp-config", str(at)] if servers else []),
             "--allowedTools", tools,
             "--permission-mode", "bypassPermissions",
             "--max-turns", str(max_turns),

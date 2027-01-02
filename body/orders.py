@@ -92,12 +92,13 @@ def status(state_dir: Path, home: Path, busy: str, mind: str, coming: list[str],
         last = db.conn.execute("SELECT ended, label FROM breaths ORDER BY id DESC LIMIT 1").fetchone()
         waits = len(db.unanswered())
         capped = (db.get("snooze_until") or "") > now.isoformat() and db.get("snooze_until")[11:16]
-    from . import proposals
+    from . import proposals, side
     asked = proposals.summary(home)["open"]
     return "\n".join(filter(None, (
         f"Now: {busy or 'nothing'}" + (f". NOTHING STARTS BY ITSELF: {why}" if why else ""),
         f"Model: {mind}" + (f", at its usage limit, tried again at {capped}" if capped else ""),
         f"Today: {n} runs, {used:,} tokens" + (f" of {most:,}" if (most := limit()) > 0 else "") + (f"; the last ended {last[0][5:16].replace('T', ' ')} ({last[1]})" if last else ""),
+        f"Beside it: {'; '.join(beside)}" if (beside := side.in_words(state_dir, now)) else "",
         f"Next: {'; '.join(coming)}" if coming else "",
         f"Messages waiting: {waits}" if waits else "",
         f"Proposals waiting: {', '.join(asked)}" if asked else "")))

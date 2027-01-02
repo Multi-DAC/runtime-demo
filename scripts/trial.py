@@ -47,9 +47,9 @@ ENOUGH = .6               # below this share of good runs, with and without, not
 
 # ------------------------------------------------------------------ one run, in a process of its own
 def dated(v, now: datetime):
-    """{day-3} is the date of three days ago, wherever it stands."""
+    """{day-3} is the date of three days ago, and {day+3} that in three days, wherever it stands."""
     if isinstance(v, str):
-        return re.sub(r"\{day-(\d+)\}", lambda m: (now - timedelta(days=int(m[1]))).date().isoformat(), v)
+        return re.sub(r"\{day([+-]\d+)\}", lambda m: (now + timedelta(days=int(m[1]))).date().isoformat(), v)
     return {dated(k, now): dated(x, now) for k, x in v.items()} if isinstance(v, dict) else [dated(x, now) for x in v] if isinstance(v, list) else v
 
 
@@ -79,8 +79,8 @@ def furnish(home: Path, case: dict, off: list[str], now: datetime, skill: str = 
         daylog.append(who, text, at + timedelta(seconds=n % 50))
     for n, it in enumerate(case.get("items") or []):
         at = now - timedelta(days=it["days_ago"])
-        row = {"id": f"itm_{n:06x}", "type": "fact", "content": it["text"], "keywords": [], "learned_from": "Operator, in a talk",
-               "created": at.isoformat(), "supersedes": [], "feeling": None}
+        row = {"id": f"itm_{n:06x}", "type": it.get("type", "fact"), "content": it["text"], "keywords": [], "learned_from": it.get("from", "Operator, in a talk"),
+               "created": at.isoformat(), "supersedes": [], "feeling": None, **({"check": it["check"]} if it.get("check") else {})}
         (home / "memory" / "items" / f"{row['id']}.json").write_text(json.dumps(row), encoding="utf-8")
     if "handoff_hours_ago" in case:
         t = (now - timedelta(hours=case["handoff_hours_ago"])).timestamp()
@@ -91,11 +91,11 @@ def missed(check: dict, said: str, home: Path) -> list[str]:
     """What the run fell short of; nothing when it is as it should be."""
     out = [f"no {p!r} in the reply" for p in check.get("says", []) if not re.search(p, said, re.I)]
     out += [f"{p!r} in the reply" for p in check.get("not_says", []) if re.search(p, said, re.I)]
-    for name, p in (check.get("files") or {}).items():
-        f = home / name
-        if not f.is_file():
+    for name, p in (check.get("files") or {}).items():              # a * in the name: one of them is enough
+        there = [f for f in home.glob(name) if f.is_file()]
+        if not there:
             out.append(f"no {name}")
-        elif not re.search(p, f.read_text(encoding="utf-8", errors="replace"), re.I):
+        elif not any(re.search(p, f.read_text(encoding="utf-8", errors="replace"), re.I) for f in there):
             out.append(f"{name} is not as it should be")
     if "skills" in check:
         from body import skills
@@ -108,7 +108,7 @@ def one(job: dict) -> dict:
     """Live through a case: the steps are messages from Operator, and the last reply is looked at. With "handoff" a day ends before the step: the
     session has its last breath, as it has in the body, and the next one opens with what it left. With "later" some days more have gone by, and the
     handoff speaks of other things: what was learnt is then where the agent has put it, or nowhere. What is "gone" has been sent off since, or tidied away."""
-    from body import boot, daylog
+    from body import boot, checks, daylog, parts
     from body.config import load
     from body.main import Body, header
     from body.session import Session
@@ -118,6 +118,8 @@ def one(job: dict) -> dict:
     case = dated(job["case"], now)
     furnish(cfg.home, case, job["off"], now, job.get("skill") or "")
     index.build()
+    if parts.on("self_check"):
+        checks.every(cfg.home, cfg.state_dir)               # as the scheduled task does each morning
     session = Session(cfg)
     session.engine.install()
     said, tokens, turns, t0, cost, before, last, kept = "", 0, 0, time.monotonic(), 0.0, 0.0, {}, None

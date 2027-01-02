@@ -38,7 +38,7 @@ class Direct(Engine):
     name = "direct"
     cli = "the standalone engine"
     mind = _Set(lambda p: p.title, "a model's API")
-    can = Can(checked="")
+    can = Can(clerk_servers=True, checked="")
     minds: dict[str, str] = {}                 # which there are depends on the provider: AGENT_SELF_MODEL has to be set
 
     # the loop says itself what kind of failure it was, and begins with it
@@ -101,11 +101,11 @@ class Direct(Engine):
         return self._go(t, self.cfg.home, self.env(), self.cfg.stream, servers=self.tool_servers()["mcpServers"],
                         boot_file=self.boot_file, skills=self.skills_dir)
 
-    def clerk(self, prompt: str, system: str, *, mind: str, effort: str, tools: str, max_turns: int, timeout: int) -> Result:
+    def clerk(self, prompt: str, system: str, *, mind: str, effort: str, tools: str, max_turns: int, timeout: int, servers: dict | None = None) -> Result:
         env = self.env()
         env.pop("AGENT_BODY_BREATH", None)
         return self._go(Turn(prompt=prompt, mind=mind, effort=effort, timeout=timeout), self.clerks_room, env, False,
-                        clerk=system, only=[x.strip() for x in tools.split(",")], max_turns=max_turns)
+                        clerk=system, only=[x.strip() for x in tools.split(",")], max_turns=max_turns, servers=servers or {})
 
     # ---------------------------------------------------------------- what it keeps
     @classmethod

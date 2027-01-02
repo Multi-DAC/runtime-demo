@@ -104,6 +104,7 @@ class Can:
     hears: bool = True              # takes a message while the turn runs; else it waits for the turn to end
     says_compacted: bool = True     # a hook runs when the context is compacted; else the body infers it from `context`
     hook_speaks: bool = True        # and one after it can put text before the mind; else the next prompt opens with it
+    clerk_servers: bool = False     # a clerk can be given a tool server (`servers`), and its calls to it reach the hook
     checked: str = ""               # what has been run against the real CLI, and when; "" for nothing yet
 
 
@@ -159,7 +160,7 @@ class Engine:
 
     def clerk(self, prompt: str, system: str, *, mind: str, effort: str, tools: str, max_turns: int, timeout: int) -> Result:
         """One turn in a throwaway session that is NOT the agent: none of its orientation, tools or boot file, and
-        hooks/housekeeping_guard.py as its guard."""
+        hooks/housekeeping_guard.py as its guard. Where `can.clerk_servers`, it also takes `servers`, {name: {command, args}}."""
         raise NotImplementedError
 
     def files(self) -> dict[Path, object]:

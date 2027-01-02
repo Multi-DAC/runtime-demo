@@ -39,6 +39,15 @@
     "needs_model": false
   },
   {
+    "name": "self-check",
+    "at": "05:30",
+    "window_min": 1080,
+    "kind": "housekeeping",
+    "task": "self_check",
+    "needs_model": false,
+    "part": "self_check"
+  },
+  {
     "name": "records-check",
     "at": "09:10",
     "window_min": 860,

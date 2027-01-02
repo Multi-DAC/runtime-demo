@@ -32,7 +32,7 @@ _BODY = Path(__file__).resolve().parent
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != _BODY]
 sys.path.insert(0, str(RUNTIME))
 
-from body import approvals, boot, channels, daylog, housekeeping, manner, orders, parts, paths, procs, proposals, settings, store, sync  # noqa: E402
+from body import approvals, boot, channels, daylog, housekeeping, manner, orders, parts, paths, procs, proposals, settings, side, store, sync  # noqa: E402
 from body.channels import Channel, Channels, Heard  # noqa: E402
 from body.config import Config, load  # noqa: E402
 from body.machine import only_mine  # noqa: E402
@@ -679,6 +679,9 @@ class Body:
             over = self.busy is not busy if busy else not self.clerical
             done = (f"Stopped: {busy[1] if busy else 'a background job, which runs again later'}." if over else
                     f"{busy[1] if busy else 'A script'} could not be stopped; it is still running.")
+        with may_fail("ending the side jobs"):
+            if beside := side.stop(self.cfg.home, self.cfg.state_dir):
+                done = f"{'' if done == 'Nothing was running.' else done + ' '}{len(beside)} side job{'s' if len(beside) != 1 else ''} ended ({', '.join(beside)})."
         with may_fail("noting the stop"):
             daylog.append("body", f"{done} Nothing starts by itself until /go.")
         self.channels.send(f"[runtime] {done} Nothing starts by itself until /go. What you write from now on is answered"
@@ -1338,6 +1341,8 @@ class Body:
         self.heartbeat()
         with may_fail("catching up with what could not be read or written"):
             self.catch_up()
+        with may_fail("the look at the side jobs"):
+            side.settle(self.cfg.home, self.cfg.state_dir)
         held = self.holds()
         if not self.asleep() and not held:
             self.maybe_rotate_for_new_day(now)

@@ -22,12 +22,27 @@ sys.path.insert(0, str(RUNTIME))
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 from body import engines, parts, paths  # noqa: E402
+from body.scheduler import set_wake  # noqa: E402
 from body.store import changing, read_json, write_json  # noqa: E402
 from memory_mcp import embed, index  # noqa: E402
 
 mcp = FastMCP("agent")
 NEAR = 4                   # memories shown after a correction, to be looked at again
+LOOK_DEADLINE_S = 240      # so does second_look(): after that the agent is woken when it is done
 PUBLISH_DEADLINE_S = 240   # publish() answers by then even if git has not; the daily log records how git ends
+
+
+def _tool_of(aid: str):
+    """For a tool that is part of a prompt aid: while that is switched off, the mind isn't told of it, and it costs nothing."""
+    return mcp.tool() if parts.on(aid) else lambda f: f
+
+
+def _and_with(aid: str, words: str):
+    """More of a tool's description, while the aid is on that it is about."""
+    def put(f):
+        f.__doc__ += f"\n    {words}" if parts.on(aid) else ""
+        return f
+    return put
 
 
 def _daylog(speaker: str, text: str) -> None:
@@ -91,7 +106,7 @@ def _result_line(r: dict) -> str:
     when = f"{r['date'] or '????-??-??'} {r['time'] or ''}".strip()
     tag = f" ⟶ superseded by {r['superseded_by']} on {r.get('superseded_at')}" if r.get("superseded_by") else ""
     via = " (via its questions)" if r.get("via_questions") else ""
-    who = index.origin(index.item(r["ref"])) if r["source"] == "item" else ""
+    who = index.origin(index.item(r["ref"]), live=not r.get("superseded_by")) if r["source"] == "item" else ""
     who = f" · {who}" if who else ""
     return f"- {when} [{r['source']}/{r['kind']}] {r['ref']}{who}{via}{tag}\n  {r['snip']}"
 
@@ -117,8 +132,12 @@ def timeline(start: str, end: str = "") -> str:
 
 
 @mcp.tool()
+@_and_with("self_check", """`check`: for what will stop being true without anybody telling you (where something lies, how something is set, what a file says), how the
+    body can look whether it still is. It looks each day, and whenever the memory is shown, and marks it when it no longer holds. One of: `exists PATH`, `gone PATH`,
+    `has PATH :: TEXT`, `lacks PATH :: TEXT`, `same PATH` (the file is unchanged since now), `newer PATH :: 2d` (something in it was written in the last two days),
+    `run tools/checks/x.py` (a script of yours that only looks; exit code 0 holds, 1 doesn't). Paths are absolute or from your home.""")
 def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "", supersedes: str = "",
-             feeling: str = "", questions: str = "", quote: str = "", outside: bool = False, holds_until: str = "") -> str:
+             feeling: str = "", questions: str = "", quote: str = "", outside: bool = False, holds_until: str = "", check: str = "") -> str:
     """Write a durable memory item and index it immediately. `kind` e.g. note, fact, decision, lesson.
     `learned_from` is who or what it came from, as exactly as you can: 'Operator, 03-14 13:03', 'the peer agent, its letter of 03-12',
     'arXiv:2612.30255, its TeX', a web address, 'measured: <the output file>', 'my own inference'. If there are several, put
@@ -149,15 +168,23 @@ def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "
                     "what was meant. Quote a passage exactly as it stands, without your own changes, or leave `quote` empty and say in `learned_from` how you know.")
     if holds_until and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", holds_until):
         return f"Nothing was written: holds_until={holds_until!r} is not a date like 2026-10-19."
+    looks = None
+    if check.strip():
+        from body import checks
+        try:
+            looks = checks.written(check, paths.home())
+        except checks.Unfit as e:
+            return f"Nothing was written, because of the check: {e}. Put the check or the memory right, or leave `check` empty."
     kws = [k.strip() for k in keywords.split(",") if k.strip()]
     olds = [s.strip() for s in supersedes.split(",") if s.strip()]
     qs = [q.strip() for q in questions.splitlines() if q.strip()]
     item_id = index.remember(text, kind=kind, keywords=kws, supersedes=olds, feeling=feeling, questions=qs,
-                             learned_from=who, said=said, outside=outside, holds_until=holds_until)
+                             learned_from=who, said=said, outside=outside, holds_until=holds_until, check=looks)
     near = _still_true(text, item_id, olds) if olds and parts.on("nearest") else ""
     return (f"Remembered as {item_id} (memory/items/{item_id}.json), learned from {who}"
             + (f", resting on Operator's words of {said['at'][:16]}" if said else "")
             + (f", superseding {', '.join(olds)}" if olds else "")
+            + (f", checked ({looks['check']})" if looks else "")
             + (f", with {len(qs)} questions" if qs else "") + "." + near)
 
 
@@ -199,6 +226,50 @@ def keep_skill(name: str, when: str = "", steps: str = "", done: str = "") -> st
         return f"Not kept: {e}."
     _daylog("Agent (skill)", f"{kept.name}: {kept.when}")
     return f"Kept as {kept.file}. You see it in your list from the next breath on." + (f"\n{look}" if look else "")
+
+
+@_tool_of("projects")
+def project_note(name: str, what: str, text: str) -> str:
+    """Add to the record of a piece of work that takes longer than a day, memory/projects/<name>.md. Each new session opens with the open ones, so that nobody has to
+    find out again what you know now. `what`: goal (begins one, or changes its aim), next (the next step; takes the place of the last one), decided (with the reason),
+    failed (what was tried, and why it did not work: at the moment at which you give that way up), open (a question), done, or closed (`text`: how it ended).
+    One thing in each call, in a sentence or two that somebody understands who wasn't there."""
+    from body import projects
+    try:
+        return projects.note(paths.home(), name, what, text)
+    except projects.Unfit as e:
+        return f"Nothing was written: {e}."
+
+
+@_tool_of("outcomes")
+def expect_outcome(what: str, look_on: str, sure: int = 0, why: str = "") -> str:
+    """Write down what you expect to come of something, to learn later whether you were right: advice that somebody acts on, a cause you have named, a repair that is to last,
+    how long something will take. On the day it comes back to you, and you look. `what`: what will be so, in words by which anybody can tell. `look_on`: the day on which
+    it can be seen (2027-03-01, +10d, +3w). `sure`: how sure you are, 50 to 100 percent. `why`: what you go by. Not for what can be looked up now, and not for trifles."""
+    from body import outcomes
+    try:
+        row = outcomes.expect(paths.home(), what, look_on, sure, why)
+    except outcomes.Unfit as e:
+        return f"Nothing was written: {e}."
+    return " ".join(filter(None, (f"Written down as {row['id']}; it comes back to you on {row['look_on']}.", outcomes.record(paths.home(), sure) if sure else "")))
+
+
+@_tool_of("outcomes")
+def settle_outcome(ref: str, came: str, what_happened: str = "", look_again: str = "") -> str:
+    """Say how something that you expected (out_…) came out. `came`: right, partly, wrong, never known, or not yet (`look_again`: when to look next). `what_happened`: what is so
+    now and how you know it, looked up or told and not recalled."""
+    from body import outcomes
+    try:
+        row = outcomes.settle(paths.home(), ref, came, what_happened, look_again)
+    except outcomes.Unfit as e:
+        return f"Nothing was written: {e}."
+    if not row.get("came"):
+        return f"{row['id']} comes back on {row['look_on']}."
+    out = [f"{row['id']} came out {row['came']}." if row["came"] != "never known" else f"{row['id']} is closed, and not counted.", outcomes.record(paths.home())]
+    if row["came"] in ("partly", "wrong"):
+        out.append("If the mistake was yours and could be made again, keep it: remember(kind='own_mistake') with the situation, what you did, and what would have been right. Each of "
+                   "these is asked about in the exam from then on (scripts/exam.py --mistakes).")
+    return " ".join(filter(None, out))
 
 
 @mcp.tool()
@@ -293,15 +364,6 @@ def _parse_every(every: str) -> int:
     return n * 60 if m.group(2).lower().startswith("h") else n
 
 
-def _wake_id(items: list[dict]) -> str:
-    """HHMMSS, or the next second whose id is free: if two wakes set within one second shared an id,
-    cancelling one would cancel both."""
-    t, taken = datetime.now(), {w.get("id") for w in items}
-    while t.strftime("%H%M%S") in taken:
-        t += timedelta(seconds=1)
-    return t.strftime("%H%M%S")
-
-
 @mcp.tool()
 def wake_me(at: str, note: str, every: str = "", only_if: str = "") -> str:
     """Schedule your own next breath. `at` is 'HH:MM' (today, or tomorrow if past), '+45m', '+2h', or an
@@ -332,9 +394,7 @@ def wake_me(at: str, note: str, every: str = "", only_if: str = "") -> str:
     if every_min:
         entry["every_min"] = every_min
     try:
-        with changing(cfg.state_dir / "wakeups.json", []) as items:
-            wid = _wake_id(items)
-            items.append({"id": wid, **entry})
+        wid = set_wake(cfg.state_dir, entry)
     except OSError as e:
         return f"The list of wake-ups can't be changed right now ({e}). Nothing was set; try again."
     return (f"Wake-up {wid} set for {when.strftime('%a %H:%M')}"
@@ -374,9 +434,7 @@ def wake_on(note: str, pid: int = 0, file: str = "", contains: str = "", timeout
             return f"Could not read the path {file!r}."
         on = {"file": path, "contains": contains}
     try:
-        with changing(cfg.state_dir / "wakeups.json", []) as items:
-            wid = _wake_id(items)
-            items.append({"id": wid, "at": deadline.isoformat(timespec="minutes"), "note": note.strip()[:1000], "on": on})
+        wid = set_wake(cfg.state_dir, {"at": deadline.isoformat(timespec="minutes"), "note": note.strip()[:1000], "on": on})
     except OSError as e:
         return f"The list of wake-ups can't be changed right now ({e}). Nothing was set; try again."
     return (f"Wake-up {wid}: on {describe_event(on)}, or at {deadline.strftime('%a %H:%M')} if that has not happened "
@@ -645,6 +703,56 @@ async def publish(repo: str, message: str) -> str:
     return f"{repo}: {state['result']}"
 
 
+@_tool_of("second_reader")
+async def second_look(asked: str, claim: str, files: str = "", evidence: str = "") -> str:
+    """Have somebody who doesn't know how you came to it look over a piece of work before you call it done: code, figures, a text that goes out, a plan that can't be taken back.
+    `asked`: what was wanted, in the words in which it was asked of you. `claim`: what you say is so now. `files`: what they are to read, one path in each line; folders too.
+    `evidence`: what a test or a measurement printed. They get copies of that and nothing else, so leave out how you got there and where you are unsure: it would lead them. They
+    change nothing. It takes some minutes. What comes back is to be checked, like anybody's word."""
+    from body import side
+    from body.config import load
+    cfg = load()
+    task = "\n\n".join([f"# What was asked for\n\n{asked.strip()}", f"# What is claimed\n\n{claim.strip()}", *([f"# The evidence given\n\n{evidence.strip()}"] if evidence.strip() else [])])
+    try:
+        row = await asyncio.to_thread(side.begin, cfg, "look", task, files, tell=False)
+    except (side.Cant, OSError) as e:
+        return f"Nobody looked: {e}."
+    t0, got = time.monotonic(), None
+    while got is None:
+        await asyncio.sleep(0.5)
+        try:
+            got = side.answer(cfg.state_dir, row["id"], give_up=time.monotonic() - t0 >= LOOK_DEADLINE_S)
+        except OSError:                                     # it is being written at this moment
+            continue
+        if got is None and time.monotonic() - t0 >= LOOK_DEADLINE_S:
+            return f"They are still at it ({row['id']}). You are woken when they are done; end this breath, or do something else meanwhile."
+    return f"They broke off: {got['why']}." if got["state"] != "done" else f"Somebody who has seen only the files and the claim says ({side.BACK.as_posix()}/{got['id']}/REPORT.md):\n\n{got['said']}"
+
+
+def _side_job(task: str, files: str = "", web: bool = False, commands: bool = False, minutes: int = 60, stop: str = "") -> str:
+    """Give a piece of work away that would keep you busy for long and can be done without you: reading through a pile of files, looking something up on many pages, a first draft, a conversion.
+    It goes on while you answer Operator and do other things, and you are woken when it is done. Somebody does it who knows nothing of you, of Operator or of this talk, and can't ask: so `task` says
+    all that is needed, what is to come out, in which files and form, and how one sees that it is right. `files`: what it needs, one path in each line; it gets copies, and sees nothing else of
+    this computer. What is private stays out, above all with `web`, which lets it search and read the web. `commands`: it may run programs, shut in with the copies and without a network. What it makes comes into
+    work/side/<id>/, with its report. `minutes` is its limit. `stop`: the id of one that is to end. Keep what needs your judgement, or Operator's word."""
+    from body import side
+    from body.config import load
+    cfg = load()
+    if stop.strip():
+        return f"{stop} has ended; what it had made by then is in {side.BACK.as_posix()}/{stop}/." if side.stop(cfg.home, cfg.state_dir, stop.strip(), "ended by the agent") else f"{stop} does not run."
+    try:
+        row = side.begin(cfg, "work", task, files, web, commands, minutes)
+    except (side.Cant, OSError) as e:
+        return f"It did not begin: {e}."
+    return (f"Side job {row['id']} is at work with {len(row['had'])} file(s), for at most {row['minutes']} min. You are woken when it is done; its report will be {side.BACK.as_posix()}/{row['id']}/REPORT.md. "
+            "Don't wait for it in this breath.")
+
+
+from body import side as _side  # noqa: E402
+if _side.most():
+    mcp.tool(name="side_job")(_side_job)
+
+
 @mcp.tool()
 def body_status() -> str:
     """How this body is doing: your own process ids, session and context size, index, drives, channels,
@@ -707,6 +815,7 @@ def body_status() -> str:
                     + f" — {w['note'][:60]}" for w in ws))
         except (OSError, ValueError):
             pass
+    lines += _side.in_words(cfg.state_dir, now)
     mp = cfg.state_dir / "model.json"
     if mp.exists():
         try:

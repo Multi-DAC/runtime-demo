@@ -758,8 +758,9 @@ def item(item_id: str) -> dict:
         return {}
 
 
-def origin(row: dict, today: date | None = None) -> str:
-    """Where a memory comes from, and whether it can be leaned on, for the line that shows it. "" when it was not written down."""
+def origin(row: dict, today: date | None = None, live: bool = True) -> str:
+    """Where a memory comes from, and whether it can be leaned on, for the line that shows it. "" when it was not written down. `live`: with
+    what its check finds at this moment (body/checks.py)."""
     out, who = [], " ".join(str(row.get("learned_from") or "").split())
     if said := row.get("said"):
         out.append(f"rests on Operator's words of {str(said.get('at'))[:16].replace('T', ' ')}")
@@ -770,6 +771,10 @@ def origin(row: dict, today: date | None = None) -> str:
     until = str(row.get("holds_until") or "")
     if until:
         out.append(f"held until {until}, which is past: check it" if until < (today or date.today()).isoformat() else f"holds until {until}")
+    if live and row.get("check"):
+        from body import checks
+        if found := checks.in_words(row, HOME):
+            out.append(found)
     return " · ".join(out)
 
 
@@ -910,7 +915,7 @@ OUTSIDE = re.compile(r"https?://|\bwww\.|\barxiv\b|\bdoi\b|[\w.+-]+@[\w-]+\.\w|\
 
 def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
              supersedes: list[str] | None = None, feeling: str = "", questions: list[str] | None = None,
-             learned_from: str = "", said: dict | None = None, outside: bool = False, holds_until: str = "") -> str:
+             learned_from: str = "", said: dict | None = None, outside: bool = False, holds_until: str = "", check: dict | None = None) -> str:
     """Append a memory item file (old-body-compatible shape) and index it. `supersedes` names earlier
     item ids this one corrects or replaces; they stay retrievable, labelled. `feeling` is how it
     felt, in Agent's words, indexed so it can be searched for. `questions` are kept beside the item in
@@ -918,7 +923,8 @@ def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
     `learned_from` is who or what it came from. It is kept in the file and shown with the memory, not indexed, so it
     changes no ranking; `source` stays what it was, the hand that wrote the item down. `said` is the message of Operator's that
     it rests on, as State.wrote() found it, with its `words`; only the caller who has looked it up may give it. `outside`: it
-    comes from somewhere that could want the agent to believe it; an address in `learned_from` says so by itself."""
+    comes from somewhere that could want the agent to believe it; an address in `learned_from` says so by itself.
+    `check`: how the body finds out whether it is still so, as checks.written() gave it."""
     now = datetime.now()
     item_id = "itm_" + hashlib.sha1(f"{now.isoformat()}{text}".encode()).hexdigest()[:6]
     row = {
@@ -930,6 +936,7 @@ def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
         **({"said": said} if said else {}),
         **({"outside": True} if outside or OUTSIDE.search(learned_from) else {}),
         **({"holds_until": holds_until} if holds_until else {}),
+        **(check or {}),
         "categories": [kind],
         "related_items": [],
         "links": list(supersedes or []),
@@ -1034,7 +1041,9 @@ def entry(ref: str, around: int = 2, max_chars: int = 12_000) -> str:
             said = f"\nOperator's words: \"{it['said'].get('words')}\"" if it.get("said") else ""
             news = [r[0] for r in conn.execute("SELECT new_ref FROM supersessions WHERE old_ref=?", (ref,))]
             olds = [r[0] for r in conn.execute("SELECT old_ref FROM supersessions WHERE new_ref=?", (ref,))]
-            return "\n".join([head(row) + (f" · {origin(it)}" if origin(it) else ""), row["text"][:max_chars] + said,
+            whence = origin(it, live=not news)
+            return "\n".join([head(row) + (f" · {whence}" if whence else ""), row["text"][:max_chars] + said,
+                              *([f"Its check: {it['check']}"] if it.get("check") else []),
                               *([f"Superseded by {', '.join(news)}"] if news else []), *([f"It supersedes {', '.join(olds)}"] if olds else [])])
         near, m = [], _PIECE.match(ref)
         rows = conn.execute("SELECT * FROM docs WHERE source=? AND id BETWEEN ? AND ? ORDER BY id",

@@ -50,7 +50,7 @@ def test_every_switch_is_asked_somewhere():
     code = "\n".join(f.read_text(encoding="utf-8") for top in ("body", "memory_mcp") for f in (RUNTIME / top).rglob("*.py") if f.name != "parts.py")
     drives = (RUNTIME / "config" / "drives.json").read_text(encoding="utf-8")
     for p in parts.PARTS:
-        assert f'parts.on("{p.name}")' in code or f'"part": "{p.name}"' in drives, p.name
+        assert f'parts.on("{p.name}")' in code or f'_tool_of("{p.name}")' in code or f'"part": "{p.name}"' in drives, p.name
 
 
 def test_the_orientation_holds_a_part_only_while_it_is_on():

@@ -4,6 +4,7 @@
     python scripts/exam.py --to MODEL --yes   the exam, before you change anything
     python scripts/exam.py --yes              after a change: the model in use against the one before it
     python scripts/exam.py --mended --yes     only what the last exam found missing, in the home as it is now
+    python scripts/exam.py --mistakes --yes   every mistake of its own that it has kept, put to the model in use; the same ones each time
 
         --from MODEL    the old one, if it isn't the one in use          --paper       the old model only, for when it won't be there later
         --new           a new paper, though there is a fresh one         --questions N how many are asked for (20)
@@ -173,6 +174,32 @@ class Held:
                                 + (f" — {w}" if (w := marks[q["id"]]["new"]["why"]) else "") for q in lost if q["id"] in marks])
 
 
+    def mistakes(self) -> str:
+        """All that the agent has kept of its own mistakes, each as a situation in which it could be made again."""
+        at, here = exam.book(self.state) / "mistakes.json", self.copy(exam.newest(self.home), "now")
+        have, kept = exam.mistakes(here), store.read_json(at, {})
+        if not have:
+            raise Cant("the agent has kept no mistake of its own yet (a memory of the kind own_mistake)")
+        asked = {k: q for k, q in (kept.get("questions") or {}).items() if k in have}
+        if new := {k: v for k, v in have.items() if k not in asked}:
+            self.say("writing the questions")
+            labels = {f"mistake-{n}": k for n, k in enumerate(new, 1)}
+            got = self.clerk(exam.brief({n: new[k] for n, k in labels.items()}, {"mistake": len(new)}, exam.talk(here)[0]), exam.SETTER)
+            fine, no = exam.fit(got, {n: new[k] for n, k in labels.items()}, {"mistake": len(new)}, here)
+            asked |= {labels[q["source"]]: {**q, "id": labels[q["source"]]} for q in fine}
+            print(f"{len(fine)} new question(s){f'; {len(no)} could not be used: ' + '; '.join(no[:4]) if no else ''}", flush=True)
+        who = exam.called(*self.old, self.cfg.engine)
+        sat = self.sit(f"{who}, its own mistakes", here, self.old, {k: q["say"] for k, q in asked.items()})
+        marks = self.mark([(q, {"now": sat[k]}) for k, q in asked.items() if k in sat])
+        if not marks:
+            raise Cant(f"no question came off{f': {self.trouble}' if self.trouble else ''}")
+        runs = [*(kept.get("runs") or []), {"at": self.since, "mind": who, "got": {k: m["now"]["ok"] for k, m in marks.items()}}]
+        store.write_json(at, {"questions": asked, "runs": runs})
+        return "\n".join([f"Its own mistakes, each in a situation in which it could be made again. {who}:",
+                          *(f"- {'done right' if marks[k]['now']['ok'] else 'MADE AGAIN'}: memory {k}: \"{' '.join(asked[k]['text'].split())[:180]}\"" + (f" — {w}" if (w := marks[k]["now"]["why"]) else "")
+                            for k in marks), "", exam.trend(runs)])
+
+
 def keep(home: Path, state: Path, row: dict) -> Path:
     """For Operator in the state, for the agent in its home: it is about it, and the one who can mend what was missed. A copy for an exam leaves that folder out."""
     now = datetime.now()
@@ -192,7 +219,7 @@ def main() -> int:
         return 0
     paths.load_env()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for flag in ("--yes", "--paper", "--new", "--bare", "--mended"):
+    for flag in ("--yes", "--paper", "--new", "--bare", "--mended", "--mistakes"):
         ap.add_argument(flag, action="store_true")
     for flag in ("--to", "--from", "--effort"):
         ap.add_argument(flag, default="", dest=flag.strip("-").replace("from", "old"))
@@ -220,7 +247,9 @@ def run(cfg, a) -> int:
     # after a change, the paper that the one before it sat is worth keeping, however old it is
     old = exam.named(a.old, cfg.engine) if a.old else was if paper and was != here and new == here and not a.paper else here
     fresh = bool(paper) and was == old and not a.new and (old != here or datetime.now() - datetime.fromisoformat(paper["made"]) < timedelta(days=exam.GOOD_FOR_DAYS))
-    if not a.mended and not a.paper and new == old and not fresh:
+    if a.mistakes:
+        new, fresh = old, False
+    elif not a.mended and not a.paper and new == old and not fresh:
         raise Cant("say with --to which model is to be tested; with no paper from before, there is nothing to compare the one in use with")
     if a.mended and not last.get("got"):
         raise Cant("there has been none yet, so nothing was found missing")
@@ -233,6 +262,12 @@ def run(cfg, a) -> int:
             print(f"The last exam, {last['at'][:10]}:\n{last['report']}\n")
         if paper:
             print(f"There is a paper of {paper['made'][:10]}, with {len(paper['questions'])} questions that {paper['called']} sat ({exam.book(state) / 'paper.json'}).")
+        if a.mistakes:
+            n = len(exam.mistakes(cfg.home))
+            print(f"The agent has kept {n} mistake(s) of its own. To ask the model in use about them takes {n} short runs, {a.at_once} at a time, and one or two background jobs. To start it, add --yes.")
+            if runs := store.read_json(exam.book(state) / "mistakes.json", {}).get("runs"):
+                print(f"So far:\n{exam.trend(runs)}")
+            return 0
         doing = "The last one's misses, asked again" if a.mended else f"{exam.called(*old, cfg.engine)} sits a new paper" if a.paper else \
             f"{exam.called(*new, cfg.engine)} held against {exam.called(*old, cfg.engine)}, on {'that' if fresh else 'a new'} paper"
         most = 0 if fresh or a.mended else 3 * n + 2 * exam.TALK
@@ -253,9 +288,13 @@ def run(cfg, a) -> int:
             if todo := e.todo():
                 raise Cant("; ".join(todo))
         engines.find(cfg.engine)(cfg).install()             # the clerk's settings, if the body has never run
-        held = Held(cfg, a, old, None if a.paper else new)
+        held = Held(cfg, a, old, None if a.paper or a.mistakes else new)
         try:
-            if a.mended:
+            if a.mistakes:
+                text = held.mistakes()
+                print(f"\n{text}")
+                keep(cfg.home, state, {"at": datetime.now().isoformat(timespec="seconds"), "to": exam.called(*old, cfg.engine), "report": text, "got": None})
+            elif a.mended:
                 text = held.mended(last)
                 print(f"\n{text}")
                 keep(cfg.home, state, {**last, "at": datetime.now().isoformat(timespec="seconds"), "report": text, "got": None})
