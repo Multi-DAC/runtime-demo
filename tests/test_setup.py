@@ -18,7 +18,7 @@ from body.engines.base import Engine  # noqa: E402
 from body.engines.claude_code import ClaudeCode  # noqa: E402
 from body.engines.codex import Codex  # noqa: E402
 from body.engines.qwen import Qwen  # noqa: E402
-from here import WINDOWS, program  # noqa: E402
+from here import WINDOWS, program, python  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("setup_script", RUNTIME / "scripts" / "setup.py")
 S = importlib.util.module_from_spec(spec)
@@ -456,3 +456,18 @@ def test_the_first_steps_need_nothing_but_python():
     assert p.returncode == 0, p.stderr[-900:]
     last = p.stdout.strip().splitlines()[-1]
     assert last.startswith("0 [") and "-m pip" in last and "-m pip --disable-pip-version-check', True" not in last and last.endswith("[]"), p.stdout[-900:]
+
+
+def test_who_asks_a_script_for_help_gets_it_and_nothing_else_happens():
+    """Somebody who tries --help wants to know what it would do, and not to have it done."""
+    import ast
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        d, procs = Path(tmp), {}
+        env = {**os.environ, "AGENT_HOME": str(d / "home"), "AGENT_STATE_DIR": str(d / "state"), "AGENT_ENV_FILE": "none", "AGENT_ENGINE": "stub"}
+        for f in sorted((RUNTIME / "scripts").glob("*.py")):
+            procs[f] = subprocess.Popen([python(), "-B", str(f), "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=tmp)
+        for f, p in procs.items():
+            said = p.communicate(timeout=90)[0].decode("utf-8", "replace")
+            first = (ast.get_docstring(ast.parse(f.read_text(encoding="utf-8"))) or "").split("\n")[0]
+            assert p.returncode == 0 and (first[:30] in said or "usage:" in said), (f.name, p.returncode, said[-400:])
+        assert not list(d.iterdir()), list(d.rglob("*"))
