@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 250" role="img" aria-label="Using a memory nobody mentioned. Right answers to requests that go wrong unless the agent thinks of what it knows about you. 13 memories: Aids off 42%, Aids on 100%; About 1,000 memories: Aids off 42%, Aids on 78%" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+<text x="0" y="20" fill="#f0f6fc" font-size="18" font-weight="600" text-anchor="start">Using a memory nobody mentioned</text>
+<text x="0" y="42" fill="#9198a1" font-size="14" font-weight="400" text-anchor="start">Right answers to requests that go wrong unless the agent thinks of what it knows about you</text>
+<text x="0" y="78" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="start">13 memories</text>
+<text x="164" y="106" fill="#9198a1" font-size="14" font-weight="400" text-anchor="end">Aids off</text>
+<path d="M176 93H392.1a4 4 0 0 1 4 4V107a4 4 0 0 1 -4 4H176Z" fill="#59616b"/>
+<text x="404.08" y="107" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="start">42%</text>
+<text x="164" y="134" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="end">Aids on</text>
+<path d="M176 121H696.0a4 4 0 0 1 4 4V135a4 4 0 0 1 -4 4H176Z" fill="#2da56c"/>
+<text x="708" y="135" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="start">100%</text>
+<path d="M175.5 88V144" stroke="#3d444d"/>
+<text x="0" y="172" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="start">About 1,000 memories</text>
+<text x="164" y="200" fill="#9198a1" font-size="14" font-weight="400" text-anchor="end">Aids off</text>
+<path d="M176 187H392.1a4 4 0 0 1 4 4V201a4 4 0 0 1 -4 4H176Z" fill="#59616b"/>
+<text x="404.08" y="201" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="start">42%</text>
+<text x="164" y="228" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="end">Aids on</text>
+<path d="M176 215H580.7a4 4 0 0 1 4 4V229a4 4 0 0 1 -4 4H176Z" fill="#2da56c"/>
+<text x="592.72" y="229" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="start">78%</text>
+<path d="M175.5 182V238" stroke="#3d444d"/>
+</svg>

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 362" role="img" aria-label="Finding the right memory. Recall@5: share of the evidence found in the first five results. LoCoMo, 400 questions: Keywords 51.1%, Embeddings 53.9%, Both 55.0%, Both + reranker 74.3%; LongMemEval-S, 80 questions: Keywords 90.5%, Embeddings 97.3%, Both 96.1%, Both + reranker 97.6%" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+<text x="0" y="20" fill="#f0f6fc" font-size="18" font-weight="600" text-anchor="start">Finding the right memory</text>
+<text x="0" y="42" fill="#9198a1" font-size="14" font-weight="400" text-anchor="start">Recall@5: share of the evidence found in the first five results</text>
+<text x="0" y="78" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="start">LoCoMo, 400 questions</text>
+<text x="164" y="106" fill="#9198a1" font-size="14" font-weight="400" text-anchor="end">Keywords</text>
+<path d="M176 93H439.8a4 4 0 0 1 4 4V107a4 4 0 0 1 -4 4H176Z" fill="#59616b"/>
+<text x="451.764" y="107" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="start">51.1%</text>
+<text x="164" y="134" fill="#9198a1" font-size="14" font-weight="400" text-anchor="end">Embeddings</text>
+<path d="M176 121H454.4a4 4 0 0 1 4 4V135a4 4 0 0 1 -4 4H176Z" fill="#59616b"/>
+<text x="466.436" y="135" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="start">53.9%</text>
+<text x="164" y="162" fill="#9198a1" font-size="14" font-weight="400" text-anchor="end">Both</text>
+<path d="M176 149H460.2a4 4 0 0 1 4 4V163a4 4 0 0 1 -4 4H176Z" fill="#59616b"/>
+<text x="472.2" y="163" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="start">55.0%</text>
+<text x="164" y="190" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="end">Both + reranker</text>
+<path d="M176 177H561.3a4 4 0 0 1 4 4V191a4 4 0 0 1 -4 4H176Z" fill="#2da56c"/>
+<text x="573.332" y="191" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="start">74.3%</text>
+<path d="M175.5 88V200" stroke="#3d444d"/>
+<text x="0" y="228" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="start">LongMemEval-S, 80 questions</text>
+<text x="164" y="256" fill="#9198a1" font-size="14" font-weight="400" text-anchor="end">Keywords</text>
+<path d="M176 243H646.2a4 4 0 0 1 4 4V257a4 4 0 0 1 -4 4H176Z" fill="#59616b"/>
+<text x="658.22" y="257" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="start">90.5%</text>
+<text x="164" y="284" fill="#9198a1" font-size="14" font-weight="400" text-anchor="end">Embeddings</text>
+<path d="M176 271H681.9a4 4 0 0 1 4 4V285a4 4 0 0 1 -4 4H176Z" fill="#59616b"/>
+<text x="693.852" y="285" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="start">97.3%</text>
+<text x="164" y="312" fill="#9198a1" font-size="14" font-weight="400" text-anchor="end">Both</text>
+<path d="M176 299H675.6a4 4 0 0 1 4 4V313a4 4 0 0 1 -4 4H176Z" fill="#59616b"/>
+<text x="687.564" y="313" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="start">96.1%</text>
+<text x="164" y="340" fill="#f0f6fc" font-size="14" font-weight="400" text-anchor="end">Both + reranker</text>
+<path d="M176 327H683.4a4 4 0 0 1 4 4V341a4 4 0 0 1 -4 4H176Z" fill="#2da56c"/>
+<text x="695.424" y="341" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="start">97.6%</text>
+<path d="M175.5 238V350" stroke="#3d444d"/>
+</svg>

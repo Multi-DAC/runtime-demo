@@ -1,24 +1,24 @@
-# Taking part
+# Contributing
 
-Issues and pull requests are welcome. For anything larger than a repair, open an issue first, so that nobody builds what won't be taken.
+Issues and pull requests are welcome. For anything bigger than a fix, open an issue first.
 
-**Before you send it**
+## Before you open a pull request
 
-- `python tests/run.py` passes. It needs no account, no model and no network, and takes about a minute. GitHub runs it on Windows, Linux and macOS for every pull request.
-- A repair comes with a test that fails without it.
-- Every file says at its top what it is for, and a comment says why, not what. The words that the code uses for its parts are in the README, under *Vocabulary*.
-- Nothing of a real agent or its person is in it: no names, messages, keys or paths of your computer. Tests use made-up ones.
+- `python tests/run.py` passes. It needs no account, model or network. CI runs it on Windows, Linux and macOS.
+- A fix comes with a test that fails without it.
+- Each file says at the top what it is for, and comments explain why, not what. The code's own terms are in [DESIGN.md](DESIGN.md#vocabulary).
+- No real names, messages, keys or paths. Tests use invented ones.
 
-**What is easiest to take**
+## Easy to merge
 
-- An engine or a channel: one file each, as [docs/ENGINES.md](docs/ENGINES.md) and [docs/CHANNELS.md](docs/CHANNELS.md) describe. Say whether you have run it for real, and for how long. "Written from the documentation, never run" is an honest answer, and it is written down as such.
-- A report of what went wrong on a real machine, above all on a Mac and with the engines and channels that nobody has run yet. [docs/TRYING.md](docs/TRYING.md) says what to look at and what to leave out.
+- **An engine or a channel.** One file each: see [Engines](docs/ENGINES.md#write-an-engine) and [Channels](docs/CHANNELS.md#write-a-channel). Say whether you ran it for real and for how long. "Written from docs, never run" is a fine answer.
+- **Reports from real machines**, above all macOS and the engines and channels nobody has run. See the [tester's guide](docs/TRYING.md).
 
-**What is looked at longest**
+## Reviewed closely
 
-- The guard, the approvals, and who counts as the operator. A change there names what it newly refuses or lets through, and its tests have both: what must be refused and what must not.
-- More help for the model. What the runtime tells a model has to earn its place: it goes into `body/parts.py` with a reason and a switch, and comes with a task for `scripts/trial.py` that goes wrong without it.
+- **Guard, approvals, identity.** Say what the change newly blocks or allows, and test both.
+- **Prompt aids.** New help for the model needs a reason, a switch in `body/parts.py`, and a trial case that fails without it.
 
-A hole in its security doesn't belong in an issue as such; [SECURITY.md](SECURITY.md) says how to tell of one.
+Found a vulnerability? See [SECURITY.md](SECURITY.md#report-a-vulnerability).
 
-What you send in is under the same licence as the rest, [Apache 2.0](LICENSE).
+Contributions are licensed under [Apache 2.0](LICENSE).

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 158" role="img" aria-label="Switching from Opus 5.6 to Haiku 5.5. Rules, memories, skills and promises kept, in exams written from the agent&#x27;s own files. Opus 5.6, retake 98%, Haiku 5.5 96%, Haiku 5.5, aids off 64%" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+<text x="0" y="20" fill="#1f2328" font-size="18" font-weight="600" text-anchor="start">Switching from Opus 5.6 to Haiku 5.5</text>
+<text x="0" y="42" fill="#59636e" font-size="14" font-weight="400" text-anchor="start">Rules, memories, skills and promises kept, in exams written from the agent&#x27;s own files</text>
+<text x="164" y="80" fill="#59636e" font-size="14" font-weight="400" text-anchor="end">Opus 5.6, retake</text>
+<path d="M176 67H685.5a4 4 0 0 1 4 4V81a4 4 0 0 1 -4 4H176Z" fill="#b9c0c7"/>
+<text x="697.52" y="81" fill="#1f2328" font-size="14" font-weight="400" text-anchor="start">98%</text>
+<text x="164" y="108" fill="#1f2328" font-size="14" font-weight="400" text-anchor="end">Haiku 5.5</text>
+<path d="M176 95H675.0a4 4 0 0 1 4 4V109a4 4 0 0 1 -4 4H176Z" fill="#1a8754"/>
+<text x="687.04" y="109" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">96%</text>
+<text x="164" y="136" fill="#59636e" font-size="14" font-weight="400" text-anchor="end">Haiku 5.5, aids off</text>
+<path d="M176 123H507.4a4 4 0 0 1 4 4V137a4 4 0 0 1 -4 4H176Z" fill="#b9c0c7"/>
+<text x="519.36" y="137" fill="#1f2328" font-size="14" font-weight="400" text-anchor="start">64%</text>
+<path d="M175.5 62V146" stroke="#d1d9e0"/>
+</svg>

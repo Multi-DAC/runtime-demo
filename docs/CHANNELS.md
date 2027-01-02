@@ -1,110 +1,92 @@
-# Channels: where Operator and the agent write to each other
+# Channels
 
-All channels are one conversation. Whatever Operator writes, anywhere, lands in one inbox, and the answer goes to where
-they wrote last. What the agent says unasked goes there too. When a channel doesn't take a message, the next one in the
-list does. `AGENT_CHANNELS` in `.env` names those in use, the usual one first; `scripts/setup.py` asks for each one's keys and
-then has you answer with a number that only its screen shows, so that nobody else can be taken for you.
+All channels share one conversation. Write from anywhere, and the reply goes to the channel you used last. If a channel fails, the next one in the list takes over.
 
-| name | what it needs | a yes here can let a change into the runtime | tried against the real service |
+```bash
+AGENT_CHANNELS=telegram,page     # in .env, default first
+```
+
+Setup asks for each channel's keys and has you confirm your identity with a number that only its screen shows.
+
+| Channel | Needs | Can approve runtime changes | Tested |
 |---|---|---|---|
-| `telegram` | a bot from @BotFather | yes, also by a button under the question | what it is built from is in daily use; this version, with the buttons, only against a stand-in |
-| `discord` | a bot, and a server that you share with it | yes | no, only against a stand-in |
-| `slack` | an app of your own in your workspace | yes | no, only against a stand-in |
-| `matrix` | an account for the agent, a room with encryption off | yes | no, only against a stand-in |
-| `signal` | [signal-cli](https://github.com/AsamK/signal-cli) beside the body, with a number for the agent | yes | no, only against a stand-in |
-| `email` | a mailbox for the agent, never yours | no: whoever gets into the mailbox could write it | no, only against a stand-in |
-| `page` | nothing: a passphrase that the setup makes | yes, and it shows every line that would change | yes, on this computer |
+| `telegram` | A bot from @BotFather | Yes, with buttons | 🧪 Stand-in; the code it comes from is in daily use |
+| `discord` | A bot and a shared server | Yes | 🧪 Stand-in |
+| `slack` | Your own app in your workspace | Yes | 🧪 Stand-in |
+| `matrix` | An account and an unencrypted room | Yes | 🧪 Stand-in |
+| `signal` | [signal-cli](https://github.com/AsamK/signal-cli) with its own number | Yes | 🧪 Stand-in |
+| `email` | A mailbox of its own, never yours | No | 🧪 Stand-in |
+| `page` | A passphrase | Yes, with a full diff | ✅ Live |
 
-Who can read along: Telegram's, Discord's, Slack's and your mail provider's servers see what is written. So does the server
-of a Matrix room without encryption, which is why a server of your own is the place for that one. Signal is encrypted from
-end to end, up to signal-cli on your computer. The page never leaves the computer.
+- **Only you are heard.** Messages from anyone else are dropped before anything is downloaded. (signal-cli itself does fetch strangers' attachments; the runtime never opens them.)
+- **Who can read along:** the servers of Telegram, Discord, Slack, your mail provider and an unencrypted Matrix room. Signal is end-to-end encrypted up to your computer. The page never leaves it.
+- **Edits aren't seen.** Send a correction as a new message.
 
-Only a private chat with the one person named in `.env` is listened to. Everybody else is ignored before anything of
-theirs is fetched or kept. (signal-cli itself does fetch attachments that strangers send; the body never looks at them.)
-Edits are not seen: correct yourself with a new message.
+## Commands
 
-## Four words that the body answers itself
-
-| | |
+| Command | Effect |
 |---|---|
-| `/stop` | ends what the agent is doing now, with every program that it started for it, and nothing starts by itself until `/go` |
-| `/pause` | lets that finish; nothing starts by itself until `/go` |
-| `/go` | as before; what was to be done in the meantime and still can be is done now |
-| `/status` | what it is doing, what the day has used, what comes next, what waits for you |
+| `/stop` | Ends the current run and everything it started. Nothing starts on its own until `/go` |
+| `/pause` | Lets the current run finish, then the same |
+| `/go` | Resumes and catches up on what is still due |
+| `/status` | Current run, today's usage, what's next, what waits for you |
 
-No model is asked, so they work when it is stuck, away, or is the trouble itself. Write the word alone, on any channel (`!stop` where an app
-keeps `/` for itself, as Slack does). In a pause you are still answered. From e-mail and from programs with the page's key, `/go` is not
-taken: they can hold things up, and not set them going.
+They work without the model. Use `!stop` in apps that reserve `/`, such as Slack. A paused agent still answers you. Email and API clients can stop the agent but not resume it.
 
-`AGENT_DAY_TOKENS` in `.env` makes such a pause by itself once the day has used that much, and ends it at midnight; you are told. It is looked
-at between two breaths, so one that is running is not cut off. The setup asks for it where you pay by use.
+`AGENT_DAY_TOKENS` pauses the agent once the day's tokens are used and resumes at midnight. A run in progress isn't cut off.
 
-## The page
+## Web page
 
-`http://127.0.0.1:8377`, or `python scripts/talk.py` in a terminal. It needs no account, so it is where a new agent is usually met first.
+`http://127.0.0.1:8377`. No account needed.
 
-| | |
+| Tab | What's there |
 |---|---|
-| Chat | The whole conversation from every channel. On its first day the agent writes first |
-| Proposals | Each with every line that it would change, and the button that approves it |
-| Plan | The day's drives, what it wants to be woken for, the last breaths; pause and stop |
-| Memory | What it remembers, to be looked through, corrected and erased |
-| Skills | What it has learnt to do, how often each is opened; drafts to take, and what lies aside ([SKILLS.md](SKILLS.md)) |
-| Settings | How it is and what went wrong lately; which model, how much it thinks, the limit for a day, which reminders it gets |
+| Chat | The whole conversation, from every channel |
+| Proposals | Runtime changes as diffs, with an approve button |
+| Plan | Today's schedule, reminders, recent runs, pause and stop |
+| Memory | Browse, correct and erase |
+| Skills | Usage, drafts and retired skills |
+| Settings | Health, model, effort, daily limit, prompt aids, model exam |
 
-Keys, channels and whose word counts can't be set there, only with the setup. What you do set is noted in the day's log, where the agent sees it.
+Keys, channels and your identity can only be changed in the terminal setup.
 
-What the agent writes is shown with its emphasis, lists, tables and links, and nothing in it is taken as a part of the page. Beside a link stands the address that it really leads to.
+The page listens on localhost only and asks for a passphrase, stored as a scrypt digest. You stay signed in for twelve hours or until you close the tab. Sign out when you're done, because other programs on your account could read the browser's files.
 
-It answers on this computer's own address only. That shuts out the network, and not the programs that run here; the agent's own
-commands are among them. What keeps them out is the passphrase, of which the body keeps only a scrypt digest. You are signed in
-for twelve hours, or until you close the tab; until then your browser holds the proof of it in its own files, which a program that
-runs as you could read, so leave when you are done. A yes on the page counts for what stood above the button, and is refused if
-anything of it has changed since. The page is
-never the only place for something urgent: nobody may be looking at it, so what the agent says unasked goes to another
-channel if there is one.
+**From your phone:** put it behind something that signs you in and encrypts, such as `tailscale serve`, and add the host to `AGENT_PAGE_HOSTS`. Don't forward the port on your router.
 
-To reach it from your phone, put it behind something that signs you in and encrypts, such as Tailscale's `tailscale serve`,
-and name the host that you then type in `AGENT_PAGE_HOSTS`. Don't forward the port on your router.
+## HTTP API
 
-## Programs: a bridge, or something that calls the agent
+Setup creates `AGENT_PAGE_KEY` if you say programs will connect. Send it as `Authorization: Bearer <key>`.
 
-The setup makes `AGENT_PAGE_KEY` when you say that programs will use it. With `Authorization: Bearer <key>`:
-
-| call | what it does |
+| Call | Does |
 |---|---|
-| `POST /api/say` with `{"text": "…"}` | a message to the agent |
-| `POST /api/file`, the bytes, `X-Name: photo.jpg` | a file for it (up to 50 MB) |
-| `GET /api/chat?heard=0&said=0&wait=1` | what was written since these two numbers, on every channel; it waits up to 25 seconds for something. Give back the `heard` and `said` of the last answer |
-| `GET /api/file?key=s12` | a file that the agent sent, by the `key` of its message |
-| `POST /event/<name>`, any text | wakes the agent: "something outside calls you", with each line of the text marked as not yours, and as nobody's instruction. Up to 20 can wait |
+| `POST /api/say` `{"text": "…"}` | Sends a message to the agent |
+| `POST /api/file` with `X-Name: photo.jpg` | Sends a file, up to 50 MB |
+| `GET /api/chat?heard=0&said=0&wait=1` | Long-polls for new messages; pass back the last `heard` and `said` |
+| `GET /api/file?key=s12` | Downloads a file the agent sent |
+| `POST /event/<name>` | Wakes the agent with outside text, marked as untrusted. Up to 20 can queue |
 
-Text that comes with the key is read like a message, and no yes in it approves anything: a program can't prove whose words
-it carries.
+```bash
+curl -H "Authorization: Bearer $AGENT_PAGE_KEY" \
+  --data "The washing machine is done" http://127.0.0.1:8377/event/laundry
+```
 
-    curl -H "Authorization: Bearer $AGENT_PAGE_KEY" --data "The washing machine is done" http://127.0.0.1:8377/event/laundry
+Nothing sent with the key can approve a change.
 
-**WhatsApp, iMessage and others** have no door that a program on your computer could simply use, or forbid it. A bridge that you
-run yourself can carry them: it gives what you write there to `/api/say`, and reads `/api/chat` for what to pass on (the rows
-whose `who` is `agent` or `body`, and whose `on` is `Local page`). Check the service's terms first: WhatsApp closes accounts
-that it finds in the hands of a program.
+**WhatsApp, iMessage and others** have no safe local API. You can run your own bridge: send to `/api/say`, and relay rows from `/api/chat` whose `who` is `agent` or `body` and whose `on` is `Local page`. WhatsApp closes accounts it finds automated, so check the terms first.
 
-## To add a channel
+## Write a channel
 
-One file in `body/channels/`, and its name in `NAMES` in `body/channels/__init__.py`. Subclass `Channel` (`body/channels/base.py`):
+Add one file to `body/channels/`, subclass `Channel`, and register it in `NAMES` (`body/channels/__init__.py`).
 
-- `keys`, `settings`: what it needs. Keys must stand in `KEYS` in `body/paths.py` too; they lie in the file with the keys. Who
-  Operator is on the service is a setting, so that only `.env` can say it.
-- `_hear(mark)`: what has come since `mark`, oldest first, as `(the new mark, whatever the service gave)`. It may wait up to half a
-  minute. Call `self.rest()` between looks at a service that doesn't say by itself when something comes. If the service gives
-  each message only once, put it into a `Spool` first.
-- `from_operator(raw)` and `read(raw)`: a `Heard`, or None when it isn't Operator's own. `text` is for their words only: what they
-  forward goes into `passed_on`, what they point at into `about`. `order` has to grow along the chat and be comparable with what
-  `_say` returns, because a yes counts only after the question; where you can't have that, or can't be sure who writes, set
-  `approves = False`.
-- `_say(piece, mark, answers)` and `_put(path, caption, kind)`: raise `Refused` when the service says no for good, `Busy(seconds)` when it
-  wants you to wait, `Trouble` for the rest, and let `httpx`'s errors through. If a second try with the same `mark` can't arrive
-  twice, set `once = True`.
-- `how` and `asks`: what the setup says and asks.
+| Member | What it does |
+|---|---|
+| `keys`, `settings` | What it needs. Keys also go in `KEYS` (`body/paths.py`). Your identity is a setting, so only `.env` can name you |
+| `_hear(mark)` | Returns `(new mark, raw messages)`, oldest first. May wait up to half a minute; otherwise call `self.rest()` between polls. If messages are delivered only once, write them to a `Spool` first |
+| `from_operator(raw)`, `read(raw)` | Return a `Heard`, or `None` if it isn't you. Your words go in `text`, forwards in `passed_on`, quotes in `about` |
+| `_say(...)`, `_put(...)` | Send text and files. Raise `Refused`, `Busy(seconds)` or `Trouble`. Set `once = True` if a retry can't arrive twice |
+| `how`, `asks` | What setup says and asks |
 
-`tests/test_channels.py` has a stand-in for each service to copy from.
+`order` must increase along the chat and be comparable with what `_say` returns, since an approval only counts after the question. If you can't guarantee that, or the sender's identity, set `approves = False`.
+
+`tests/test_channels.py` has a stand-in for each service.

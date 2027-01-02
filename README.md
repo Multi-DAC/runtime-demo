@@ -1,183 +1,196 @@
-# runtime-demo
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+    <img src="docs/assets/banner-light.svg" alt="runtime-demo. One agent. Any model. Every day." width="100%">
+  </picture>
+</p>
 
-The runtime for a persistent autonomous agent. It keeps one agent running day after day on your own computer: it receives messages, runs scheduled work, keeps long-term memory, and recovers by itself after a crash or reboot. It runs on Windows, Linux and macOS.
+<p align="center"><strong>A persistent AI agent that keeps its memory, rules and promises when you change the model.</strong></p>
 
-You talk to it where you already are: Telegram, Discord, Slack, Matrix, Signal, e-mail, or a page on your own computer. All of them are one conversation ([docs/CHANNELS.md](docs/CHANNELS.md)).
+<p align="center">
+  <a href="https://github.com/Multi-DAC/runtime-demo/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/Multi-DAC/runtime-demo/tests.yml?branch=model-agnostic&style=flat-square&label=tests" alt="Test status"></a>
+  <img src="https://img.shields.io/badge/python-3.12+-2f6b4f?style=flat-square" alt="Python 3.12 or newer">
+  <img src="https://img.shields.io/badge/runs_on-Windows_|_Linux_|_macOS-2f6b4f?style=flat-square" alt="Runs on Windows, Linux and macOS">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-2f6b4f?style=flat-square" alt="License: Apache 2.0"></a>
+  <img src="https://img.shields.io/badge/status-pre--release-9a4a1c?style=flat-square" alt="Status: pre-release">
+</p>
 
-The model behind the agent can be changed. The runtime drives the command-line program of a coding agent (Claude Code, Google's Antigravity CLI and others), and everything it knows about such a program is in one file. It can also do without one, and talk to a model's API or to a model on your own computer. Whatever the runtime adds to help a model along can be switched off for a model that no longer needs it, and a trial says which that is ([docs/PARTS.md](docs/PARTS.md)). Before you change the model, an exam made from the agent's own memories, rules and skills shows what the new one would lose of them ([docs/EXAM.md](docs/EXAM.md)).
+<p align="center">
+  <a href="#quick-install">Install</a> ·
+  <a href="#by-the-numbers">Benchmarks</a> ·
+  <a href="#documentation">Docs</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="DESIGN.md">Design</a>
+</p>
 
-What the agent remembers, what it has promised and the rules it was given are files, and they stay when the model changes. How it sounds comes partly from the model. As far as it has been seen here, most of that stays within one maker's family of models, though a much smaller one can be told apart; from another maker's, expect another voice. So the model that goes picks examples of how the agent talks and leaves a letter for the next one, and the exam shows how much has changed.
+runtime-demo keeps one agent running on your own computer, day after day. It answers your messages, does scheduled work, remembers what matters, and recovers by itself after a crash or reboot. The agent is a folder of plain files. The model is a setting.
 
-It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. That design has run one agent almost every day since September 2026, on five Claude models in turn, and a second one on Gemini since November 2026. About a third of the code here runs in the first of them, most of the core among it. The setup, the page, the direct way to a model's API, the backup, the skills and the exam are newer: they have tests and short runs behind them, and no long one. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/page-dark.png">
+    <img src="docs/assets/page-light.png" alt="The chat page. A potter says a new red glaze goes into the kiln tomorrow; the agent recalls that this glaze needs another kiln and says so." width="85%">
+  </picture>
+  <br><sub>The local page, with an invented potter and a real reply by Opus 5.6. Nobody asked about the other kiln. The agent remembered it.</sub>
+</p>
 
-About 24,000 lines of Python in 103 files, and 532 unit tests.
+## Features
 
-## Setting it up
+<table>
+<tr><td width="27%"><b>One agent, any model</b></td><td>Identity, memory, rules and promises are files, so they survive a model change. The outgoing model picks samples of the agent's voice and writes the next one a letter.</td></tr>
+<tr><td width="27%"><b>Memory you can check</b></td><td>Hybrid search with a reranker. Every memory names its source, quotes of you are verified against what you wrote, and corrections supersede instead of overwriting.</td></tr>
+<tr><td width="27%"><b>Unprompted recall</b></td><td>Relevant memories arrive with your message, before the agent knows it should look.</td></tr>
+<tr><td width="27%"><b>Habits become skills</b></td><td>Work that took three tries is kept as a <a href="https://agentskills.io">skill</a>. A weekly job mines the last month for more.</td></tr>
+<tr><td width="27%"><b>One conversation everywhere</b></td><td>Telegram, Discord, Slack, Matrix, Signal, email and a local web page share one thread.</td></tr>
+<tr><td width="27%"><b>Works on its own</b></td><td>Scheduled tasks, reminders the agent sets itself, and wake-ups when a process exits, a file appears or a webhook calls.</td></tr>
+<tr><td width="27%"><b>You approve runtime changes</b></td><td>The agent doesn't edit its own runtime. It proposes, you reply <code>ok</code>, tests run, and a failure rolls back.</td></tr>
+<tr><td width="27%"><b>Built to stay up</b></td><td>Supervisor, watchdog, encrypted nightly backups, and a morning check that nothing went missing.</td></tr>
+<tr><td width="27%"><b>Less scaffolding, not more</b></td><td>Every prompt aid has an off switch and a trial that shows whether your model still needs it.</td></tr>
+</table>
 
-Read [SECURITY.md](SECURITY.md) first. In short: the agent can do whatever your user account can do. Give it an account of its own, or a machine.
+## Quick install
 
-You need Python 3.12 or newer and git (on Windows, Git for Windows). Then, in this folder:
+> [!WARNING]
+> The agent can do anything your user account can do. Give it its own account, a virtual machine or a spare computer, and read [SECURITY.md](SECURITY.md) first.
 
+You need Python 3.12+ and git.
+
+```bash
+# Linux, macOS
+git clone -b model-agnostic https://github.com/Multi-DAC/runtime-demo
+cd runtime-demo
+sh setup.sh
 ```
-setup.cmd          Windows (in PowerShell: .\setup.cmd)
-sh setup.sh        Linux and macOS
+
+```powershell
+# Windows
+git clone -b model-agnostic https://github.com/Multi-DAC/runtime-demo
+cd runtime-demo
+.\setup.cmd
 ```
 
-It asks some ten questions, one at a time: which program or model is to run the mind, where the agent's folder should be, what the two of you are called, where you want to talk, and into which folder a locked copy of everything goes each night. It finds out what is there already, and offers to install the program you chose and to start its sign-in. Nothing is installed, signed in to or started without a yes to that very thing. What few people want to change is taken as usual and named at the end; `--all` asks about that as well. At the end it can try the engine for real, have the system start the agent whenever you sign in, and open its page in your browser.
+Setup asks about ten questions: engine, names, channels, backup folder. It installs and signs in to nothing without a yes, then opens the page, where the agent writes first.
 
-There the agent writes first: who it is, and what it would like to know of you. Tell it what you want off your hands and when it is not to write to you. The page also shows its plan, its memory, what it has learnt to do and how it is, and has the settings that you may want to change. For your phone, run the setup again and add Telegram or another channel.
+**No account?** Run the whole thing with a scripted stand-in for the model:
 
-To see the runtime move with no account and no model at all:
-
-```
-setup.cmd --auto --set understood=yes --set engine=stub          (or: sh setup.sh …)
+```bash
+sh setup.sh --auto --set understood=yes --set engine=stub
 ```
 
-It prints how to start it and the passphrase for its page.
+## Commands
 
-Afterwards, `python` standing for `.venv\Scripts\python.exe` or `.venv/bin/python`:
+`python` is the one in `.venv`.
 
-| | |
-|---|---|
-| `python scripts/configure.py` | what is set, and what is missing |
-| `python scripts/check_engine.py` | tries the engine for real, in a throwaway home |
-| `python scripts/start.py` | runs the agent in this window |
-| `python scripts/autostart.py on` (`off`, `remove`) | lets the system start it, and look after it |
-| `python scripts/status.py` | how it is |
-| `python scripts/talk.py` | a talk with it in a terminal |
-| `python scripts/trial.py` | what the runtime tells the model at each start, what that costs, and whether this model needs it |
-| `python scripts/exam.py` | whether the agent is still itself with another model: both sit an exam made from its own files |
-| `python scripts/backup.py` | everything in one locked file, the full session records beside it, and back again with `--restore` |
-| `python scripts/update.py` | what is new; `--yes` takes it, after a test apart from the running copy |
-| `python scripts/import_memory.py` | brings in what another assistant knows of you: an export from ChatGPT or Claude, a folder of notes |
-| `python scripts/erase.py "words"` | takes words out of everything that is kept here, the history of the files included |
+```bash
+python scripts/start.py             # Run the agent in this window
+python scripts/autostart.py on      # Start with the system (off, remove)
+python scripts/talk.py              # Chat in the terminal
+python scripts/status.py            # Health at a glance
+python scripts/configure.py         # What is set and what is missing
+python scripts/check_engine.py      # Test the engine for real in a throwaway home
+python scripts/exam.py              # What would another model lose?
+python scripts/trial.py             # Which prompt aids does this model need?
+python scripts/backup.py            # Encrypted backup (--restore brings it back)
+python scripts/update.py            # See what is new (--yes installs it after testing)
+python scripts/import_memory.py     # Import from ChatGPT, Claude or a folder of notes
+python scripts/erase.py "words"     # Remove words everywhere, git history included
+```
 
-Who the agent is stands in `AGENTS.md` in its own folder. The setup writes a short one to begin with; the rest is up to you.
+From any chat: `/stop`, `/pause`, `/go`, `/status`. They work without the model.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    you([You]) <--> channels["<b>Channels</b><br/>Telegram, Discord, Slack,<br/>Matrix, Signal, email, web"]
+    channels <--> runtime["<b>Runtime</b><br/>sessions, scheduler,<br/>memory search, guard"]
+    runtime <--> engine["<b>Engine</b><br/>Claude Code, Antigravity,<br/>direct API, and more"]
+    engine <--> model([Any model])
+    runtime <--> home[("<b>Agent home</b><br/>identity, memory, skills,<br/>promises: files in git")]
+```
+
+- **Runtime** is this repository. It owns sessions, schedules, limits, approvals and backups.
+- **Agent home** is a separate folder in its own git repository. It holds everything that makes the agent who it is.
+- **Engines** wrap one program each. Swap the engine and the home stays where it is.
+- **The guard** reads every tool call before it runs and refuses a list of dangerous ones.
+
+More in [DESIGN.md](DESIGN.md).
+
+## By the numbers
+
+<table>
+<tr><td width="27%"><b>6,896 runs on 117 of 118 days</b></td><td>The first agent on this design, across five Claude models, since September 2026. A second has run on Gemini since November.</td></tr>
+<tr><td width="27%"><b>1 session a day</b></td><td>Down from 35 to 79 cold starts, each reloading 25,000 to 35,000 tokens.</td></tr>
+<tr><td width="27%"><b>43 of 45 kept</b></td><td>Rules, memories, skills and promises that survived a switch from Opus 5.6 to Haiku 5.5.</td></tr>
+<tr><td width="27%"><b>532 tests on 3 systems</b></td><td>No model and no network needed.</td></tr>
+</table>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/recall-dark.svg">
+  <img src="docs/assets/recall-light.svg" alt="Recall at 5. LoCoMo: keywords 51.1%, embeddings 53.9%, both 55.0%, both with reranker 74.3%. LongMemEval-S: 90.5%, 97.3%, 96.1%, 97.6%." width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/unprompted-dark.svg">
+  <img src="docs/assets/unprompted-light.svg" alt="Right answers that depend on an unmentioned memory. With 13 memories: 42% with aids off, 100% with aids on. With about 1,000: 42% and 78%." width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/switch-dark.svg">
+  <img src="docs/assets/switch-light.svg" alt="Kept after switching from Opus 5.6 to Haiku 5.5: Opus on a retake 98%, Haiku 96%, Haiku with aids off 64%." width="100%">
+</picture>
+
+Most samples are small, and the last two charts come from invented agents. Sizes, intervals and limits are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+**What about its voice?** It comes partly from the model. Most of it holds within one maker's family, though blind judges could still tell Haiku from Opus. Expect a different voice from another maker's model; that switch hasn't been measured yet.
 
 ## Engines
 
-| `AGENT_ENGINE` | Runs on | State |
+| Engine | Runs on | Status |
 |---|---|---|
-| `claude_code` | Claude Code | The original; passes the live check |
-| `agy` | Google's Antigravity CLI (Gemini) | Passes the live check |
-| `direct` | A model's API, or a model on this computer (Ollama, LM Studio, llama.cpp), with no program between. Shells, files, web pages, pictures, skills, tool servers, a read-only helper | Tested against a stand-in server, **not yet with a real model** |
-| `codex` | OpenAI's Codex CLI | Written from its documentation, **never run** |
-| `grok` | xAI's Grok Build | Written from its documentation and source, **never run** |
-| `copilot` | GitHub's Copilot CLI | Written from its documentation, **never run** |
-| `qwen` | Alibaba's Qwen Code | Written from its documentation and source, **never run** |
-| `stub` | nothing | Replies by rule, to see the runtime move without an account |
+| `claude_code` | Claude Code | ✅ Passes the live check |
+| `agy` | Google Antigravity CLI (Gemini) | ✅ Passes the live check |
+| `direct` | Any model API, or Ollama, LM Studio and llama.cpp | 🧪 Tested against a stand-in server |
+| `codex` | OpenAI Codex CLI | 📝 Not run yet |
+| `grok` | xAI Grok Build | 📝 Not run yet |
+| `copilot` | GitHub Copilot CLI | 📝 Not run yet |
+| `qwen` | Alibaba Qwen Code | 📝 Not run yet |
+| `stub` | Nothing | Scripted replies for a dry run |
 
-The live check (`scripts/check_engine.py`) runs the real program in a throwaway home and tests what the runtime relies on: that sessions resume, that the guard is asked and obeyed, that the orientation arrives whole, that the tools answer. It tests the plumbing with short questions. It does not show how well a model does the agent's work, and the `agy` engine as written here has not yet run an agent for days on end. [docs/ENGINES.md](docs/ENGINES.md) says what an engine must do, how to add one, and why some programs are not on the list.
+📝 means written from the program's documentation. The live check proves the plumbing: sessions resume, the guard is obeyed, the tools answer. It doesn't measure how well a model does the work.
 
-## Vocabulary
+## Documentation
 
-The code uses its own terms throughout, and refers to the two parties as `Agent` and `Operator`. The terms map onto ordinary ones:
-
-| In the code | Meaning |
+| Goal | Start here |
 |---|---|
-| body | this runtime: the long-running process and everything it supervises |
-| self tree / home | the agent's working directory: its memory, notes and projects (`AGENT_HOME`) |
-| engine | the file that knows one command-line program (`body/engines/`) |
-| breath | one invocation of the model inside the day's session |
-| drive | a scheduled task, defined in `config/drives.json` |
-| mind | the model a breath runs on (primary or fallback) |
-| housekeeping | clerical jobs run in throwaway sessions that are not the agent |
-| proposal | a change the agent requests and the operator approves |
-| pilot light | the watchdog |
-
-## What is in here
-
-| Path | What it does |
-|---|---|
-| `body/main.py` | Main loop: what the channels hear, due drives, one breath at a time |
-| `body/session.py` | The session's story: one per day, resumed for every breath; when it closes, and why |
-| `body/engines/` | One file per command-line program: how to run a turn, how it words its errors, what it can't do |
-| `body/midbreath.py` | Hands a message to a breath that is already running, where the program can take one |
-| `body/outage.py`, `owed.py`, `outbox.py`, `store.py` | What was due stays due: outages, failed breaths, unsent replies, files in use |
-| `body/paths.py` | Where the folders are, and every setting: environment, then `.env`, then the default |
-| `body/direct/` | The loop, the tools and the providers for when there is no program: about a thousand lines |
-| `body/machine.py`, `procs.py`, `service.py` | All that differs between Windows, Linux and macOS: shells, processes, starting by itself |
-| `body/scheduler.py` | Scheduled drives, plus wake-ups the agent sets for itself (at a time, or when a process exits or a file appears) |
-| `body/channels/` | One file per service where the two of you write to each other, and the page |
-| `body/voice.py`, `transcribe.py` | Text-to-speech out, local speech-to-text in |
-| `body/boot.py`, `parts.py` | The short orientation that opens each session, measured at call time, and which parts of it a model gets |
-| `body/skills.py`, `habits.py` | What the agent has learnt to do, and the month of work in brief from which a clerk drafts more |
-| `body/settings.py`, `overview.py` | What can be set while it runs, and how it is, for the page |
-| `body/backup.py` | The locked copy of everything |
-| `body/records.py` | Each morning: what is not on record, whether there is a second copy, and what the night could not do |
-| `body/orders.py` | `/stop`, `/pause`, `/go` and `/status`, and the limit for a day |
-| `body/proposals.py`, `approvals.py`, `apply.py`, `workshop.py` | Change control (below) |
-| `body/secrets.py` | Keeps credentials out of commits and pushes: looks through what is staged, and through every commit that is about to leave |
-| `body/sync.py` | Commits and pushes the agent's files after every breath; clears stale locks; leaves oversized files out |
-| `body/shell.py`, `removal.py`, `protect.py` | Reads Bash, PowerShell and cmd commands well enough to judge what they would do |
-| `hooks/wire.py` | Turns each program's form of a tool call into one, and the answer back |
-| `hooks/guard.py` | Pre-execution safety hook built on the two files above |
-| `hooks/housekeeping_guard.py` | Confines clerical sessions: no shell, reads only in the home, writes only to their output folders |
-| `memory_mcp/server.py` | MCP tool server: memory search, scheduling, messaging, status, proposals |
-| `memory_mcp/index.py`, `embed.py`, `dense_*.py` | Memory index: SQLite FTS5 fused with dense vectors, rebuilt nightly from files |
-| `scripts/setup.py` | Sets all of this up, by asking |
-| `scripts/start.py` | Supervisor: restarts on crash with capped backoff |
-| `scripts/pilot_light.py` | Watchdog, started by the system every five minutes: restarts a dead or hung process |
-| `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
-| `scripts/trial.py`, `config/trials.json` | Tries a model with and without what the runtime adds |
-| `scripts/exam.py`, `body/exam.py` | Holds another model against the present one, on questions from the agent's own files |
-| `body/manner.py` | The last breath of a mind that goes: examples of how the agent talks and a letter, for the next one to open with |
-| `tests/` | 532 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
-
-## Design points
-
-**The agent is its files.** Identity, memory and handoff are plain files in one folder, in formats described in [docs/FORMATS.md](docs/FORMATS.md). Changing the engine closes the open session and opens the next from the same files. That the files survive doesn't mean that the next model lives by them, so there is an exam for it, and the one that goes leaves a letter.
-
-**What a program can't do is written down, and made up for.** One can't take a message while it works, so the message waits and the sender is told. One doesn't say when it has compacted its context, so that is inferred from the context's size.
-
-**One resumed session per day.** An earlier runtime started a fresh process for every invocation, 35 to 79 times a day, each reloading 25,000 to 35,000 tokens of context. This one holds a single session per day and resumes it, so context carries across the day at cached cost.
-
-**Files are the memory; the index is disposable.** Memory is plain files under git. The search index is derived from them, rebuilt nightly, and can be deleted at any time. Search is lexical (BM25) fused with dense retrieval by reciprocal rank; then a small model reads the best sixty together with the question and puts them in order. Without the models it falls back to words alone, and says so.
-
-**Memories come without being asked for.** An agent searches when a word reminds it of something, and gives plain wrong advice when none does. So each message brings along the few memories that share its rare words, and a new session begins with the reminder to look before advising. Six everyday requests were tried with a strong model, each of them going wrong unless it thinks of what it knows about you: 5 of 12 runs were right without these two, 24 of 24 with them in a small memory, and 28 of 36 in one of a thousand entries ([docs/PARTS.md](docs/PARTS.md)).
-
-**A memory says what it rests on.** Who or what it came from is required. When it rests on something the operator wrote, their own words are looked up in the messages that arrived and kept with it, the whole sentence; words that they never wrote are refused. What came from a stranger's page or mail carries that mark wherever it shows up. A correction replaces and never deletes, except when the operator has words erased for good.
-
-**A loss is noticed while something can be done about it.** No program can promise that nothing is ever lost, and one that is on a single disk least of all. So what comes in is on the disk before it counts as heard, and a file is replaced whole. The setup asks for a folder, and a locked copy of everything goes there each night, read back before it counts. The programs delete their full session records after a while (Claude Code after thirty days); each of them is sealed into that folder once, and stays. A day whose night was missed gets its record later. And each morning every message is looked up in the log, every day in the session records, and the memory is held against what its repository had the day before: what is missing is told once, with the way to get it back, and nothing is put back unasked.
-
-**What took three tries is not worked out again.** The last breath of a day is asked what could be easier next time, and once a week a clerk reads a month of work in brief and drafts what came back in it. The times that a draft names are looked up in the records before the agent sees it. Skills are counted when they are opened, changed where they were wrong, and can be tried with and without ([docs/SKILLS.md](docs/SKILLS.md)).
-
-**What the model is told is on trial, what keeps it in bounds is not.** Reminders, overviews and summaries have names, reasons and switches, for all models or for one. Permissions, keys, limits, the record and everything that outlives a crash have none.
-
-**The agent proposes changes to its runtime; it does not make them.** The guard refuses writes into this tree. To change it, the agent edits its own clone, runs the tests there, and submits a proposal with the changed files and the test result. The operator is told every file by name, and answers `ok`, `no` or `later` with the proposal's id. On `ok`, the runtime copies in exactly those files, runs the tests, commits them, and restarts; on failure, or after a crash in between, it restores the originals. The yes holds for one attempt, and for nothing that was changed after it was asked for.
-
-**Commands are read, not pattern-matched.** The guard parses shell commands into statements and resolved paths, including commands nested inside `bash -c`, `powershell -Command` and `cmd /c`, and judges deletes and kills by their actual targets. It refuses what it can't read. It is a seatbelt, not a wall: it catches mistakes, and a script that is written to a file and then run goes past it. So the runtime also compares itself with what was committed, before every breath, and tells the operator of any difference.
-
-**One word stops it.** `/stop` from any chat ends what the agent is doing and everything it started for it, and holds whatever would start by itself until `/go`. The runtime sees to that without asking the model. A limit for the day's tokens does the same by itself.
-
-**Nothing waits on a human.** Git runs with prompts disabled and a timeout that ends the whole process tree. A supervisor, a lock file, a heartbeat and a separate watchdog cover crash, hang and reboot.
-
-More detail is in [DESIGN.md](DESIGN.md). The habits that turned out to matter as much as the code are in [docs/PRACTICES.md](docs/PRACTICES.md).
-
-## Running the tests
-
-```
-python tests/run.py
-```
-
-About a minute; `-j 8` makes it use more of the computer. It sees nothing of a real agent: each worker gets a throwaway home and no settings, and can't start a real program. The suite passes on Windows 11, on Ubuntu 24.04 and, on GitHub's machines, on macOS. **On a Mac only these tests have been run so far, no whole agent**: what is different there, such as starting by itself, is written from Apple's documentation.
-
-## Searching memory by meaning
-
-Without anything more, memory is searched by words. The setup offers to add search by meaning, which takes 1 to 5 GB more (PyTorch) and wants a graphics card; on a processor alone it works, slowly. The setup fetches the two models it uses, at the exact versions that were measured (about 2.4 GB); nothing is fetched afterwards. On Windows, the usual PyTorch has no support for graphics cards. For an NVIDIA card, put in the build that has it, by hand:
-
-```
-.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu130
-```
+| Pick or add a model program | [Engines](docs/ENGINES.md) |
+| Connect a chat app, script or webhook | [Channels](docs/CHANNELS.md) |
+| Change the model safely | [Model exam](docs/EXAM.md) |
+| Teach it repeatable work | [Skills](docs/SKILLS.md) |
+| Trim what the model is told | [Prompt aids](docs/PARTS.md) |
+| See every measurement | [Benchmarks](docs/BENCHMARKS.md) |
+| Read or write the agent's files | [File formats](docs/FORMATS.md) |
+| Run an agent well over months | [Practices](docs/PRACTICES.md) |
+| Understand the architecture | [Design](DESIGN.md) |
+| Test it and report back | [Tester's guide](docs/TRYING.md) |
 
 ## Status
 
-Not released yet. What has been run for real, and what has only been tested against stand-ins, is said at each engine and each channel above and in [docs/CHANNELS.md](docs/CHANNELS.md).
+Pre-release. About a third of the code, most of the core included, runs the first agent every day. Setup, the web page, direct API access, backups, skills and the exam are newer, with tests and short live runs behind them. On macOS only the test suite has run so far.
 
-If you miss something, such as a channel that isn't there, ask for it in an issue. Pull requests are welcome too; [CONTRIBUTING.md](CONTRIBUTING.md) says what makes one easy to take.
+Search by meaning is optional: it adds 1 to 5 GB of PyTorch and 2.4 GB of models, and wants a graphics card. On Windows with an NVIDIA card, install the GPU build yourself:
 
-If you are trying it for somebody else, [docs/TRYING.md](docs/TRYING.md) says what to look at and what to tell of.
+```powershell
+.venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu130
+```
 
-## Licence
+## Contributing
 
-Copyright 2026 Clayton Schnell. [Apache License 2.0](LICENSE): you may use it, change it and pass it on, and there is no warranty. The libraries and models that the setup fetches have licences of their own.
+Issues and pull requests are welcome. Missing a channel? Open a feature request. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+```bash
+python tests/run.py      # About a minute; -j 8 uses more cores
+```
+
+## License
+
+[Apache 2.0](LICENSE). Designed and operated by Clayton Schnell, built with AI coding tools under his design and review. Libraries and models that setup downloads carry their own licenses.
