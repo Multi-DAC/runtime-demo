@@ -23,12 +23,12 @@ SETTLED = timedelta(minutes=10)    # a message may be on its way into the log
 ENOUGH = 200                       # characters by which a message is known again
 FIRST_LOOK = timedelta(days=7)
 KEPT = re.compile(r"memory/(items/[^/]+\.json|\d{4}-\d\d-\d\d\.md|sessions/[^/]+\.md)")
-NOTICE = re.compile(r"\[(body|proposals?)\b")                                        # the body's own, which are not in the daily log
+NOTICE = re.compile(r"\[(runtime|body|proposals?)\b")                                # the body's own, which are not in the daily log ("body" until 2027)
 LATE = re.compile(r"^\(Written \d\d:\d\d; it could not be sent until now\.\)\s*")     # body/outbox.py puts it before a reply
 CUT = "more chars not logged]"
 
 
-# ------------------------------------------------------------------ the second copy
+# ------------------------------------------------------------------ the backup
 def copies(home: Path, now: datetime) -> dict:
     """What there is of a second copy, for the page and for the morning. `trouble`: why there is none that would help, or ""."""
     paths.look_again()
@@ -37,18 +37,18 @@ def copies(home: Path, now: datetime) -> dict:
         folder = Path(os.path.expanduser(to))
         last = max((datetime.strptime(m[1], "%Y%m%d-%H%M%S") for f in _names(folder) if (m := backup.NAME.fullmatch(f))), default=None)
         if last is None:
-            trouble = f"There is no locked copy in {folder} yet; the first is due tonight (python scripts/backup.py makes one now)"
+            trouble = f"There is no backup in {folder} yet; the first is due tonight (python scripts/backup.py makes one now)"
         elif now - last > STALE:
-            trouble = f"The last locked copy in {folder} is of {last:%Y-%m-%d %H:%M}, and there should be one each night (python scripts/backup.py says what is wrong)"
+            trouble = f"The last backup in {folder} is of {last:%Y-%m-%d %H:%M}, and there should be one each night (python scripts/backup.py says what is wrong)"
         else:
-            said.append(f"a locked copy of {last:%Y-%m-%d %H:%M} in {folder}" + (", on the same disk" if _same_disk(folder, home) else ""))
+            said.append(f"encrypted, of {last:%Y-%m-%d %H:%M}, in {folder}" + (", on the same disk" if _same_disk(folder, home) else ""))
     if at := _pushed(home):
-        said.append(f"its home as of {at:%Y-%m-%d %H:%M}, at the remote of its repository")
+        said.append(f"the agent home as of {at:%Y-%m-%d %H:%M}, at the remote of its repository")
     if not to and not said:
-        trouble = ("There is only one copy of the agent, on this computer's disk. If that breaks, it is gone. The setup makes a locked copy each night, "
+        trouble = ("There is no backup: the agent exists only on this computer's disk. If that breaks, it is gone. The setup makes an encrypted backup each night, "
                    "in a folder you name (--set backup=FOLDER)")
     elif not to:
-        said.append("the messages and the full sessions have none")
+        said.append("the messages and the full sessions are in no backup")
     return {"there": "; ".join(said), "trouble": trouble}
 
 
@@ -87,7 +87,7 @@ def look(home: Path, state: Path, now: datetime) -> tuple[list[tuple[str, str]],
     """(what is missing, as (what tells it from others, the words for it); what is to be remembered once Operator has been told)."""
     was = read_json(state / "records.json", {})
     found, new = [], dict(was)
-    for name, piece in (("the messages", _messages), ("the days", _days), ("the memory", _memory), ("the sessions' copies", _unsealed), ("the second copy", _second)):
+    for name, piece in (("the messages", _messages), ("the days", _days), ("the memory", _memory), ("the sessions' backup", _unsealed), ("the backup", _second)):
         try:
             found += piece(home, state, now, was, new)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as e:
@@ -191,7 +191,7 @@ def _unsealed(home: Path, state: Path, now: datetime, was: dict, new: dict) -> l
     if any(datetime.strptime(m[1], "%Y%m%d-%H%M%S") > late for f in _names(folder) if (m := backup.SESSIONS.fullmatch(f))):
         return []
     old = [f for f, (_, _, changed) in backup.unsealed(folder).items() if datetime.fromtimestamp(changed / 1e9) < late]
-    return [("sessions' copies", f"{len(old)} full session record(s) are in no locked copy, and the program that made them deletes them after a while "
+    return [("sessions' copies", f"{len(old)} full session record(s) are in no backup, and the program that made them deletes them after a while "
                                  "(python scripts/backup.py says what is wrong)")] if old else []
 
 

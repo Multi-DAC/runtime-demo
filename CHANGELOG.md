@@ -22,6 +22,7 @@ Releases are tags (`v1.0.0`). Until the first one, `scripts/update.py` installs 
 
 ### Changed
 
+- Setup, web page, chat notices and scripts use the same common words as the docs: runtime, run, scheduled task, model, background job, prompt aid. Setup questions `mind`, `spare` and `clerk` are now `model`, `fallback` and `background`.
 - Keys such as `TELEGRAM_BOT_TOKEN` move from `.env` to their own file. Setup does it for you.
 - `body/telegram.py` is now `body/channels/telegram.py`.
 - Messages, memories and state are written to disk before they count as received.

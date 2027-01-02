@@ -1,4 +1,4 @@
-"""Run the body and look after it.   python scripts/start.py
+"""Run the agent's runtime and look after it.   python scripts/start.py
 
   exit 0   it was stopped               -> stop
   exit 2   refused: another body runs   -> stop, and say so
@@ -102,7 +102,7 @@ def undo_what_was_not_tested(say) -> None:
         return
     held = alone(STATE / "applying.lock")
     if held is None:
-        return say("a body is at work on a change; nothing is undone")                # this start is one too many, and will find that out
+        return say("the runtime is at work on a change; nothing is undone")                # this start is one too many, and will find that out
     for note in notes:
         try:
             row, left = json.loads(note.read_text(encoding="utf-8")), []
@@ -116,7 +116,7 @@ def undo_what_was_not_tested(say) -> None:
                     left.append(name)
             if not left:
                 note.replace(note.with_name("undone.json"))
-            say(f"proposal {row['pid']} was in but not tested when the body ended; its {len(row['had'])} file(s) are as they were before"
+            say(f"proposal {row['pid']} was in but not tested when the runtime ended; its {len(row['had'])} file(s) are as they were before"
                 + (f", except {', '.join(left)}" if left else ""))
         except (OSError, ValueError, LookupError, AttributeError, TypeError) as e:
             say(f"what {note} says could not be undone: {e}")
@@ -143,7 +143,7 @@ def main() -> int:
     while True:
         began = time.monotonic()
         undo_what_was_not_tested(console.say)
-        console.say("the body starts")
+        console.say("the runtime starts")
         # without a console here, it gets one that nobody sees, and so does all that it starts
         hidden = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" and sys.stdout is None else {}
         p = subprocess.Popen([python(), "-u", str(RUNTIME / "body" / "main.py")], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -169,7 +169,7 @@ def main() -> int:
         if ended.is_set() or code == 0:
             return 0
         if code == 2:
-            console.say("another body holds the lock; this one stays down")
+            console.say("another runtime holds the lock; this one stays down")
             return 2
         if code == 3:
             console.say("a restart was asked for")

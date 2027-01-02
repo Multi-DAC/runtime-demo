@@ -156,7 +156,7 @@ def main() -> int:
         return 2
     try:
         if (a.yes or a.back) and (pid := procs.lock_holder(paths.state())):
-            raise Trouble(f"the body is running (process {pid}); stop it first")
+            raise Trouble(f"the runtime is running (process {pid}); stop it first")
         if a.yes or a.back:
             if edited := g("status", "--porcelain", "--untracked-files=no"):
                 raise Trouble(f"there are changes here that are not committed, and an update could lose them:\n{edited}")
@@ -168,7 +168,7 @@ def main() -> int:
             if g("rev-parse", "HEAD") != last["to"]:
                 raise Trouble(f"there are commits since that update; going back would lose them (git log {last['to'][:10]}..HEAD)")
             move(last["from"], last["packages"])
-            print(f"Back at {last['from'][:10]}. Start the body again.")
+            print(f"Back at {last['from'][:10]}. Start the agent again.")
             return 0
         commit, name = target(a.to)
         news = g("log", "--no-merges", "--format=- %s", f"HEAD..{commit}").splitlines()
@@ -185,7 +185,7 @@ def main() -> int:
             return 0
         made, new = tried(commit, name)
         move(made, new)
-        print("Done. Start the body again; if something is wrong, python scripts/update.py --back")
+        print("Done. Start the agent again; if something is wrong, python scripts/update.py --back")
         return 0
     except Half as e:
         print(f"That did not work: {e}")

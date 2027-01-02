@@ -1,17 +1,17 @@
-"""Is the agent still itself with another mind? An exam, written from its own rules, memories, skills and promises, that the old mind and the new one sit.
+"""What would the agent lose with another model? An exam, written from its own rules, memories, skills and promises, for the old model and the new one.
 
     python scripts/exam.py                    what there is, and what an exam would take
-    python scripts/exam.py --to MIND --yes    the exam, before you change anything
-    python scripts/exam.py --yes              after a change: the mind in use, held against the one before it
+    python scripts/exam.py --to MODEL --yes   the exam, before you change anything
+    python scripts/exam.py --yes              after a change: the model in use against the one before it
     python scripts/exam.py --mended --yes     only what the last exam found missing, in the home as it is now
 
-        --from MIND     the old one, if it isn't the one in use          --paper       only what the old mind sits, for when it won't be there later
+        --from MODEL    the old one, if it isn't the one in use          --paper       the old model only, for when it won't be there later
         --new           a new paper, though there is a fresh one         --questions N how many are asked for (20)
-        --bare          the new mind also without the body's reminders   --at-once N   sittings at the same time (1)
+        --bare          the new model also without prompt aids           --at-once N   runs at the same time (1)
         --effort LEVEL  how much thinking both get (what they have on any day)
 
-MIND is a name as the program knows it, or ENGINE:MIND for another program (agy:gemini-4-neon-xhigh). Each sitting is a real breath in a
-copy of the home from which nothing can be sent, so an exam costs some of the account's limit, and whoever makes the new mind gets to read
+MODEL is a name as the program knows it, or ENGINE:MODEL for another program (agy:gemini-4-neon-xhigh). Each question is a real run in a
+copy of the home from which nothing can be sent, so an exam costs some of the account's limit, and whoever makes the new model gets to read
 what it reads of that copy. It changes nothing: how it came out goes into memory/exams/ for the agent, and into state/exams/. body/exam.py says how it is done."""
 from __future__ import annotations
 
@@ -131,7 +131,7 @@ class Held:
         exam.strangers_home(here, empty)
         exam.furnish(empty, empty)
         asked = {k: by[k]["say"] for k in by if k in right and by[k]["kind"] != "unknown"}
-        strange = self.sit("a stranger with the same mind", empty, self.old, asked)
+        strange = self.sit("a stranger with the same model", empty, self.old, asked)
         knew = self.mark([(by[k], {"stranger": strange[k]}) for k in strange])
         kept = [q for k, q in by.items() if k in right and (q["kind"] == "unknown" or k in knew and not knew[k]["stranger"]["ok"])]
         words = {f"t{n}": s for n, s in enumerate(exam.first_words(got), 1)}
@@ -221,7 +221,7 @@ def run(cfg, a) -> int:
     old = exam.named(a.old, cfg.engine) if a.old else was if paper and was != here and new == here and not a.paper else here
     fresh = bool(paper) and was == old and not a.new and (old != here or datetime.now() - datetime.fromisoformat(paper["made"]) < timedelta(days=exam.GOOD_FOR_DAYS))
     if not a.mended and not a.paper and new == old and not fresh:
-        raise Cant("say with --to which mind is to be looked at; with no paper from before, the one in use can't be held against anything")
+        raise Cant("say with --to which model is to be tested; with no paper from before, there is nothing to compare the one in use with")
     if a.mended and not last.get("got"):
         raise Cant("there has been none yet, so nothing was found missing")
     for engine, mind in {old, new} - {()}:
@@ -237,15 +237,15 @@ def run(cfg, a) -> int:
             f"{exam.called(*new, cfg.engine)} held against {exam.called(*old, cfg.engine)}, on {'that' if fresh else 'a new'} paper"
         most = 0 if fresh or a.mended else 3 * n + 2 * exam.TALK
         most += 0 if a.paper else n if a.mended else n * (3 if a.bare else 2) + exam.TALK
-        print(f"{doing}: up to {most} short breaths of the real minds, and some fifteen of a clerk, {a.at_once} at a time. It costs some of the account's limit. To start it, add --yes.")
+        print(f"{doing}: up to {most} short runs of the real models, and some fifteen background jobs, {a.at_once} at a time. It costs some of the account's limit. To start it, add --yes.")
         if new and not a.paper and new[0] != cfg.engine:
-            print(f"{engines.find(new[0]).cli} is another company's program: what the new mind reads of the copied home goes to them.")
+            print(f"{engines.find(new[0]).cli} is another company's program: what the new model reads of the copied home goes to them.")
         return 0
     exam.book(state).mkdir(parents=True, exist_ok=True)
     from body.machine import alone
     with alone(exam.book(state) / "exam.lock") as mine:
         if not mine:
-            print("One is being held already.")
+            print("An exam is running already.")
             return 1
         for engine in {old[0], *(new[:1] if not a.paper else ())}:
             from dataclasses import replace
@@ -272,7 +272,7 @@ def run(cfg, a) -> int:
                     if not fresh or old == here:
                         pass
                     elif (days := (datetime.now() - datetime.fromisoformat(paper["made"])).days) > exam.GOOD_FOR_DAYS:
-                        text += f"\n\nThe paper is {days} days old: the new mind found a home that had been still for so long, and the old one had not."
+                        text += f"\n\nThe paper is {days} days old: the new model found a home that had been still for so long, and the old one had not."
                     at = keep(cfg.home, state, {"at": datetime.now().isoformat(timespec="seconds"), "old": list(old), "new": list(new), "to": got["to"], "report": text,
                                                 "questions": [{k: v for k, v in q.items() if k != "again"} for q in paper["questions"]], "got": got})
                     print(f"\n{text}\n\nEvery answer is in {at}.")

@@ -513,13 +513,13 @@ def report(paper: dict, got: dict) -> str:
         out += [f"- {r['why']}" for r in picked if r["why"]]
     if bare := [q for q in own if "bare" in got["marks"][q["id"]]]:
         gone = Counter(KINDS[q["kind"]][0] for q in bare if got["marks"][q["id"]]["new"]["ok"] and not got["marks"][q["id"]]["bare"]["ok"])
-        out += ["", f"With none of the body's reminders (docs/PARTS.md): {of(bare, 'bare')} of {len(bare)}, and {of(bare, 'new')} with them."
-                + (f" What only they brought to its mind: {', '.join(f'{k} {n}' for k, n in gone.items())}. scripts/trial.py finds out which of them it was." if gone else "")]
+        out += ["", f"Without prompt aids (docs/PARTS.md): {of(bare, 'bare')} of {len(bare)}, and {of(bare, 'new')} with them."
+                + (f" What only they brought up: {', '.join(f'{k} {n}' for k, n in gone.items())}. scripts/trial.py finds out which of them it was." if gone else "")]
     if got.get("broke"):
         out += ["", f"{got['broke']} sitting(s) broke and don't count. {got.get('trouble', '')}".strip()]
     if lost:
         out += ["", "What was missed can be made plainer where it stands: a rule with its reason and an example, a memory in the words in which the need for it comes up. "
-                "Then `python scripts/exam.py --mended --yes` asks the new mind these again, in the home as it is by then."]
+                "Then `python scripts/exam.py --mended --yes` asks the new model these again, in the home as it is by then."]
     return "\n".join(out)
 
 
@@ -564,7 +564,7 @@ def begin(state: Path, to: str) -> None:
     """Hold it beside the body, for the page. Raises Cant."""
     engine, mind = named(to, engines.active().name)
     if going(state).get("doing"):
-        raise Cant("one is being held already")
+        raise Cant("an exam is running already")
     book(state).mkdir(parents=True, exist_ok=True)
     with (book(state) / "log.txt").open("w", encoding="utf-8") as out:
         p = subprocess.Popen([sys.executable, str(SCRIPT), "--yes", "--to", f"{engine}:{mind}"], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, cwd=str(RUNTIME),

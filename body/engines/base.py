@@ -503,7 +503,7 @@ class Talk:
                 return             # it has exited, and something it started still holds the pipe
             yield line
             if self.timeout and self.age > self.timeout:
-                raise TimeLimit(f"breath stopped by the configured time limit ({self.timeout}s)")
+                raise TimeLimit(f"run stopped by the configured time limit ({self.timeout}s)")
 
     def end(self) -> tuple[int, str]:
         """(exit code, stderr)"""

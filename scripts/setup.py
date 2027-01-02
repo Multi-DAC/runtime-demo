@@ -32,7 +32,7 @@ VENV = RUNTIME / ".venv"
 PY = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 NEEDS = RUNTIME / "requirements"
 NOT_SUPPORTED = """Not on the list, and why:
-  OpenCode     only a plugin in JavaScript can refuse a tool call there, so this body's guard could not
+  OpenCode     only a plugin in JavaScript can refuse a tool call there, so the guard could not
   Cursor CLI   its hooks were reported to be unreliable on Windows, and its headless mode is still changing
   Aider, Goose, Crush and others: no hook that can refuse a tool call was found, or none was looked for yet
   docs/ENGINES.md says what a program must be able to do, and how to add one."""
@@ -43,7 +43,7 @@ class Stop(Exception):
 
 
 # ------------------------------------------------------------------ asking
-NAMES = {"understood", "voice", "recall", "engine", "install", "signin", "provider", "url", "day", "newkey", "mind", "spare", "clerk",
+NAMES = {"understood", "voice", "recall", "engine", "install", "signin", "provider", "url", "day", "newkey", "model", "fallback", "background",
          "home", "agent", "operator", "channels", "programs", "webhook", "chat", "spoken", "backup", "check", "autostart", "start"}
 
 
@@ -220,7 +220,7 @@ def save(new: dict[str, str]) -> None:
         raise Stop(str(e)) from None
 
 
-# ------------------------------------------------------------------ the mind
+# ------------------------------------------------------------------ the model
 def how_it_stands(name: str) -> tuple[str, str]:
     """(what to say about an engine, "ready" | "signin" | "missing" | "direct")"""
     from body import engines
@@ -282,7 +282,7 @@ def a_program(ask: Asker, name: str) -> None:
         said, command = ways[0]
         print(f"{e.cli} is not here. The maker's own way for this computer: {said}")
         if not ask.yes("install", "Run that now?", acts=True):
-            raise Stop(f"without {e.cli} there is no mind. Install it ({e.page}), then run this again")
+            raise Stop(f"without {e.cli} there is no model to run. Install it ({e.page}), then run this again")
         code = run_installer(command)
         if not e.here():
             raise Stop(f"that ended with code {code}, and {e.cli} is still not found. In a new terminal it may be; run this again there")
@@ -376,11 +376,11 @@ def the_minds(ask: Asker, name: str) -> dict[str, str]:
         said = (ask.pick(key, question, rows, now or ("none" if none else ""), others=True, seldom=seldom) if offers else
                 ask.text(key, question + " (its exact name)", now, seldom=seldom))
         return "" if said == "none" else said
-    mind = one("mind", "AGENT_SELF_MODEL", "The agent's mind", e.default_mind)
+    mind = one("model", "AGENT_SELF_MODEL", "Which model?", e.default_mind)
     if not mind and name == "direct":
         raise Stop("the standalone engine has to be told which model (AGENT_SELF_MODEL)")
-    spare = one("spare", "AGENT_FALLBACK_MODEL", "Its spare, when the first is at its limit", e.spare_mind, "no spare", seldom="the spare mind")
-    clerk = one("clerk", "AGENT_HOUSEKEEPING_MODEL", "For summaries and other clerical work (a cheap one will do)", mind, seldom="the mind for clerical work")
+    spare = one("fallback", "AGENT_FALLBACK_MODEL", "Fallback model, for when the first is at its limit", e.spare_mind, "no fallback", seldom="the fallback model")
+    clerk = one("background", "AGENT_HOUSEKEEPING_MODEL", "Model for background jobs such as summaries (a cheap one will do)", mind, seldom="the model for background jobs")
     if name == "direct":
         _look_at(mind)
     return {"AGENT_SELF_MODEL": mind, "AGENT_FALLBACK_MODEL": spare, "AGENT_HOUSEKEEPING_MODEL": clerk}
@@ -443,40 +443,40 @@ def the_home(ask: Asker) -> dict[str, str]:
         except GateFailed as e:
             print(f"NOTE  nothing is committed yet: {e}")
         print("It is a git repository, so what the agent changes or deletes in it can be had back, for as long as this disk lives. To have it\n"
-              "elsewhere as well, make a PRIVATE one and add it as origin; the body pushes after every breath, and not to one that anyone can read.")
+              "elsewhere as well, make a PRIVATE one and add it as origin. The runtime pushes after every run, and never to one that anyone can read.")
     return new
 
 
-# ------------------------------------------------------------------ the second copy
+# ------------------------------------------------------------------ the backup
 def the_copies(ask: Asker) -> None:
     """Saved before the first is made, and that one is made at once: a folder that can't be written to shows here, and not in the night."""
     from body import backup, paths
     had = paths.ruled("AGENT_BACKUP_TO")
-    print("All that the agent is lies on this computer's disk, and nowhere else. Name a folder, and each night a locked copy of everything goes into it.\n"
+    print("Everything the agent is lies on this computer's disk and nowhere else. Name a folder, and each night an encrypted backup goes into it.\n"
           "Best is one on another disk, or one that a service of yours keeps elsewhere too (OneDrive, Dropbox, a network drive).")
-    said = ask.text("backup", "Which folder? Or none", had or "none").strip().strip("\"'")
+    said = ask.text("backup", "Backup folder, or none", had or "none").strip().strip("\"'")
     if said.lower() in ("", "none", "no"):
         if had:
             save({"AGENT_BACKUP_TO": ""})
-        print("Then there is only this one. If the disk breaks, the agent is gone.")
+        print("Then there is no backup. If the disk breaks, the agent is gone.")
         return
     to = Path(os.path.expanduser(said)).absolute()
     if any(to == p or to.is_relative_to(p) for p in (paths.home().absolute(), paths.state().absolute(), RUNTIME)):
-        raise Stop("the folder for the copies has to be apart from the agent's own and from the runtime: what breaks those would break the copies")
+        raise Stop("the backup folder has to be apart from the agent's own and from the runtime: what breaks those would break the backups")
     phrase = os.environ.get("AGENT_BACKUP_PASSPHRASE") or paths.get("AGENT_BACKUP_PASSPHRASE")
     if not phrase:
-        phrase = "" if ask.auto else ask.secret("AGENT_BACKUP_PASSPHRASE", "A passphrase to lock them with, of 12 characters or more, or press Enter and take one that is made up for you")
+        phrase = "" if ask.auto else ask.secret("AGENT_BACKUP_PASSPHRASE", "A backup passphrase of 12 characters or more, or press Enter to get one made up for you")
         if not phrase:
             phrase = ask.copies = _made_up()
-            print(f"\n    The copies' passphrase:  {phrase}\n\nWrite it down somewhere that is not this computer. Without it nobody can open them, and this computer is what may be gone.")
+            print(f"\n    Backup passphrase:  {phrase}\n\nWrite it down somewhere that is not this computer. Without it nobody can open the backups, and this computer is what may be gone.")
     if len(phrase) < backup.SHORTEST:
-        raise Stop(f"the copies' passphrase is shorter than {backup.SHORTEST} characters")
+        raise Stop(f"the backup passphrase is shorter than {backup.SHORTEST} characters")
     save({"AGENT_BACKUP_TO": str(to), "AGENT_BACKUP_PASSPHRASE": phrase})
     try:
         if not to.is_dir() or not any(backup.NAME.fullmatch(f.name) for f in to.iterdir()):
-            print(f"The first: {backup.write(to, phrase)[1]}.")
+            print(f"First backup: {backup.write(to, phrase)[1]}.")
     except (backup.Trouble, OSError) as e:
-        raise Stop(f"no copy could be made in {to}: {e}") from None
+        raise Stop(f"no backup could be made in {to}: {e}") from None
     if to.stat().st_dev == paths.home().stat().st_dev:
         print("NOTE  That folder is on the same disk as the agent. It helps if something is deleted, and not if the disk breaks, unless a service copies it elsewhere.")
 
@@ -553,7 +553,7 @@ def _meet(there, wait_s: int) -> dict[str, str]:
     from body.state import State
     code, mark, until = f"{secrets.randbelow(900_000) + 100_000}", None, time.monotonic() + wait_s
     there.listen(None)                                            # mail that is there already is not an answer
-    ok, why = there.send("This is the body of your agent. Please answer this with the number that the setup shows you on its screen.")
+    ok, why = there.send("This is your agent's runtime. Please answer with the number that the setup shows on its screen.")
     if not ok:
         raise Stop(f"{there.label} did not take a message to you: {why}")
     print(f"\nIt has just written to you on {there.label}. Answer it there with this number:   {code}\n(waiting, up to {wait_s // 60} minutes)")
@@ -567,7 +567,7 @@ def _meet(there, wait_s: int) -> dict[str, str]:
             paths.state().mkdir(parents=True, exist_ok=True)
             with State(paths.state()) as db:
                 db.set(f"heard {there.name}", mark or "")         # the agent need not find the number in its inbox
-            there.send("It hears you. Nobody else is listened to here.")
+            there.send("Your agent can hear you now. Nobody else is listened to here.")
             print("Heard you.")
             return learned
     raise Stop("the number did not come")
@@ -590,7 +590,7 @@ def the_page(ask: Asker, wait_s: int = 0) -> dict[str, str]:
                                                        seldom="a key for programs that write to the agent"):
         new["AGENT_PAGE_KEY"] = secrets.token_urlsafe(32)
         print("Their key is AGENT_PAGE_KEY, in the file with the keys. docs/CHANNELS.md shows its use. No yes that comes with it approves anything.")
-    print(f"Once the body runs: http://127.0.0.1:{ask.given.get('AGENT_PAGE_PORT') or paths.ruled('AGENT_PAGE_PORT') or PORT} or {_shown(PY)} scripts/talk.py")
+    print(f"Once the agent runs: http://127.0.0.1:{ask.given.get('AGENT_PAGE_PORT') or paths.ruled('AGENT_PAGE_PORT') or PORT} or {_shown(PY)} scripts/talk.py")
     return new
 
 
@@ -629,7 +629,7 @@ def telegram(ask: Asker, wait_s: int = 300) -> dict[str, str]:
                 continue
             _bot(tg, "getUpdates", offset=offset, timeout=0)            # taken in: the agent must not find it in its inbox
             tg.have["TELEGRAM_CHAT_ID"] = str(m["chat"]["id"])
-            tg.send("This is the body of your agent. It hears you.")
+            tg.send("This is your agent's runtime. Your agent can hear you now.")
             print(f"Heard {(m.get('from') or {}).get('first_name') or 'you'}. Nobody else will be listened to.")
             return {"TELEGRAM_BOT_TOKEN": token, "TELEGRAM_CHAT_ID": tg.chat_id}
     raise Stop("the number did not come")
@@ -657,20 +657,20 @@ This sets up a program that keeps an AI agent running on this computer, day and 
 
   - The agent works with its questions switched off, because nobody is there to answer them. Whatever your user can
     do here, it can do: read your files, run programs, use the web, spend what its account allows.
-  - A guard stops a list of ways to destroy your files, its own memory or its body. It is a seatbelt, not a wall.
+  - A guard blocks a list of ways to destroy your files, the agent's memory or the runtime. It is a seatbelt, not a wall.
   - What it reads can try to mislead it. Give it no more than you would give a stranger with good references.
 
 The safest place for it is a computer, a virtual machine or at least a user account of its own. SECURITY.md says more.""")
     if not ask.yes("understood", "Go on?", acts=True):
         raise Stop("nothing was changed")
 
-    head("The mind")
+    head("Model")
     told = ask.given.get("engine")             # then none of the programs is looked for, which takes seconds
-    rows = [] if told else [(n, how_it_stands(n)[0]) for n in engines.NAMES if n != "stub"] + [("stub", "no mind at all: it answers by rule, to see the body move")]
-    engine = ask.pick("engine", "What runs the agent's mind?", rows + [("why", "which programs are not here, and why")], told or _likely())
+    rows = [] if told else [(n, how_it_stands(n)[0]) for n in engines.NAMES if n != "stub"] + [("stub", "no model: canned answers, to see the runtime work")]
+    engine = ask.pick("engine", "What runs the model?", rows + [("why", "which programs are not here, and why")], told or _likely())
     while engine == "why":
         print(NOT_SUPPORTED)
-        engine = ask.pick("engine", "What runs the agent's mind?", rows, _likely())
+        engine = ask.pick("engine", "What runs the model?", rows, _likely())
     e = engines.find(engine)
     new = {"AGENT_ENGINE": e.name}
     os.environ["AGENT_ENGINE"] = e.name
@@ -682,35 +682,35 @@ The safest place for it is a computer, a virtual machine or at least a user acco
         new |= the_minds(ask, e.name)
     save(new)
 
-    head("Its home")
+    head("Agent home")
     save(the_home(ask))
 
-    head("Where you two talk")
+    head("Channels")
     the_channels(ask)
     aloud = _has("edge_tts") and ask.yes("spoken", "Every reply spoken as well as written? The text goes to Microsoft's speech service for it",
                                          paths.get("VOICE_ON_EVERY_MESSAGE", "0") == "1", seldom="every reply spoken as well")
     save({"VOICE_ON_EVERY_MESSAGE": "1" if aloud else "0"})
 
-    head("If this computer breaks")
+    head("Backup")
     the_copies(ask)
 
-    head("What the engine reads")
+    head("Engine settings")
     code = subprocess.call([sys.executable, str(RUNTIME / "scripts" / "configure.py")])
     if code:
         raise Stop("see TO DO above; run this again when it is done")
 
     if e.name != "stub":
-        head("A try")
-        print("scripts/check_engine.py asks the real mind about eight short questions in a throwaway folder: whether it wakes, remembers, has its\n"
+        head("Engine check")
+        print("scripts/check_engine.py asks the real model about eight short questions in a throwaway folder: whether it starts, remembers, has its\n"
               "tools, and above all whether the guard can stop it. It costs a few cents, or a little of your plan.")
         if not e.can.checked:
             print(f"NOBODY has run this engine against the real {e.cli} yet. Don't start the agent before this has passed.")
         if ask.yes("check", "Run it now?", True, acts=True):
             mind = new.get("AGENT_SELF_MODEL") or paths.get("AGENT_SELF_MODEL")
-            if subprocess.call([sys.executable, str(RUNTIME / "scripts" / "check_engine.py"), e.name, *(["--mind", mind] if mind else [])]):
+            if subprocess.call([sys.executable, str(RUNTIME / "scripts" / "check_engine.py"), e.name, *(["--model", mind] if mind else [])]):
                 raise Stop("it did not pass. Don't start the agent on this engine; what failed stands above")
 
-    head("Starting")
+    head("Start")
     start = [sys.executable, str(RUNTIME / "scripts" / "start.py")]
     always = ask.yes("autostart", "Start it now, and by itself whenever you sign in?", acts=True)
     now = not always and ask.yes("start", "Only now, then, in this window, until you close it?", acts=True)
@@ -742,24 +742,24 @@ def what_next(ask: Asker, always: bool) -> list[str]:
         rows += [f"Talk with it      {at}" + (f"   with the passphrase {ask.passphrase}" if ask.passphrase else "")]
     rows += [f"                  on {channels.label(n)}" if rows else f"Talk with it      on {channels.label(n)}" for n in channels.chosen() if n != "page"]
     if paths.get("AGENT_ENGINE") == "stub":
-        rows += [f"                  It has no mind yet and answers by rule. To give it one: {again()}"]
+        rows += [f"                  It has no model yet and gives canned answers. To give it one: {again()}"]
     elif channels.chosen():
         rows += ["                  On its first day it writes to you first. Give it a minute or two."]
     if not set(channels.chosen()) - {"page"}:
         rows += [f"On your phone     {again()} --set channels={','.join([*channels.chosen(), 'telegram'])}"]
     if to := paths.ruled("AGENT_BACKUP_TO"):
-        rows += [f"A locked copy     each night in {to}" + (f"   with the passphrase {ask.copies}   (write it down elsewhere)" if ask.copies else "")]
+        rows += [f"Backup            each night in {to}" + (f"   with the passphrase {ask.copies}   (write it down elsewhere)" if ask.copies else "")]
     else:
-        rows += [f"Only one copy     {again()} --set backup=FOLDER makes a locked one each night, best on another disk"]
-    rows += [f"How it is         {_shown(PY)} scripts/status.py" + (f", and scripts/autostart.py off to end it" if always else "")]
-    rows += [f"Bring along       {_shown(PY)} scripts/import_memory.py FILE   what ChatGPT, Claude or another agent knows of you"]
+        rows += [f"No backup yet     {again()} --set backup=FOLDER makes an encrypted one each night, best on another disk"]
+    rows += [f"Status            {_shown(PY)} scripts/status.py" + (f", and scripts/autostart.py off to end it" if always else "")]
+    rows += [f"Import memories   {_shown(PY)} scripts/import_memory.py FILE   what ChatGPT, Claude or another agent knows of you"]
     if ask.taken:
-        rows += [f"Taken as usual    {'; '.join(ask.taken)}", f"                  {again()} --all asks about these too"]
+        rows += [f"Left at default   {'; '.join(ask.taken)}", f"                  {again()} --all asks about these too"]
     return [*rows, f"Change an answer  {again()}"]
 
 
 def open_page(ask: Asker, wait_s: int = 90) -> bool:
-    """Once the body answers there. Where nobody could see a browser, nothing is opened."""
+    """Once the page answers. Where nobody could see a browser, nothing is opened."""
     import webbrowser
     import httpx
     at, until = _page_at(), time.monotonic() + wait_s
@@ -771,7 +771,7 @@ def open_page(ask: Asker, wait_s: int = 90) -> bool:
                 return webbrowser.open(at)
         except httpx.HTTPError:
             time.sleep(1)
-    print(f"Nothing answers at {at} yet. {_shown(PY)} scripts/status.py says how the body is.")
+    print(f"Nothing answers at {at} yet. {_shown(PY)} scripts/status.py shows why.")
     return False
 
 
@@ -802,7 +802,7 @@ def only_the_key(ask: Asker) -> int:
         raise Stop("no provider is set; run the setup without --key")
     ask.given.setdefault("newkey", "yes")
     save(a_key(ask, p))
-    print("Saved. A running body takes it at the next breath.")
+    print("Saved. A running agent uses it from its next run on.")
     return 0
 
 

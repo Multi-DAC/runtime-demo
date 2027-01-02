@@ -186,9 +186,9 @@ class Page(Channel):
             b = db.conn.execute("SELECT id, at, channel, text, file FROM said WHERE id > ? ORDER BY id DESC LIMIT ?", (said or 0, SHOWN)).fetchall()
         rows = [{"key": f"h{r['id']}", "at": r["at"], "who": "operator", "on": label(r["channel"]), "text": r["text"]} for r in a]
         for r in b:
-            body = (r["text"] or "").startswith("[body]")
+            body = (r["text"] or "").startswith("[runtime]")
             rows.append({"key": f"s{r['id']}", "at": r["at"], "who": "body" if body else "agent", "on": label(r["channel"]),
-                         "text": r["text"].removeprefix("[body]").strip() if body else r["text"], "file": Path(r["file"]).name if r["file"] else ""})
+                         "text": r["text"].removeprefix("[runtime]").strip() if body else r["text"], "file": Path(r["file"]).name if r["file"] else ""})
         return {"rows": sorted(rows, key=lambda r: (r["at"], r["key"][0], int(r["key"][1:]))), "heard": max([heard or 0, *(r["id"] for r in a)]),
                 "said": max([said or 0, *(r["id"] for r in b)]), "busy": self.busy()}
 
@@ -435,7 +435,7 @@ def _door(page: Page) -> type[BaseHTTPRequestHandler]:
                 self.close_connection = True
             except Exception as e:  # noqa: BLE001
                 log.exception("the page could not answer %s", method)
-                self._give(500, json.dumps({"error": f"{type(e).__name__}; the body's log has more"}).encode(), "application/json; charset=utf-8")
+                self._give(500, json.dumps({"error": f"{type(e).__name__}; the runtime's log (state/body.log) has more"}).encode(), "application/json; charset=utf-8")
 
         def _is_for_us(self) -> None:
             """Under its own name only. Else a page on the web could give this address a name of its own and talk to it."""

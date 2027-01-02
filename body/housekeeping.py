@@ -294,7 +294,7 @@ def records_check(cfg: Config) -> str:
     from .channels import Channels
     now, done = datetime.now(), []
     for needed, what, run in ((bool(records.missed_days(cfg.home, now)), "the record of earlier days", lambda: run_script(cfg, "scripts/reindex.py")),
-                              (records.copy_is_late(now), "the locked copy", lambda: backup(cfg))):
+                              (records.copy_is_late(now), "the backup", lambda: backup(cfg))):
         if needed:
             try:
                 run()
@@ -307,7 +307,7 @@ def records_check(cfg: Config) -> str:
         text = "The morning's look at the records:\n" + "\n".join(f"- {words}" for _, words in found)
         talk = Channels(cfg)
         if talk:
-            ok, detail = talk.send("[body] " + text)
+            ok, detail = talk.send("[runtime] " + text)
             if not ok:
                 raise CameToNothing(f"what is missing from the records was not sent: {detail}")
         daylog.append("body", text)

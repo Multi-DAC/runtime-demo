@@ -243,7 +243,7 @@ class Breath:
             this = json.dumps([[c["name"], c["input"], r["content"]] for c, r in zip(a.calls, results)])
             again = (this, again[1] + 1 if this == again[0] else 1)
             if again[1] >= SAME:
-                raise ApiError("other", f"the mind made the same call {SAME} times in a row and got the same answer; the breath was ended")
+                raise ApiError("other", f"the model made the same call {SAME} times in a row and got the same answer; the run was ended")
             if (most := self.head.get("max_turns")) and steps >= most:
                 raise ApiError("other", f"not finished after {most} steps")
         if set(self.api.leaves_out) != set((self.known().get(self.name) or {}).get("leaves_out") or []):
@@ -323,7 +323,7 @@ class Breath:
             if account := a.text:
                 break
         if not account:
-            raise ApiError("other", "the conversation has grown too long for this mind, and it gave no account of it to go on from")
+            raise ApiError("other", "the conversation has grown too long for this model, and it gave no account of it to go on from")
         parts = [self.hook("session_start.py", hook_event_name="SessionStart", source="compact"),
                  f"# What went before, in your own words\n\nThe conversation until here was too long and has been replaced by this.\n\n{account}"]
         if not fresh:

@@ -52,7 +52,7 @@ class Telegram(Channel):
 
     def check(self) -> str:
         if not self.chat_id.isdigit():
-            raise Trouble("TELEGRAM_CHAT_ID is not a person's number: the body listens only to a private chat, since in a group others could speak for you")
+            raise Trouble("TELEGRAM_CHAT_ID is not a person's number: the runtime listens only to a private chat, since in a group others could speak for you")
         return f"@{self._call('getMe').get('username')}"
 
     def _call(self, method: str, within: httpx.Timeout | None = None, **params):
@@ -109,7 +109,7 @@ class Telegram(Channel):
             media.append(self._file(m["photo"][-1]["file_id"], "photo", None, ".jpg", False))
         also = [f"({words(m[k])})" for k, words in ALSO.items() if k in m and not (k == "location" and "venue" in m)]
         if other := sorted(set(m) - ABOUT):                                      # said, rather than dropped without a word
-            also.append(f"(a message of a kind the body can't read: {', '.join(other)})")
+            also.append(f"(a message of a kind the runtime can't read: {', '.join(other)})")
         to = m.get("reply_to_message") or {}
         about = (m.get("quote") or {}).get("text") or to.get("text") or to.get("caption") or _plain(to.get("rich_message"))
         whole = "\n".join(filter(None, [text, *also]))

@@ -176,4 +176,4 @@ class _Heard:
             elif kind == "result":
                 self.final = body
         except Exception as e:  # noqa: BLE001 — a line this body cannot read must not end the breath that printed it
-            log.warning("unread line from the breath (%s): %s", type(e).__name__, raw[:200])
+            log.warning("unread line from the run (%s): %s", type(e).__name__, raw[:200])

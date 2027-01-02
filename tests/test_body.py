@@ -1253,8 +1253,8 @@ def test_listening_settles_verdicts_and_wakes_the_loop():
         pending = [r["ref"] for r in db.unanswered()]
         assert db.get("heard telegram") == "15" and db.get("last_channel") == "telegram"
     assert pending == ["12", "13"]                                    # `ok <id>` is bookkeeping; the rest is conversation
-    assert [s for s in b.channels.sent if s.startswith("[body] proposal")] == [f"[body] proposal {p1}: approved.",
-                                                                              f"[body] proposal {p2}: later."]
+    assert [s for s in b.channels.sent if s.startswith("[runtime] proposal")] == [f"[runtime] proposal {p1}: approved.",
+                                                                              f"[runtime] proposal {p2}: later."]
     # two that were on their way together: the second came before its files were named, too
     told = [s for s in b.channels.sent if "NOT approved yet" in s]
     assert len(told) == 2 and all("docs/a.md" in s for s in told) and "came before" in told[1] and pr.status_of(f3) == "open"
@@ -2666,7 +2666,7 @@ def test_memory_alarm_reads_real_memory_and_reports_a_heavy_process_once():
         watch(23.9, 0)                                       # under the alarm: nothing said
         assert M.memory_note == "" and "memory" not in M.header(datetime.now(), "drive")
         watch(30, 1)
-        assert "pid 4242" in b.channels.sent[0] and "30 GB" in b.channels.sent[0] and "not under Agent's body" in b.channels.sent[0]
+        assert "pid 4242" in b.channels.sent[0] and "30 GB" in b.channels.sent[0] and "doesn't belong to Agent's runtime" in b.channels.sent[0]
         assert "Nothing has been stopped" in b.channels.sent[0]
         assert "memory: python.exe pid 4242 at 30 GB" in M.header(datetime.now(), "drive")
         watch(30, 1)                                         # the same process is not reported twice
@@ -4403,7 +4403,7 @@ def test_claude_code_missing_for_a_while_is_an_outage():
             f.message()
             for _ in range(6):
                 f.tick(later=11)
-            assert f.waiting() == [1] and f.b.channels.sent == ["[body] " + O.tell("program")], f.b.channels.sent
+            assert f.waiting() == [1] and f.b.channels.sent == ["[runtime] " + O.tell("program")], f.b.channels.sent
         finally:
             S.engines.base.subprocess.Popen = real
         f.b.session.breathe, f.how = f.breathe, lambda prompt, mind: "here I am"
@@ -4466,7 +4466,7 @@ def test_a_verdict_that_cannot_be_settled_costs_no_message():
             tg = poll(f, words, "hello?", passes=20)
         finally:
             State.enqueue, pr.record_verdict = real, keep
-        assert gave == [pid] and f.waiting() == [1, 2] and [t for t in tg.sent if "proposal" in t] == [f"[body] proposal {pid}: later."]
+        assert gave == [pid] and f.waiting() == [1, 2] and [t for t in tg.sent if "proposal" in t] == [f"[runtime] proposal {pid}: later."]
         assert f.log().count("the backup") == 1 == f.log().count(f"proposal {pid} later")
     with _Failing() as f:                              # it can't be noted how far this got: nothing is done twice for that
         pid, path = pr.create(f.b.cfg.home, "First", "…")

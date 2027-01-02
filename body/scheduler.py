@@ -414,7 +414,7 @@ class Scheduler:
                 db.mark_drive(name, day, status, detail)
             del self.unmarked[(name, day)]
         except sqlite3.Error:
-            log.exception("drive %s was not recorded; tried again at the next pass", name)
+            log.exception("task %s was not recorded; tried again at the next pass", name)
 
     def awake(self) -> None:
         """A breath has got through, so the cap is over whatever the clock says."""
@@ -426,7 +426,7 @@ class Scheduler:
     def snooze(self, until: datetime) -> None:
         with State(self.state_dir) as db:
             db.set("snooze_until", until.isoformat(timespec="seconds"))
-        log.warning("drives snoozed until %s", until.isoformat(timespec="minutes"))
+        log.warning("scheduled tasks wait until %s", until.isoformat(timespec="minutes"))
 
 
 def check_file(name: str, home: Path) -> tuple[Path | None, str]:

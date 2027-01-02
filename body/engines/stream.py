@@ -58,7 +58,7 @@ def converse(engine: Engine, args: list[str], t: Turn, env: dict, *, opening: by
                         log.info("message(s) %s handed to the running breath", note.ids)
                         is_open = talk.write(user_line(note.text, note.uuid))
                 except Exception:  # noqa: BLE001 — the inbox must never end a breath; the message waits instead
-                    log.exception("could not hand a message to the running breath")
+                    log.exception("could not hand a message to the current run")
         code, err = talk.end()
     except BaseException as e:
         talk.kill()
@@ -150,7 +150,7 @@ class Heard:
             ev = json.loads(raw)
             self._event(ev, mail)
         except Exception as e:  # noqa: BLE001 — a line this body cannot read must not end the breath that printed it
-            log.warning("unread line from the breath (%s): %s", type(e).__name__, raw[:200])
+            log.warning("unread line from the run (%s): %s", type(e).__name__, raw[:200])
 
     def _event(self, ev: dict, mail: Mail) -> None:
         kind = ev.get("type")
@@ -222,7 +222,7 @@ class Heard:
                 raise StreamFailed(f"exit {code}: {err[-300:].strip() or 'no output'}")
             raise why
         if self.failure is not None:
-            log.warning("a later turn of the breath failed after a good answer: %s", self.failure[:300])
+            log.warning("a later turn of the run failed after a good answer: %s", self.failure[:300])
         return result(self.results[-1], text=join(self.good), sid=sid, model=self.models[-1] if self.models else asked,
                        models=self.models, usage=self.usage, context=self.context,
                        cost_usd=max(float(r.get("total_cost_usd") or 0) for r in self.results),

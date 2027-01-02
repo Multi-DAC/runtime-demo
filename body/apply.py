@@ -70,10 +70,10 @@ def _out_of_bounds(runtime: Path, rel: Path) -> str | None:
     at = runtime
     for p in rel.parts:
         if os.path.lexists(at / p) and p not in os.listdir(at):
-            return f"is spelled {', '.join(n for n in os.listdir(at) if n.casefold() == p.casefold()) or 'in another way'} in the body"
+            return f"is spelled {', '.join(n for n in os.listdir(at) if n.casefold() == p.casefold()) or 'in another way'} in the runtime"
         at = at / p
     if not (runtime / rel).resolve().is_relative_to(runtime.resolve()):
-        return "leads out of the body"
+        return "leads out of the runtime"
     return None
 
 
@@ -125,11 +125,11 @@ def apply_one(runtime: Path, folder: Path, test_cmd: list[str] | None, python_bi
     if (folder / REPLACES).exists():      # files are replaced whole, so an older proposal would undo a newer one
         moved = moved_on(runtime, json.loads((folder / REPLACES).read_text(encoding="utf-8")))
         if moved:
-            return False, (f"refused: the body has changed {', '.join(moved)} since this was written, and applying it would "
+            return False, (f"refused: the runtime has changed {', '.join(moved)} since this was written, and applying it would "
                            "undo that. Agent can bring the workshop up to date and propose it again"), []
     edited = _uncommitted(runtime, rels)
     if edited:
-        return False, (f"refused: {', '.join(edited)} in the live body has changes that were never committed, and applying "
+        return False, (f"refused: {', '.join(edited)} in the live runtime has changes that were never committed, and applying "
                        "this would overwrite them"), []
     kept, noted = room or Path(tempfile.mkdtemp(prefix="agent-apply-")), False
     had = {r.as_posix(): (runtime / r).exists() for r in rels}
@@ -198,7 +198,7 @@ def _finish(cfg, pid: str, ok: bool, detail: str, changed: list[str], notify) ->
     else:
         log.error("proposal %s NOT applied: %s", pid, detail[:300])
     try:
-        _set_status(mdpath, "applied" if ok else "failed", f"applied by the body: {detail[:600]}" if ok else detail[:300].replace("\n", " "))
+        _set_status(mdpath, "applied" if ok else "failed", f"applied by the runtime: {detail[:600]}" if ok else detail[:300].replace("\n", " "))
         if ok:
             (_dir(cfg.home) / "applied").mkdir(exist_ok=True)
             mdpath.rename(_dir(cfg.home) / "applied" / mdpath.name)
@@ -206,8 +206,8 @@ def _finish(cfg, pid: str, ok: bool, detail: str, changed: list[str], notify) ->
         log.error("the proposal %s could not be marked: %s", pid, e)
     if notify:
         try:
-            notify(f"[body] proposal {pid} {'applied' if ok else 'could not be applied'}: {detail[:300]}"
-                   + (" Restarting the body." if needs_restart else ""))
+            notify(f"[runtime] proposal {pid} {'applied' if ok else 'could not be applied'}: {detail[:300]}"
+                   + (" Restarting the runtime." if needs_restart else ""))
         except Exception:  # noqa: BLE001
             pass
     return pid, ok, detail, needs_restart
@@ -230,16 +230,16 @@ def _left_by_a_crash(cfg, notify) -> list[tuple[str, bool, str, bool]]:
         if note and not pid:
             aside = cfg.state_dir / f"not-understood-{room.name}"
             os.replace(room, aside)
-            said = f"a change was being tested when the body ended, and its note can't be read. Its files may still be in. The originals are in {aside / 'backup'}"
+            said = f"a change was being tested when the runtime ended, and its note can't be read. Its files may still be in. The originals are in {aside / 'backup'}"
             log.error(said)
             if notify:
-                notify(f"[body] {said}")
+                notify(f"[runtime] {said}")
             continue
         if pid and note.name == TESTED:
             try:
                 done = _git(cfg.runtime, "log", "-200", "--format=%s")[1].splitlines()
                 if SUBJECT.format(pid) in done:              # it got that far; what a person has done to these files since is theirs
-                    out.append(_finish(cfg, pid, True, "applied, tests pass; committed before the body ended", [], notify))
+                    out.append(_finish(cfg, pid, True, "applied, tests pass; committed before the runtime ended", [], notify))
                     shutil.rmtree(room, ignore_errors=True)
                     continue
                 if not _same(cfg.runtime, room, had):
@@ -253,10 +253,10 @@ def _left_by_a_crash(cfg, notify) -> list[tuple[str, bool, str, bool]]:
             if left := _put_back(cfg.runtime, room, had) if note.name == UNDO else []:
                 log.error("proposal %s: %s", pid, STILL_NEW.format(", ".join(left)))
                 if not row.get("told") and notify:
-                    notify(f"[body] proposal {pid}: {STILL_NEW.format(', '.join(left))}")
+                    notify(f"[runtime] proposal {pid}: {STILL_NEW.format(', '.join(left))}")
                 store.write_json(note, {**row, "told": True})
             else:
-                out.append(_finish(cfg, pid, False, "the originals are back. It was in and not through its tests when the body ended, or they could not be put back "
+                out.append(_finish(cfg, pid, False, "the originals are back. It was in and not through its tests when the runtime ended, or they could not be put back "
                                    "at once. Propose it again if it is still wanted", list(had) if note.name == UNDO else [], notify))
         if not (room / UNDO).exists():
             shutil.rmtree(room, ignore_errors=True)

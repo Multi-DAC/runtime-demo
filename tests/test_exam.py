@@ -298,7 +298,7 @@ def test_the_report_says_no_more_than_was_seen():
     paper, got = _sat({"rule_1": (True, True), "rule_2": (True, True), "memory_1": (True, True)})
     for k in got["marks"]:
         got["marks"][k]["bare"] = {"ok": k == "memory_1", "why": ""}
-    assert "1 of 3, and 3 with them. What only they brought to its mind: rules 2." in exam.report(paper, got)
+    assert "1 of 3, and 3 with them. What only they brought up: rules 2." in exam.report(paper, got)
     assert "Nothing can be said" in exam.report({**_sat({})[0]}, {"to": "new", "marks": {}, "trouble": "no network"})
 
 

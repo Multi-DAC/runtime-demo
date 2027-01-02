@@ -1,7 +1,7 @@
-"""Set this body up for the engine in .env, or say what is missing.   python scripts/configure.py [--check]
+"""Set this runtime up for the engine in .env, or say what is missing.   python scripts/configure.py [--check]
 
-Writes what the CLI reads about this body (its guard, its hooks, its tools), with this machine's paths in it. The body
-does the same at every start and before every breath, so this is for looking at it first. With --check nothing is written."""
+Writes what the CLI reads about this runtime (its guard, its hooks, its tools), with this machine's paths in it. The runtime
+does the same at every start and before every run, so this is for looking at it first. With --check nothing is written."""
 import os
 import sys
 from pathlib import Path
@@ -21,7 +21,7 @@ def main() -> int:
     cfg = load()
     e, bad = engines.find(cfg.engine)(cfg), []
     print(f"engine   {e.name} ({e.cli}); run against the real program: {e.can.checked or 'NEVER, see body/engines/' + e.name + '.py'}")
-    print(f"minds    {cfg.self_model or 'its own choice'}, then {cfg.fallback_model or 'no other'}; clerks {cfg.housekeeping_model or 'its own choice'}")
+    print(f"models   {cfg.self_model or 'its own choice'}, then {cfg.fallback_model or 'no other'}; background jobs {cfg.housekeeping_model or 'its own choice'}")
     print(f"home     {cfg.home}")
     bad += e.todo()
     if not cfg.home.is_dir():
@@ -33,7 +33,7 @@ def main() -> int:
         print(f"channel  {kind.label}" + ("" if kind.approves else "; a yes to a change in the runtime doesn't count there"))
         bad += [f"{kind.label} lacks {k}" for k in kind.missing(have)]
     if not cfg.channels:
-        print("channel  none: the body can act, but not hear or speak")
+        print("channel  none: the agent can act, but not hear or speak")
     elif not any(channels.find(n).approves for n in cfg.channels):
         print("without  a channel where a yes counts: a proposal can't be approved")
     if held := sorted(KEYS & {k for k, v in paths._read(paths.ENV_FILE).items() if v}):
@@ -55,10 +55,10 @@ def main() -> int:
             bad.append(trouble)
         for p in e.files():
             print(f"{'written ' if str(p) in wrote else 'as it is' if p.is_file() else 'MISSING '} {p}")
-    lacks = {"hears": "a message to a running breath waits until it ends", "says_compacted": "a compaction is inferred from the context's size",
+    lacks = {"hears": "a message that comes during a run waits until it ends", "says_compacted": "a compaction is inferred from the context's size",
              "names_sessions": "the CLI names the sessions", "guards": "NO GUARD: no tool call is checked"}
     if e.name == "stub":
-        print("This engine answers by rule. It has no mind that could call a tool, so there is no guard either; scripts/setup.py gives it a mind")
+        print("This engine gives canned answers. It has no model that could call a tool, so there is no guard either; scripts/setup.py gives it a model")
     for what, instead in lacks.items():
         if not getattr(e.can, what) and e.name != "stub":
             print(f"without  {what}: {instead}")

@@ -118,7 +118,7 @@ async function follow(mine) {
       $("welcome").hidden = rows.children.length > 0;
     } catch (e) {
       if (mine !== run) return;
-      $("trouble").textContent = `The body can't be reached (${e.message}). Trying again.`;
+      $("trouble").textContent = `The runtime can't be reached (${e.message}). Trying again.`;
       await new Promise((ok) => setTimeout(ok, 3000));
     }
   }
@@ -126,7 +126,7 @@ async function follow(mine) {
 
 function line(r) {
   const li = el("li", undefined, r.who);
-  li.append(el("small", `${{ operator: "You", agent: name, body: "The body" }[r.who]} · ${r.on} · ${r.at.slice(0, 16).replace("T", " ")}`), r.who === "agent" ? markdown(r.text || "") : r.text || "");
+  li.append(el("small", `${{ operator: "You", agent: name, body: "Runtime" }[r.who]} · ${r.on} · ${r.at.slice(0, 16).replace("T", " ")}`), r.who === "agent" ? markdown(r.text || "") : r.text || "");
   if (r.file) {
     const b = el("button", r.file, "quiet");
     b.onclick = async () => {
@@ -189,6 +189,8 @@ function table(heads, rows) {
   return t;
 }
 
+const KINDS = { self: "agent", housekeeping: "background job", script: "script", drive: "scheduled task", conversation: "message" };
+
 async function plan() {
   const p = await call("/api/plan");
   const acts = el("div", undefined, "row"), note = el("p", p.held ? `Nothing starts by itself: ${p.held}.` : "", "note");
@@ -200,11 +202,11 @@ async function plan() {
     acts.append(b);
   }
   $("plan").replaceChildren(acts, note,
-    el("h2", "Today"), table(["At", "What", "Kind", ""], p.drives.filter((d) => d.today).map((d) => [d.at, d.name, d.kind, d.status])),
-    el("h2", "It wants to be woken"), p.wakes.length ? table(["At", "For"], p.wakes.map((w) =>
+    el("h2", "Today"), table(["At", "What", "Kind", ""], p.drives.filter((d) => d.today).map((d) => [d.at, d.name, KINDS[d.kind] || d.kind, d.status])),
+    el("h2", "Reminders it has set"), p.wakes.length ? table(["At", "For"], p.wakes.map((w) =>
       [(w.at || "").slice(5, 16).replace("T", " "), `${w.on ? `${w.on}: ` : ""}${w.note}${w.every ? ` (every ${w.every} min)` : ""}`])) : el("p", "Nothing is set."),
-    el("h2", "Last breaths"), table(["Ended", "Kind", "What", "Mind", "Turns", "Written"], p.breaths.map((b) =>
-      [(b.ended || "").slice(5, 16).replace("T", " "), b.kind, b.label, b.model, b.turns, b.output_tokens])));
+    el("h2", "Recent runs"), table(["Ended", "Kind", "What", "Model", "Turns", "Tokens written"], p.breaths.map((b) =>
+      [(b.ended || "").slice(5, 16).replace("T", " "), KINDS[b.kind] || b.kind, b.label, b.model, b.turns, b.output_tokens])));
 }
 
 async function memory() {
@@ -221,7 +223,7 @@ function entry(r) {
   const box = el("div", undefined, "item"), acts = el("div", undefined, "row");
   const act = (name, run, cls = "quiet") => { const b = el("button", name, cls); b.onclick = run; acts.append(b); return b; };
   box.append(el("small", [r.at, r.kind, r.ref, r.origin, r.later && `superseded by ${r.later}`].filter(Boolean).join(" · ")), el("div", r.text), acts);
-  act("In its place", async () => {
+  act("In context", async () => {
     try { acts.replaceWith(el("pre", (await call(`/api/entry?ref=${encodeURIComponent(r.ref)}`)).text)); } catch (e) { $("done").textContent = e.message; }
   });
   if (!r.own) return box;
@@ -255,31 +257,31 @@ async function skills() {
   };
   const part = (title, rows, none) => [el("h2", title), ...(rows.length ? rows : none ? [el("p", none)] : [])];
   box.replaceChildren(note,
-    el("p", "A skill is how a thing is done, worked out once and kept, so that the next time is easier. The agent keeps one when something took several tries or comes back. Once a week a clerk looks through a month of work for more.", "soft"),
-    ...(s.drafts.length ? part("Suggested", s.drafts.map((k) => card(k, "drafts", [k.from && `Done on ${k.from}`, k.change && "It has a skill of this name. What is new in this one is for the agent to put into its own."],
-      (row) => { if (!k.change) act(row, "Take it", "take", k, ""); act(row, "Not this one", "aside", k); }))) : []),
+    el("p", "A skill is how a thing is done, worked out once and kept, so that the next time is easier. The agent keeps one when something took several tries or comes back. Once a week a background job looks through a month of work for more.", "soft"),
+    ...(s.drafts.length ? part("Drafts", s.drafts.map((k) => card(k, "drafts", [k.from && `Done on ${k.from}`, k.change && "It has a skill of this name. What is new in this one is for the agent to put into its own."],
+      (row) => { if (!k.change) act(row, "Accept", "take", k, ""); act(row, "Decline", "aside", k); }))) : []),
     ...part("In use", s.live.map((k) => card(k, "live", [`Opened ${k.opened === 1 ? "once" : `${k.opened} times`} in 30 days${k.last ? `, last on ${k.last}` : ""} · since ${k.made}${k.idle ? " · not opened for a month" : ""}`,
-      k.from && `From: ${k.from}`, k.trial && `Trial: ${k.trial.split("\n").at(-1)}`], (row) => act(row, "Put aside", "aside", k))), "None yet."),
-    ...(s.aside.length ? part("Put aside", s.aside.map((k) => card(k, "aside", [], (row) => act(row, "Bring back", "back", k)))) : []));
+      k.from && `From: ${k.from}`, k.trial && `Trial: ${k.trial.split("\n").at(-1)}`], (row) => act(row, "Retire", "aside", k))), "None yet."),
+    ...(s.aside.length ? part("Retired", s.aside.map((k) => card(k, "aside", [], (row) => act(row, "Bring back", "back", k)))) : []));
 }
 
 async function exam(minds, now) {
   const s = await call("/api/exam"), box = $("exam") || el("div"), g = s.going, note = el("p", "", "soft");
   box.id = "exam"; note.setAttribute("role", "status");
-  const out = [el("p", "Before you change its mind, or afterwards, you can see what becomes of it. Everyday messages are made from its own rules, memories, skills and promises. The mind it has and the other one answer them in a copy of its home, where nothing is sent and nothing is kept, and somebody who doesn't know whose the answers are marks them.", "soft")];
-  if (g.doing) out.push(el("p", `One is being held with ${g.to}, since ${g.since.slice(11, 16)}. Now: ${g.doing}${g.of ? `, ${g.did} of ${g.of}` : ""}.`));
+  const out = [el("p", "See what another model would lose, before you switch or after. Everyday messages are made from the agent's own rules, memories, skills and promises. The current model and the other one answer them in a copy of its home, where nothing is sent and nothing is kept, and the grader doesn't know whose answers they are.", "soft")];
+  if (g.doing) out.push(el("p", `Running with ${g.to} since ${g.since.slice(11, 16)}. Now: ${g.doing}${g.of ? `, ${g.did} of ${g.of}` : ""}.`));
   else {
-    if (g.trouble) out.push(el("p", `The last one came to nothing: ${g.trouble}.`, "note"));
-    const f = el("form", undefined, "field"), c = el(minds.length ? "select" : "input"), b = el("button", "Hold an exam", "quiet");
+    if (g.trouble) out.push(el("p", `The last exam failed: ${g.trouble}.`, "note"));
+    const f = el("form", undefined, "field"), c = el(minds.length ? "select" : "input"), b = el("button", "Start the exam", "quiet");
     for (const [value, text] of minds) { const o = el("option", text); o.value = value; c.append(o); }
-    c.setAttribute("aria-label", "The mind to be examined"); c.value = minds.length ? (minds.find(([v]) => v !== now) || minds[0])[0] : "";
-    f.append(el("span", `The mind to be examined. It takes up to ${s.most} short breaths, one after another, and some of your account's limit.`), c, b);
+    c.setAttribute("aria-label", "Model to test"); c.value = minds.length ? (minds.find(([v]) => v !== now) || minds[0])[0] : "";
+    f.append(el("span", `Model to test. Up to ${s.most} short runs, one after another. They count towards your account's limit.`), c, b);
     f.onsubmit = async (ev) => { ev.preventDefault(); b.disabled = true; try { await call("/api/exam", { to: c.value }); await exam(minds, now); } catch (e) { note.textContent = e.message; note.className = "note"; b.disabled = false; } };
     out.push(f);
   }
   if (s.last.report) {
     const d = el("details", undefined, "all");
-    d.append(el("summary", `How the last one came out (${s.last.at.slice(0, 10)}${s.last.to ? `, ${s.last.to}` : ""})`), el("pre", s.last.report)); out.push(d);
+    d.append(el("summary", `Last result (${s.last.at.slice(0, 10)}${s.last.to ? `, ${s.last.to}` : ""})`), el("pre", s.last.report)); out.push(d);
   }
   box.replaceChildren(...out, note);
   if (g.doing) setTimeout(() => { if (box.isConnected && !$("settings").hidden) exam(minds, now).catch(() => {}); }, 15000);
@@ -311,22 +313,22 @@ async function settings(done = "") {
       b.onclick = async () => { try { await say(`/${word}`); setTimeout(() => settings("The chat shows what came of it."), 2000); } catch (e) { note.textContent = e.message; } };
       acts.append(b);
     }
-    out.push(el("h2", "How it is"), facts([["Now", busy || "at rest, until a message or the next thing on its plan"], ["Held", d.held && `nothing starts by itself: ${d.held}`], ["Today", `${d.breaths} breaths, ${d.used.toLocaleString("en")} tokens`],
+    out.push(el("h2", "Status"), facts([["Now", busy || "idle until a message or the next task"], ["Paused", d.held && `nothing starts by itself: ${d.held}`], ["Today", `${d.breaths} runs, ${d.used.toLocaleString("en")} tokens`],
       ["Messages waiting", d.waiting || ""], ["Usage limit", m.capped && `reached; tried again at ${m.capped}`], ["Sign-in", m.signin],
-      ...(s.channels || []).map((c) => [c.label, c.trouble ? `nothing comes in: ${c.trouble}` : `works${c.approves ? "" : "; a yes to a proposal doesn't count there"}`]), ["Second copy", s.copies && s.copies.there],
-      ["Version", s.body && s.body.version], ["Its home", s.home]]), ...(s.copies && s.copies.trouble ? [el("p", `${s.copies.trouble}.`, "note")] : []), acts);
+      ...(s.channels || []).map((c) => [c.label, c.trouble ? `no messages come in: ${c.trouble}` : `works${c.approves ? "" : "; can't approve proposals there"}`]), ["Backup", s.copies && s.copies.there],
+      ["Version", s.body && s.body.version], ["Agent home", s.home]]), ...(s.copies && s.copies.trouble ? [el("p", `${s.copies.trouble}.`, "note")] : []), acts);
     const minds = Object.entries(m.minds).map(([short, full]) => [full, `${short} (${full})`]);
     if (m.chosen && !minds.some(([full]) => full === m.chosen)) minds.push([m.chosen, m.chosen]);
-    out.push(el("h2", "How it thinks"), el("p", `${m.engine}. These hold from its next breath on, and it can change them itself.`, "soft"),
-      Object.keys(m.minds).length ? choice("Its mind", "mind", m.chosen, [["", `the usual one (${m.usual || "its program's own choice"})`], ...minds])
-        : typed(`Its mind, by its exact name. Empty: the usual one (${m.usual || "its program's own choice"})`, m.chosen, (v) => set("mind", v)),
-      choice("How much it thinks", "effort", m.effort, [["", "as each task has it"], ...m.efforts.map((e) => [e, e])]));
-    out.push(typed("Tokens a day, after which it starts nothing more by itself. You are answered all the same. 2M is two million, 0 is no limit.", d.limit, (v) => set("limit", v)),
-      typed("Hours in which the body doesn't remind you of a sign-in that is ending, such as 23-8. When the agent may write is between you two: tell it in the chat.", d.quiet, (v) => set("quiet", v)),
-      el("h2", "Is it still itself with another mind?"), await exam(minds, m.now || m.chosen || m.usual));
+    out.push(el("h2", "Model"), el("p", `Runs on ${m.engine}. Changes apply from the next run on. The agent can change these itself, too.`, "soft"),
+      Object.keys(m.minds).length ? choice("Model", "mind", m.chosen, [["", `default (${m.usual || "the engine's own choice"})`], ...minds])
+        : typed(`Model, by its exact name. Empty: the default (${m.usual || "the engine's own choice"})`, m.chosen, (v) => set("mind", v)),
+      choice("Effort", "effort", m.effort, [["", "set per task"], ...m.efforts.map((e) => [e, e])]));
+    out.push(typed("Daily token limit. Once it is reached, nothing more starts by itself, and you still get answers. 2M is two million, 0 is no limit.", d.limit, (v) => set("limit", v)),
+      typed("Quiet hours for reminders that a sign-in is ending, such as 23-8. When the agent itself may write is between you two: tell it in the chat.", d.quiet, (v) => set("quiet", v)),
+      el("h2", "Model exam"), await exam(minds, m.now || m.chosen || m.usual));
   }
   if (s.parts) {
-    out.push(el("h2", "What the body reminds it of"), el("p", "Each is there because something went wrong without it, and costs tokens in every session. A stronger model may do as well without. They hold from the next session on.", "soft"), ...(s.parts.trouble ? [el("p", s.parts.trouble, "note")] : []));
+    out.push(el("h2", "Prompt aids"), el("p", "Reminders and overviews that help the model along. Each is there because something went wrong without it, and costs tokens in every session. A stronger model may do as well without. Changes apply from the next session on.", "soft"), ...(s.parts.trouble ? [el("p", s.parts.trouble, "note")] : []));
     const all = el("details", undefined, "all");
     all.open = wasOpen; all.append(el("summary", `${s.parts.rows.filter((p) => p.on).length} of ${s.parts.rows.length} are on`));
     out.push(all);
@@ -334,14 +336,14 @@ async function settings(done = "") {
       const d = el("div", undefined, "switch"), l = el("label"), c = el("input"), more = el("details");
       c.type = "checkbox"; c.checked = p.on; c.onchange = () => set("part", c.checked ? "on" : "off", p.name);
       l.append(c, ` ${p.what}`);
-      more.append(el("summary", "why"), el("p", `What went wrong without it: ${p.why}.`), el("p", p.shown ? `Tried: ${p.shown}.` : "Whether it helps has not been tried."));
+      more.append(el("summary", "why"), el("p", `Without it: ${p.why}.`), el("p", p.shown ? `Tested: ${p.shown}.` : "Not tested yet."));
       d.append(l, more); all.append(d);
     }
   }
-  out.push(el("h2", "What you can write to the body, in any chat"), table([], s.words));
-  if (s.lately && s.lately.length) out.push(el("h2", "What went wrong lately"), el("pre", s.lately.join("\n")));
+  out.push(el("h2", "Chat commands"), table([], s.words));
+  if (s.lately && s.lately.length) out.push(el("h2", "Recent errors"), el("pre", s.lately.join("\n")));
   if (s.unread) out.push(el("p", `Could not be read: ${s.unread}`, "note"));
-  out.push(el("h2", "What is set elsewhere"), el("p", "Who answers for it, the keys, and where you two talk (Telegram on your phone, say) are changed with the setup, setup.cmd or setup.sh in the folder of the runtime. Keys are typed there and never into a page or a chat."));
+  out.push(el("h2", "Changed in the setup"), el("p", "Keys, channels (Telegram on your phone, say) and who you are can only be changed with the setup: setup.cmd or setup.sh in the folder of the runtime. Keys are typed there and never into a page or a chat."));
   box.replaceChildren(...out);
 }
 

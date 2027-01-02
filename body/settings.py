@@ -51,7 +51,7 @@ def save(new: dict[str, str]) -> None:
         at = Path(os.path.expanduser(paths.get("AGENT_KEYS_FILE"))) if paths.get("AGENT_KEYS_FILE") else \
             Path.home() / ".agent-keys" / f"{RUNTIME.name}-{hashlib.sha256(str(RUNTIME).encode()).hexdigest()[:6]}.env"
         _write(at, with_settings(at.read_text(encoding="utf-8-sig") if at.is_file() else
-                                 "# The keys of an agent's body. Whoever has them can speak to the agent, or spend your money.\n", keys))
+                                 "# The keys of an agent's runtime. Whoever has them can speak to the agent, or spend your money.\n", keys))
         rest |= {"AGENT_KEYS_FILE": str(at), **{k: "" for k in KEYS if k in paths._read(env)}}
         os.environ["AGENT_KEYS_FILE"] = str(at)
     _write(env, with_settings(text, rest))
@@ -103,7 +103,7 @@ def choose_mind(state: Path, engine, mind: str) -> str:
         p.unlink(missing_ok=True)
         return ""
     if engine.minds and name.lower() not in engine.minds and name not in engine.minds.values():
-        raise Unfit(f"unknown mind {mind!r}; choose {', '.join(engine.minds)}, or default")
+        raise Unfit(f"unknown model {mind!r}; choose {', '.join(engine.minds)}, or default")
     if not re.fullmatch(r"[\w.:/@+\[\]-]{1,120}", name):           # it goes onto a command line
         raise Unfit(f"{mind!r} is no name of a model")
     name = engine.minds.get(name.lower(), name)

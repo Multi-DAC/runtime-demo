@@ -14,7 +14,7 @@ import httpx  # noqa: E402
 
 from body import paths  # noqa: E402
 
-WHO = {"operator": "you", "agent": "agent", "body": "the body"}
+WHO = {"operator": "you", "agent": "agent", "body": "runtime"}
 
 
 class Line:
@@ -34,7 +34,7 @@ class Line:
     def look(self, wait: bool = True) -> None:
         r = self.http.get("/api/chat", params={"heard": self.heard, "said": self.said, "busy": self.busy, **({"wait": 1} if wait else {})})
         if r.status_code == 401:
-            self.print("The body has started anew. Start this again and sign in.")
+            self.print("The runtime has started anew. Start this again and sign in.")
             self.over.set()
             return
         r.raise_for_status()
@@ -68,7 +68,7 @@ def main() -> int:
             return 1
         line.look(wait=False)
     except httpx.ConnectError:
-        print("Nobody answers. Is the body running (scripts/status.py), and is `page` among AGENT_CHANNELS?")
+        print("Nobody answers. Is the agent running (scripts/status.py), and is `page` among AGENT_CHANNELS?")
         return 1
     threading.Thread(target=line.follow, daemon=True).start()
     print("\nWrite, and Enter sends it. An empty line does nothing; Ctrl+C ends this.")

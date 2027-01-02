@@ -58,7 +58,7 @@ def test_a_pause_holds_what_starts_by_itself_and_answers_operator():
         b.tick(datetime.now())
         assert len(breaths) == 1 and breaths[0] != "x"
         _hear(b, "/status", 3)
-        assert "NOTHING STARTS BY ITSELF: paused by Operator" in b.channels.sent[-1]
+        assert "NOTHING STARTS BY ITSELF: paused by you" in b.channels.sent[-1]
         _hear(b, "/go", 4, proven=False)                       # an e-mail, or a program with the page's key
         assert "stays held" in b.channels.sent[-1] and b.holds()
         _hear(b, "/go", 5)
@@ -105,7 +105,7 @@ def test_stop_ends_the_program_and_all_it_started_and_nothing_is_tried_again():
             t.join(20)
             assert not t.is_alive()
             until = time.monotonic() + 15
-            while any(procs.created(p) for p in pids[-2:]) or not b.channels.sent or not b.channels.sent[-1].startswith("[body] Stopped"):
+            while any(procs.created(p) for p in pids[-2:]) or not b.channels.sent or not b.channels.sent[-1].startswith("[runtime] Stopped"):
                 assert time.monotonic() < until, (b.channels.sent, [procs.created(p) for p in pids[-2:]])
                 time.sleep(0.05)
             assert not b._pending() and b.holds(), (b._pending(), b.halted_to, b.channels.sent, "what was written before the stop goes with it, and nothing starts")
@@ -121,7 +121,7 @@ def test_a_stop_with_nothing_running_says_so():
     b, env = _body()
     with env:
         b.halt("telegram")
-        assert b.channels.sent[-1].startswith("[body] Nothing was running.") and b.halted is None
+        assert b.channels.sent[-1].startswith("[runtime] Nothing was running.") and b.halted is None
 
 
 def test_the_days_limit_holds_once_it_is_reached_and_is_told_once():

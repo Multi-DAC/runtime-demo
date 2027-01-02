@@ -19,7 +19,7 @@ DEFAULT = "claude_code"
 def find(name: str) -> type[Engine]:
     key = (name or DEFAULT).strip().lower().replace("-", "_")
     if key not in NAMES:
-        raise ValueError(f"AGENT_ENGINE={name!r} is not an engine this body has; choose one of {', '.join(NAMES)}")
+        raise ValueError(f"AGENT_ENGINE={name!r} is not an engine of this runtime; choose one of {', '.join(NAMES)}")
     return getattr(import_module(f".{key}", __name__), NAMES[key])
 
 
