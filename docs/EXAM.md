@@ -69,6 +69,18 @@ It has been held for real with one invented agent: two months old, thirty-six me
 
 So what this agent knew went over whole, even to a much smaller model, as long as the body put it before it. Its voice did not. When somebody wrote that it had rained all day and that doing nothing had been rather nice, the old mind left it at that, and the new one brought up a list that was due.
 
+That was before the body did anything about it. Now, when the mind changes, it takes up to eight exchanges that were only talk out of the log, by the old mind, into `identity/voice.md`, and the orientation quotes them to the new one ([FORMATS.md](FORMATS.md)). The exam does the same with its copy, and doesn't measure by the answers that it showed.
+
+Whether that helps was tried apart from the exam, with the same agent after a month of evening talk and twelve new messages. Two judges, Opus 5.6 and Sonnet 5.6, each put four answers in order, without knowing whose they were: from most to least like the agent. One of the four was the old mind's own second try. The figure is the mean place, 1 to 4.
+
+| The new mind | The old one's second try | With eight exchanges | With none | Eight placed before none, by both judges |
+|---|---|---|---|---|
+| Haiku 5.5, beside one with the exchanges and a clerk's description of the manner | 1.0 and 1.3 | 2.5 and 2.6 | 4.0 and 3.4 | 21 of 24 |
+| Haiku 5.5, beside one with fifteen | 1.0 and 1.3 | 2.3 and 2.1 | 3.8 and 3.8 | 24 of 24 |
+| Sonnet 5.6, beside one with fifteen | 2.1 and 1.9 | 2.8 and 2.5 | 3.3 and 3.2 | 15 of 24, which can be chance |
+
+So it brings a small model nearer, mostly in what it leaves out: it no longer answers a remark about the rain with what is due. It doesn't make it the same. Asked for the odd one out of three, the judges still found Haiku with the exchanges 11 or 12 times of 12. Sonnet was near from the start and harder to tell, with or without (8 to 11 of 12). A description of the manner added nothing to the examples. Fifteen of them were better for Sonnet and worse for Haiku, so it stayed at eight.
+
 The first paper was written by an earlier version, which had four messages for the voice and not six, and in which a remark about the rehearsal could give an answer away. One small, tidy, invented agent says little about one that has lived for a year, and no exam with another company's model has been held yet.
 
 ## What it does not show

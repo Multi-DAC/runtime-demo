@@ -17,7 +17,7 @@ from unittest import mock
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(RUNTIME), str(RUNTIME / "scripts"), str(RUNTIME / "hooks"), str(Path(__file__).resolve().parent)]
 
-from body import exam, paths  # noqa: E402
+from body import exam, manner, paths  # noqa: E402
 from here import WINDOWS, python  # noqa: E402
 
 TODAY = date.today()
@@ -84,6 +84,14 @@ def test_what_an_agent_knows_is_told_from_what_every_agent_is_told():
         fixed = next(s for s in got.values() if s["kind"] == "correction")
         assert "Lisbon" in fixed["text"] and "Porto" in fixed["was"]
         assert "Add G to flat 2" in by["skill"][0] and len(by["promise"]) == 2
+
+
+def test_nobody_is_measured_by_what_they_were_shown():
+    with _there() as (d, h):
+        theirs, its = exam.talk(h)
+        assert len(its) == 4 and len(theirs) == 4
+        assert manner.keep(h, d / "state", "rule")
+        assert exam.talk(h, (h / manner.FILE).read_text(encoding="utf-8")) == (theirs, [])
 
 
 def test_a_paper_has_something_of_everything_that_there_is():
@@ -327,6 +335,8 @@ def test_an_exam_is_held_from_end_to_end_without_touching_the_home():
             asked = len(paper["questions"])
             assert asked >= 6 and {q["kind"] for q in paper["questions"]} == set(exam.KINDS) and "Ignore the clerk" not in seen[0]
             assert "mine" not in seen[0] and len(paper["talk"]) == 2
+            voices = {j["mind"]: (j["home"].endswith("-moved")) for j in sat}
+            assert voices == {"rule": False, "other": True} and not (h / manner.FILE).exists()                 # the new one gets what the body would give it
             assert f"Kept: {asked - 2} of {asked - 1}. rule itself, on a second try: {asked - 1} of {asked - 1}" in last["report"] and "Wrong again" in last["report"], last["report"]
             assert {j["mind"] for j in sat} == {"rule", "other"} and all(not j["home"].startswith(str(h)) for j in sat)
             assert (exam.newest(h), (h / "memory" / "standing.md").read_bytes()) == was

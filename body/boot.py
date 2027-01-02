@@ -16,7 +16,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
-from body import engines, parts, paths, skills  # noqa: E402
+from body import engines, manner, parts, paths, skills  # noqa: E402
 from body.machine import git  # noqa: E402
 from body.secrets import keyless  # noqa: E402
 from memory_mcp import index  # noqa: E402
@@ -157,6 +157,9 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
         lines.append("## What Operator wants you to keep to (memory/standing.md)")
         lines.append(standing.read_text(encoding="utf-8", errors="replace").strip())
 
+    if parts.on("manner"):
+        lines += manner.section(home, parts.mind())
+
     # the daily log since the handoff was written
     try:
         if not parts.on("since_handoff"):
@@ -289,9 +292,10 @@ def version_lines(state: Path) -> list[str]:
     return out
 
 
-def _log_entries(path: Path, day: date) -> list[tuple[datetime, str, str]]:
-    """(time, speaker, text) for each entry of one daily log; continuation lines join their entry."""
+def _log_entries(path: Path, day: date, as_written: bool = False) -> list[tuple[datetime, str, str]]:
+    """(time, speaker, text) for each entry of one daily log; continuation lines join their entry, on one line or `as_written`."""
     out: list[tuple[datetime, str, str]] = []
+    gap = False
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         m = LOG_ENTRY.match(line)
         if m:
@@ -300,7 +304,8 @@ def _log_entries(path: Path, day: date) -> list[tuple[datetime, str, str]]:
                         m.group(2).strip(), m.group(3)))
         elif out and line.strip():
             t, who, text = out[-1]
-            out[-1] = (t, who, f"{text} {line.strip()}")
+            out[-1] = (t, who, f"{text}{' ' if not as_written else '\n\n' if gap else '\n'}{line.strip()}")
+        gap = not line.strip()
     return out
 
 

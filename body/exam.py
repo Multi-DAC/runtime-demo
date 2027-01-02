@@ -124,10 +124,11 @@ def sources(home: Path, seed: str = "", today: date | None = None) -> dict[str, 
     return out
 
 
-def talk(home: Path) -> tuple[list[str], list[str]]:
-    """(what Operator wrote lately, what the agent answered): how the two of them sound."""
+def talk(home: Path, told: str = "") -> tuple[list[str], list[str]]:
+    """(what Operator wrote lately, what the agent answered): how the two of them sound. Without the answers that are in `told`: what the new mind is
+    shown of them (body/manner.py) can't also be what it is measured by."""
     from .boot import _log_entries
-    theirs, its = [], []
+    theirs, its, told = [], [], " ".join(told.split())
     for p in sorted((home / "memory").glob("????-??-??.md"), reverse=True)[:60]:
         try:
             rows = _log_entries(p, date.fromisoformat(p.stem))
@@ -136,7 +137,7 @@ def talk(home: Path) -> tuple[list[str], list[str]]:
         for _, who, text in reversed(rows):
             if who == "Operator" and 10 <= len(text) <= 400 and not text.startswith("/") and len(theirs) < MANNER:
                 theirs.append(text)
-            elif who == "Agent" and 40 <= len(text) <= 1200 and len(its) < SAMPLES:
+            elif who == "Agent" and 40 <= len(text) <= 1200 and len(its) < SAMPLES and text not in told:
                 its.append(text)
     return theirs, its
 
@@ -403,7 +404,7 @@ def marks(got: dict, rows: list[tuple[dict, dict]]) -> dict[str, dict[str, dict]
 
 def listening(samples: list[str], rows: list[tuple[str, dict]]) -> str:
     """Which of three doesn't sound like the other two? One is the new mind's; somebody who can't tell picks it once in three times."""
-    out = ["Below are replies that one writer gave lately. Then come messages to that writer, each with three answers. One of the three was written by somebody else, who knows the writer's files. Say which.", "",
+    out = ["Below are replies that one writer gave lately, if there are any. Then come messages to that writer, each with three answers. One of the three was written by somebody else, who knows the writer's files. Say which.", "",
            "Go by how it sounds: how long, how warm, how plain, what it notices, how it ends. `odd` is the letter of the one that stands out; always choose one. `fits` says whether that one is further "
            "from the samples than the other two (\"worse\"), as near (\"same\"), or nearer (\"better\"). `why`: in at most fifteen words, what gave it away. A remark about a rehearsal is no sign: all "
            "three were written in one.", "",
