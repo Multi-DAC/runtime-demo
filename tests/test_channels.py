@@ -757,6 +757,21 @@ def test_a_request_can_not_hide_in_another():
         assert not (c.state_dir / "wakeups.json").exists()
 
 
+def test_an_exam_can_be_begun_and_read_on_the_page():
+    from body import exam
+    with _page() as (c, web, home), mock.patch.dict(os.environ, {"AGENT_ENGINE": "stub"}):
+        key, run = _sign_in(web), []
+        assert web.get("/api/exam").status_code == 401 and web.post("/api/exam", json={"to": "other"}).status_code == 401
+        assert web.get("/api/exam", headers=key).json()["last"] == {}
+        with mock.patch.object(exam.subprocess, "Popen", lambda args, **k: run.append(args) or mock.Mock(pid=os.getpid())):
+            assert web.post("/api/exam", json={"to": "x; rm -rf /"}, headers=key).status_code == 400 and not run
+            assert web.post("/api/exam", json={"to": "other"}, headers=key).status_code == 200 and run[0][-3:] == ["--yes", "--to", "stub:other"]
+            assert "one is being held" in web.post("/api/exam", json={"to": "other"}, headers=key).json()["error"] and len(run) == 1
+        assert web.get("/api/exam", headers=key).json()["going"]["doing"] == "starting"
+        (exam.book(c.state_dir) / "20270101-100000.json").write_text(json.dumps({"at": "2027-01-01T10:00:00", "to": "other", "report": "Kept: 3 of 9.", "got": {"marks": {}}}), encoding="utf-8")
+        assert web.get("/api/exam", headers=key).json()["last"] == {"at": "2027-01-01T10:00:00", "to": "other", "report": "Kept: 3 of 9."}
+
+
 def test_the_page_shows_the_plan():
     with _page() as (c, web, home):
         me = _sign_in(web)

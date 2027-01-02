@@ -4,11 +4,11 @@ The runtime for a persistent autonomous agent. It keeps one agent running day af
 
 You talk to it where you already are: Telegram, Discord, Slack, Matrix, Signal, e-mail, or a page on your own computer. All of them are one conversation ([docs/CHANNELS.md](docs/CHANNELS.md)).
 
-The model behind the agent can be changed. The runtime drives the command-line program of a coding agent (Claude Code, Google's Antigravity CLI and others), and everything it knows about such a program is in one file. It can also do without one, and talk to a model's API or to a model on your own computer. Whatever the runtime adds to help a model along can be switched off for a model that no longer needs it, and a trial says which that is ([docs/PARTS.md](docs/PARTS.md)).
+The model behind the agent can be changed. The runtime drives the command-line program of a coding agent (Claude Code, Google's Antigravity CLI and others), and everything it knows about such a program is in one file. It can also do without one, and talk to a model's API or to a model on your own computer. Whatever the runtime adds to help a model along can be switched off for a model that no longer needs it, and a trial says which that is ([docs/PARTS.md](docs/PARTS.md)). Before you change the model, an exam made from the agent's own memories, rules and skills shows what the new one would lose of them ([docs/EXAM.md](docs/EXAM.md)).
 
 It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
 
-About 23,000 lines of Python in 100 files, and 507 unit tests.
+About 24,000 lines of Python in 102 files, and 521 unit tests.
 
 ## Setting it up
 
@@ -44,6 +44,7 @@ Afterwards, `python` standing for `.venv\Scripts\python.exe` or `.venv/bin/pytho
 | `python scripts/status.py` | how it is |
 | `python scripts/talk.py` | a talk with it in a terminal |
 | `python scripts/trial.py` | what the runtime tells the model at each start, what that costs, and whether this model needs it |
+| `python scripts/exam.py` | whether the agent is still itself with another model: both sit an exam made from its own files |
 | `python scripts/backup.py` | everything in one locked file, the full session records beside it, and back again with `--restore` |
 | `python scripts/update.py` | what is new; `--yes` takes it, after a test apart from the running copy |
 | `python scripts/import_memory.py` | brings in what another assistant knows of you: an export from ChatGPT or Claude, a folder of notes |
@@ -117,11 +118,12 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `scripts/pilot_light.py` | Watchdog, started by the system every five minutes: restarts a dead or hung process |
 | `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
 | `scripts/trial.py`, `config/trials.json` | Tries a model with and without what the runtime adds |
-| `tests/` | 507 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
+| `scripts/exam.py`, `body/exam.py` | Holds another model against the present one, on questions from the agent's own files |
+| `tests/` | 521 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
 
 ## Design points
 
-**The agent is its files.** Identity, memory and handoff are plain files in one folder, in formats described in [docs/FORMATS.md](docs/FORMATS.md). Changing the engine closes the open session and opens the next from the same files.
+**The agent is its files.** Identity, memory and handoff are plain files in one folder, in formats described in [docs/FORMATS.md](docs/FORMATS.md). Changing the engine closes the open session and opens the next from the same files. That the files survive doesn't mean that the next model lives by them, so there is an exam for it.
 
 **What a program can't do is written down, and made up for.** One can't take a message while it works, so the message waits and the sender is told. One doesn't say when it has compacted its context, so that is inferred from the context's size.
 

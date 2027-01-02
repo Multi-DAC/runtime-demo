@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import random
 import re
 import shutil
 import statistics
@@ -36,10 +35,11 @@ from pathlib import Path
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RUNTIME))
 
+from body.exam import apart, compare, rate  # noqa: E402
+
 CASES = RUNTIME / "config" / "trials.json"
 NAMES = {"{AGENT}": "Ada", "{OPERATOR}": "Sam"}
 STEP_S = 600
-DRAWS = 5000
 FEW = 8
 ENOUGH = .6               # below this share of good runs, with and without, nothing can be said about the guidance
 
@@ -162,15 +162,7 @@ def one(job: dict) -> dict:
 def run_one(job: dict) -> dict:
     """`one` in a process and a home of its own. A run that breaks is no answer of the mind's, and is kept apart."""
     root = Path(tempfile.mkdtemp(prefix="trial-")).resolve()
-    for d in ("home", "state", "repos", "archive", "post"):
-        (root / d).mkdir()
-    from body import channels, paths
-    # No .env for it: that alone says which channels there are, and a run that nobody knows of must not write to Operator
-    # Claude Code won't start inside a breath of its own, and a trial that the agent asks for runs inside one
-    known = {k: v for k, v in {**paths.from_file(), **os.environ}.items() if k not in channels.belongings() and not k.startswith("CLAUDE_CODE_") and k != "CLAUDECODE"}
-    env = {**known, "AGENT_ENV_FILE": "none", "AGENT_HOME": str(root / "home"), "AGENT_STATE_DIR": str(root / "state"), "AGENT_REPOS": str(root / "repos"),
-           "AGENT_ARCHIVE": str(root / "archive"), "AGENT_POSTBOX": str(root / "post"), "AGENT_CHANNELS": "none",
-           "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+    env = apart(root)
     row = {k: job[k] for k in ("arm", "round")} | {"case": job["case"]["name"], "part": job["case"].get("part", "")}
     try:
         p = subprocess.run([sys.executable, __file__, "--one"], input=json.dumps(job), capture_output=True, text=True, encoding="utf-8",
@@ -185,27 +177,6 @@ def run_one(job: dict) -> dict:
 
 
 # ------------------------------------------------------------------ what it says
-def rate(rows: list[dict]) -> float:
-    return sum(r["ok"] for r in rows) / len(rows) if rows else 0.0
-
-
-def compare(rows: list[dict], seed: int = 1) -> dict:
-    """Without against with, case by case, since a hard case is hard for both. The interval comes from drawing the cases
-    anew; where every case came out alike it would be nought wide, which says too much: of a thing that none of n cases
-    showed, as many as 3 in n can still be so."""
-    by: dict[str, dict[str, list[dict]]] = {}
-    for r in rows:
-        if r["ok"] is not None:
-            by.setdefault(r["case"], {"with": [], "without": []})[r["arm"]].append(r)
-    diffs = [rate(a["without"]) - rate(a["with"]) for a in by.values() if a["with"] and a["without"]]
-    if not diffs:
-        return {"cases": 0}
-    rnd = random.Random(seed)
-    drawn = sorted(statistics.fmean(rnd.choices(diffs, k=len(diffs))) for _ in range(DRAWS))
-    lo, hi = drawn[int(DRAWS * .025)], drawn[int(DRAWS * .975)]
-    return {"cases": len(diffs), "diff": statistics.fmean(diffs), "lo": lo, "hi": hi, "unseen": min(1.0, max(-lo, 3 / len(diffs)))}
-
-
 def report(rows: list[dict], off: list[str], who: str) -> str:
     good = [r for r in rows if r["ok"] is not None]
     out, arms = [], {a: [r for r in good if r["arm"] == a] for a in ("with", "without")}

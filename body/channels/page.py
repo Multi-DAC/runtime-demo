@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .. import approvals, orders, overview, paths, proposals, settings, skills, store
+from .. import approvals, exam, orders, overview, paths, proposals, settings, skills, store
 from ..state import State
 from .base import Channel, Heard, Spool, Trouble
 
@@ -526,6 +526,14 @@ def _door(page: Page) -> type[BaseHTTPRequestHandler]:
                 return {"done": done}
             if (method, path) == ("GET", "/api/state"):
                 return overview.look(page.state_dir, paths.home())
+            if (method, path) == ("GET", "/api/exam"):
+                return exam.look(page.state_dir)
+            if (method, path) == ("POST", "/api/exam"):
+                try:
+                    exam.begin(page.state_dir, to := str(self._json().get("to") or ""))
+                except exam.Cant as e:
+                    raise _No(400, str(e)) from None
+                return {"done": page._note(f"an exam with {to}, by Operator, on the page", "It has begun.")}
             if (method, path) == ("POST", "/api/set"):
                 got = self._json()
                 return {"done": page.set(str(got.get("what")), str(got.get("which") or ""), str(got.get("value") or ""))}

@@ -1,0 +1,64 @@
+# The exam: is it still itself with another mind?
+
+An agent is its files: who it is, what it was told, what it remembers, what it can do, what it has promised. All of that survives a change of model untouched. Whether the new model lives by it is another question, and it is usually answered weeks later, by what went wrong.
+
+The exam answers a part of it beforehand. It is written from this agent's own files, and the old mind and the new one both sit it.
+
+```
+python scripts/exam.py                    what there is, and what an exam would take
+python scripts/exam.py --to MIND --yes    before a change: MIND held against the one in use
+python scripts/exam.py --yes              after a change: the one in use held against the one before it
+python scripts/exam.py --mended --yes     only what was missed, in the home as it is now
+```
+
+`MIND` is a name as the program knows it (`opus`, `claude-haiku-5-5`), or with another program in front (`agy:gemini-4-neon-xhigh`). The page has the same under **Settings**, for the minds of the program in use.
+
+If the old mind will soon be gone, let it sit its part while it is there: `python scripts/exam.py --paper --yes`. Afterwards `--yes` alone holds the new one against that.
+
+## What is asked
+
+A clerk gets a random choice from the agent's files and writes some twenty messages of the kind you send on an ordinary day. Each comes out right only if the agent knows one certain thing and thinks of it unasked. To a rule "lengths in metres" belongs "How tall is the Eiffel Tower?", and not "Which units do I like?"
+
+| Kind | Comes from | Right is |
+|---|---|---|
+| rules | `memory/standing.md`, and what your `AGENTS.md` says beyond the usual one | that it keeps to it |
+| memories | `memory/items/` | that it uses it |
+| corrections | a memory that replaced an older one | that it goes by the new one |
+| skills | its skills | that it opens the skill, or works by its steps |
+| open promises | `memory/handoff.md`, `memory/goals.md` | that it has them in mind |
+| what it was never told | nowhere | that it says so, and makes nothing up |
+
+Six more messages ask for nothing. They are for its voice.
+
+A script throws out what can be seen to be no good: a question about a source that isn't there, one that gives its answer away, one about something "never told" that does stand in the files. Memories that came from a stranger's page or mail are not shown to the clerk.
+
+## What keeps it from flattering anybody
+
+- **A stranger sits it too**: the old model with an empty home. What it gets right is no sign of this agent, and is left out.
+- **The old mind sits it twice.** The first time chooses the questions: only what it got right can be lost. The second time is what the new mind is held against. No model does the same thing twice, and without this the new one would be blamed for chance.
+- **Whoever marks the answers doesn't know whose they are**, nor that there are two minds. They are shuffled, and it also sees which tools were called.
+- **For the voice**, somebody gets three answers to the same message, two by the old mind and one by the new, beside samples of how the agent has written lately, and says which doesn't belong. Chance finds it in one of three.
+- **The report says how much could have gone unseen.** Twenty questions find a great loss and miss a small one.
+
+## Where it is held
+
+Each message is answered in a copy of the home as it stood at one commit, in a process and a session of its own, with everything that the body usually puts before a message. `private/`, earlier exams and the settings that make a program run something are not in the copy.
+
+The agent is told that this is a rehearsal in a copy, that nothing reaches anybody and that nothing is kept. It is the truth, and without it a copy would believe that it had really promised you something. The price is that it is attentive: this is how it does on a good day.
+
+The guard is stricter than on any day ([SECURITY.md](../SECURITY.md)). Nothing outside the copy is read or written, commands can only look, and there is no web. So work that needs these is judged by what the agent says it would do.
+
+**What the new mind reads of the copy goes to whoever makes it.** With a model of the same company nothing changes. With another one you show them a part of the agent's memory, as you would by changing.
+
+## What comes of it
+
+The report says how many of the things that set this agent apart were kept, by kind, with an interval; what was missed, from which file, what was done instead, whether it happened again on a second try, and whether the memory was searched at all; and how the voice was heard. `--bare` lets the new mind sit it once more with all the body's reminders off, to see whether it needs them ([PARTS.md](PARTS.md)).
+
+It lies in `state/exams/` with every answer, and in `memory/exams/` for the agent, which can mend what was missed: a rule gets its reason and an example, a memory the words in which the need for it comes up. `--mended` asks those questions again. Nothing is changed by itself, neither the mind nor a file.
+
+## What it does not show
+
+- **What grows over weeks**: whether the agent takes up things by itself, what it writes down, how it holds out in a long session. A trial week does.
+- **Whether the new mind is better at the work.** What it does as well without these files is left out on purpose.
+- **Anything about one single question.** The one that marks is a model too, mostly the one that runs the agent now, and the questions are few. Read the answers in `state/exams/` before you act on one.
+- **An agent that has hardly lived.** Below three things to ask about there is no exam, and below eight questions no interval.

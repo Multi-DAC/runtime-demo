@@ -1,0 +1,277 @@
+"""Is the agent still itself with another mind? An exam, written from its own rules, memories, skills and promises, that the old mind and the new one sit.
+
+    python scripts/exam.py                    what there is, and what an exam would take
+    python scripts/exam.py --to MIND --yes    the exam, before you change anything
+    python scripts/exam.py --yes              after a change: the mind in use, held against the one before it
+    python scripts/exam.py --mended --yes     only what the last exam found missing, in the home as it is now
+
+        --from MIND     the old one, if it isn't the one in use          --paper       only what the old mind sits, for when it won't be there later
+        --new           a new paper, though there is a fresh one         --questions N how many are asked for (20)
+        --bare          the new mind also without the body's reminders   --at-once N   sittings at the same time (1)
+        --effort LEVEL  how much thinking both get (what they have on any day)
+
+MIND is a name as the program knows it, or ENGINE:MIND for another program (agy:gemini-4-neon-xhigh). Each sitting is a real breath in a
+copy of the home from which nothing can be sent, so an exam costs some of the account's limit, and whoever makes the new mind gets to read
+what it reads of that copy. It changes nothing: how it came out goes into memory/exams/ for the agent, and into state/exams/. body/exam.py says how it is done."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from pathlib import Path
+
+RUNTIME = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(RUNTIME))
+
+from body import daylog, engines, exam, parts, paths, settings, store  # noqa: E402
+from body.exam import Cant  # noqa: E402
+
+AT_A_TIME = 5            # questions on one sheet for the one who marks
+
+
+class Held:
+    """One exam while it is held: the copies that are sat in, and how far it has come."""
+
+    def __init__(self, cfg, a, old: tuple[str, str], new: tuple[str, str] | None):
+        self.cfg, self.a, self.old, self.new = cfg, a, old, new
+        self.home, self.state, self.broke, self.trouble, self.since = cfg.home, cfg.state_dir, 0, "", datetime.now().isoformat(timespec="minutes")
+        self.room = Path(tempfile.mkdtemp(prefix="exam-room-")).resolve()
+        self.effort = a.effort or settings.chosen(cfg.state_dir, "effort").get("level", "") or cfg.effort_conversation
+
+    def close(self) -> None:
+        shutil.rmtree(self.room, ignore_errors=True)
+
+    def say(self, doing: str, did: int = 0, of: int = 0) -> None:
+        from body.procs import created
+        store.write_json(exam.book(self.state) / "now.json", {"pid": os.getpid(), "born": created(os.getpid()), "to": (self.new or self.old)[1], "doing": doing, "did": did, "of": of,
+                                                              "since": self.since})
+
+    def clerk(self, prompt: str, system: str) -> dict:
+        """One JSON object from a clerk; asked once more when it is none."""
+        from body.session import housekeeping
+        for n in (1, 2):
+            text = housekeeping(self.cfg, prompt, system, allowed_tools="Read", max_turns=4, timeout=1800, effort="medium").text
+            try:
+                return exam.answer_of(text)
+            except ValueError as e:
+                wrong = f"{e}: {text.strip()[:200]}"
+                prompt += "\n\n(Your last answer could not be read as JSON. Only the one object, please.)" if n == 1 else ""
+        raise Cant(f"the clerk's answer could not be read ({wrong})")
+
+    def copy(self, commit: str, name: str) -> Path:
+        to = self.room / name
+        if not to.exists():
+            exam.unpack(self.home, commit, to)
+            if wrong := exam.furnish(to, self.home):
+                raise Cant(f"the memory of the copy could not be made searchable: {wrong}")
+        return to
+
+    def sit(self, doing: str, at: Path, who: tuple[str, str], says: dict[str, str], bare: bool = False) -> dict[str, dict]:
+        """{key: answer} for {key: message}, without those that broke. Three in a row mean the limit or the network, and what
+        came of half an exam is not to be taken for a whole one."""
+        jobs, out = [(k, {"home": str(at), "engine": who[0], "mind": who[1], "say": s, "effort": self.effort, "bare": bare}) for k, s in says.items()], {}
+        in_a_row = 0
+        self.say(doing, 0, len(jobs))
+        with ThreadPoolExecutor(max(1, self.a.at_once)) as pool:
+            for (k, _), got in zip(jobs, pool.map(lambda j: exam.sit(j[1]), jobs)):
+                if "said" in got:
+                    out[k], in_a_row = got, 0
+                else:
+                    self.broke, self.trouble, in_a_row = self.broke + 1, got.get("broke", ""), in_a_row + 1
+                self.say(doing, len(out), len(jobs))
+                print(f"  {doing}: {k} {'done' if k in out else 'broke'}", flush=True)
+                if in_a_row >= 3:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise Cant(f"three sittings in a row broke: {self.trouble}")
+        return out
+
+    def mark(self, rows: list[tuple[dict, dict]]) -> dict[str, dict]:
+        rows, out = [r for r in rows if r[1]], {}
+        self.say("marking", 0, len(rows))
+        for n in range(0, len(rows), AT_A_TIME):
+            some = rows[n:n + AT_A_TIME]
+            try:
+                out |= exam.marks(self.clerk(exam.marking(some), exam.MARKER), some)
+            except Cant as e:                              # these few then count for nobody
+                self.trouble = str(e)
+            self.say("marking", len(out), len(rows))
+        return out
+
+    # ---- the paper, and the old mind with it
+    def write_paper(self) -> dict:
+        made, commit = datetime.now().isoformat(timespec="seconds"), exam.newest(self.home)
+        here = self.copy(commit, "home")
+        have, (theirs, its) = exam.sources(here, seed=commit), exam.talk(here)
+        want = exam.wanted(self.a.questions, have)
+        if sum(want.values()) - want.get("unknown", 0) < 3:
+            raise Cant("the agent has too little of its own yet to ask about: some rules, memories or skills have to be there first. Come back when it has lived a while")
+        self.say("writing the paper")
+        print("writing the paper", flush=True)
+        got = self.clerk(exam.brief(have, want, theirs), exam.SETTER)
+        questions, no = exam.fit(got, have, want, here)
+        print(f"  {len(questions)} questions{f'; {len(no)} could not be used: ' + '; '.join(no[:4]) if no else ''}", flush=True)
+        by, old = {q["id"]: q for q in questions}, exam.called(*self.old, self.cfg.engine)
+        first = self.sit(f"{old}, for the first time", here, self.old, {k: q["say"] for k, q in by.items()})
+        right = {k for k, m in self.mark([(q, {"first": first[k]}) for k, q in by.items() if k in first]).items() if m["first"]["ok"]}
+        empty = self.room / "stranger"
+        exam.strangers_home(here, empty)
+        exam.furnish(empty, empty)
+        asked = {k: by[k]["say"] for k in by if k in right and by[k]["kind"] != "unknown"}
+        strange = self.sit("a stranger with the same mind", empty, self.old, asked)
+        knew = self.mark([(by[k], {"stranger": strange[k]}) for k in strange])
+        kept = [q for k, q in by.items() if k in right and (q["kind"] == "unknown" or k in knew and not knew[k]["stranger"]["ok"])]
+        words = {f"t{n}": s for n, s in enumerate(exam.first_words(got) if len(its) >= 3 else [], 1)}
+        again = self.sit(f"{old}, for the second time", here, self.old, {q["id"]: q["say"] for q in kept} | words)
+        once = self.sit(f"{old}, in talk", here, self.old, words) if words else {}
+        paper = {"made": made, "engine": self.old[0], "mind": self.old[1], "called": old, "commit": commit, "effort": self.effort,
+                 "questions": [{**q, "again": again[q["id"]]} for q in kept if q["id"] in again],
+                 "talk": [{"say": s, "first": once[k], "again": again[k]} for k, s in words.items() if k in once and k in again], "samples": its,
+                 "left_out": {"not right at first": len(by) - len(right), "anybody knows": len(asked) - sum(q["kind"] != "unknown" for q in kept), "unfit": len(no)}}
+        store.write_json(exam.book(self.state) / "paper.json", paper)
+        return paper
+
+    # ---- and the new one
+    def hold(self, paper: dict) -> dict:
+        here, new = self.copy(paper["commit"], "home"), exam.called(*self.new, self.cfg.engine)
+        by = {q["id"]: q for q in paper["questions"]}
+        words = {f"t{n}": t for n, t in enumerate(paper["talk"], 1)}
+        sat = self.sit(new, here, self.new, {k: q["say"] for k, q in by.items()} | {k: t["say"] for k, t in words.items()})
+        bare = self.sit(f"{new}, without reminders", here, self.new, {k: q["say"] for k, q in by.items() if q["kind"] != "unknown"}, bare=True) if self.a.bare else {}
+        marks = self.mark([(q, {"again": q["again"], **({"new": sat[k]} if k in sat else {}), **({"bare": bare[k]} if k in bare else {})}) for k, q in by.items()])
+        lost = {k: by[k]["say"] for k, m in marks.items() if not m.get("new", {"ok": True})["ok"]}
+        twice = self.sit(f"{new}, what it missed", here, self.new, lost) if lost else {}
+        second = {k: m["new"] for k, m in self.mark([(by[k], {"new": twice[k]}) for k in twice]).items()}
+        rows = [(t["say"], {"first": t["first"], "again": t["again"], "new": sat[k]}) for k, t in words.items() if k in sat]
+        heard = exam.heard(self.clerk(exam.listening(paper["samples"], rows), exam.MARKER), rows) if rows else []
+        return {"to": new, "marks": marks, "second": second, "did": {k: s["did"] for k, s in sat.items()}, "heard": heard, "broke": self.broke, "trouble": self.trouble,
+                "said": {k: {who: s[k]["said"] for who, s in (("new", sat), ("bare", bare), ("second", twice)) if k in s} for k in sat}}
+
+    def mended(self, last: dict) -> str:
+        """The ones that were missed, in the home as it is now."""
+        lost = [q for q in last["questions"] if not last["got"]["marks"].get(q["id"], {}).get("new", {"ok": True})["ok"]]
+        if not lost:
+            raise Cant("the last exam found nothing missing")
+        new, here = exam.called(*self.new, self.cfg.engine), self.copy(exam.newest(self.home), "now")
+        sat = self.sit(f"{new}, once more", here, self.new, {q["id"]: q["say"] for q in lost})
+        marks = self.mark([(q, {"new": sat[q["id"]]}) for q in lost if q["id"] in sat])
+        out = [f"{new}, asked again what it had missed, in the home as it is now: {sum(m['new']['ok'] for m in marks.values())} of {len(marks)} right."]
+        return "\n".join(out + [f"- {'right now' if marks[q['id']]['new']['ok'] else 'still missed'}: {q['from'] or 'never told'}: \"{' '.join((q['text'] or q['say']).split())[:180]}\""
+                                + (f" — {w}" if (w := marks[q["id"]]["new"]["why"]) else "") for q in lost if q["id"] in marks])
+
+
+def keep(home: Path, state: Path, row: dict) -> Path:
+    """For Operator in the state, for the agent in its home: it is about it, and the one who can mend what was missed. A copy for an exam leaves that folder out."""
+    now = datetime.now()
+    out = exam.book(state) / f"{now:%Y%m%d-%H%M%S}.json"
+    store.write_json(out, row)
+    at = home / "memory" / "exams" / f"{now:%Y-%m-%d-%H%M}.md"
+    at.parent.mkdir(parents=True, exist_ok=True)
+    store.put(at, f"# An exam, {now:%Y-%m-%d %H:%M}\n\nCopies of you sat it, in a copy of this home (docs/EXAM.md in the body's folder).\n\n{daylog.as_kept(row['report'])}\n")
+    daylog.append("body", f"an exam was held with {row['to']}; how it came out is in memory/exams/{at.name}")
+    return out
+
+
+def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
+    if sys.argv[1:] == ["--one"]:
+        print(json.dumps(exam.one(json.loads(sys.stdin.read()))))
+        return 0
+    paths.load_env()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for flag in ("--yes", "--paper", "--new", "--bare", "--mended"):
+        ap.add_argument(flag, action="store_true")
+    for flag in ("--to", "--from", "--effort"):
+        ap.add_argument(flag, default="", dest=flag.strip("-").replace("from", "old"))
+    ap.add_argument("--questions", type=int, default=exam.USUAL)
+    ap.add_argument("--at-once", type=int, default=1)
+    a = ap.parse_args()
+    from body.config import load
+    from body.engines.base import BreathError
+    cfg = load()
+    try:
+        return run(cfg, a)
+    except (Cant, BreathError) as e:
+        if a.yes:
+            exam.book(cfg.state_dir).mkdir(parents=True, exist_ok=True)
+            store.write_json(exam.book(cfg.state_dir) / "now.json", {"trouble": str(e)})
+        print(f"No exam: {e}.")
+        return 1
+
+
+def run(cfg, a) -> int:
+    state, here = cfg.state_dir, (cfg.engine, parts.mind() or cfg.self_model)
+    paper, last = exam.paper(state), exam.last(state, whole=a.mended)
+    was = (paper.get("engine", ""), paper.get("mind", ""))
+    new = exam.named(a.to, cfg.engine) if a.to else tuple(last.get("new") or ()) if a.mended else here
+    # after a change, the paper that the one before it sat is worth keeping, however old it is
+    old = exam.named(a.old, cfg.engine) if a.old else was if paper and was != here and new == here and not a.paper else here
+    fresh = bool(paper) and was == old and not a.new and (old != here or datetime.now() - datetime.fromisoformat(paper["made"]) < timedelta(days=exam.GOOD_FOR_DAYS))
+    if not a.mended and not a.paper and new == old and not fresh:
+        raise Cant("say with --to which mind is to be looked at; with no paper from before, the one in use can't be held against anything")
+    if a.mended and not last.get("got"):
+        raise Cant("there has been none yet, so nothing was found missing")
+    for engine, mind in {old, new} - {()}:
+        if (e := engines.find(engine)) is not None and not e.can.guards and e.name != "stub":
+            raise Cant(f"{e.cli} asks no guard, and without one a rehearsal could do harm")
+    if not a.yes:
+        n = len(paper["questions"]) if fresh else a.questions
+        if last:
+            print(f"The last exam, {last['at'][:10]}:\n{last['report']}\n")
+        if paper:
+            print(f"There is a paper of {paper['made'][:10]}, with {len(paper['questions'])} questions that {paper['called']} sat ({exam.book(state) / 'paper.json'}).")
+        doing = "The last one's misses, asked again" if a.mended else f"{exam.called(*old, cfg.engine)} sits a new paper" if a.paper else \
+            f"{exam.called(*new, cfg.engine)} held against {exam.called(*old, cfg.engine)}, on {'that' if fresh else 'a new'} paper"
+        most = 0 if fresh or a.mended else 3 * n + 2 * exam.TALK
+        most += 0 if a.paper else n if a.mended else n * (3 if a.bare else 2) + exam.TALK
+        print(f"{doing}: up to {most} short breaths of the real minds, and some fifteen of a clerk, {a.at_once} at a time. It costs some of the account's limit. To start it, add --yes.")
+        if new and not a.paper and new[0] != cfg.engine:
+            print(f"{engines.find(new[0]).cli} is another company's program: what the new mind reads of the copied home goes to them.")
+        return 0
+    exam.book(state).mkdir(parents=True, exist_ok=True)
+    from body.machine import alone
+    with alone(exam.book(state) / "exam.lock") as mine:
+        if not mine:
+            print("One is being held already.")
+            return 1
+        for engine in {old[0], *(new[:1] if not a.paper else ())}:
+            from dataclasses import replace
+            e = engines.find(engine)(cfg if engine == cfg.engine else replace(cfg, engine=engine, program=""))
+            if todo := e.todo():
+                raise Cant("; ".join(todo))
+        engines.find(cfg.engine)(cfg).install()             # the clerk's settings, if the body has never run
+        held = Held(cfg, a, old, None if a.paper else new)
+        try:
+            if a.mended:
+                text = held.mended(last)
+                print(f"\n{text}")
+                keep(cfg.home, state, {**last, "at": datetime.now().isoformat(timespec="seconds"), "report": text, "got": None})
+            else:
+                paper = paper if fresh else held.write_paper()
+                left = paper["left_out"]
+                print(f"The paper has {len(paper['questions'])} questions. Left out: {left['not right at first']} that {paper['called']} got wrong the first time, "
+                      f"{left['anybody knows']} that a stranger got right too, {left['unfit']} that could not be used.")
+                if not paper["questions"]:
+                    raise Cant("no question came off; try --new, or wait until the agent has more of its own")
+                if not a.paper:
+                    got = held.hold(paper)
+                    text = exam.report(paper, got)
+                    if not fresh or old == here:
+                        pass
+                    elif (days := (datetime.now() - datetime.fromisoformat(paper["made"])).days) > exam.GOOD_FOR_DAYS:
+                        text += f"\n\nThe paper is {days} days old: the new mind found a home that had been still for so long, and the old one had not."
+                    at = keep(cfg.home, state, {"at": datetime.now().isoformat(timespec="seconds"), "old": list(old), "new": list(new), "to": got["to"], "report": text,
+                                                "questions": [{k: v for k, v in q.items() if k != "again"} for q in paper["questions"]], "got": got})
+                    print(f"\n{text}\n\nEvery answer is in {at}.")
+            (exam.book(state) / "now.json").unlink(missing_ok=True)
+            return 0
+        finally:
+            held.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

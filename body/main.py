@@ -397,8 +397,8 @@ class Body:
             log.info("the mind changed from %s to %s", was, model)
             daylog.append("body", f"the mind changed from {was} to {model}")
             if model not in known and not parts.tried(model):
-                self.outbox.add(f"[body] The mind is now {model}; it was {was}. Much of what the body tells it was written for earlier ones. "
-                                f"scripts/trial.py finds out what it does as well without.", datetime.now(), notice=True)
+                self.outbox.add(f"[body] The mind is now {model}; it was {was}. scripts/exam.py shows how much of itself the agent has kept (on the page: Settings), "
+                                f"and scripts/trial.py which of the body's reminders this one can do without.", datetime.now(), notice=True)
 
     def sound_alarm_clock(self) -> None:
         """Every few minutes the body calls an address of Operator's (AGENT_ALARM_URL) at a service that raises the alarm when the

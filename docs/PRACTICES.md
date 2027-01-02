@@ -40,8 +40,8 @@ Marked with † are those the body supports with code.
 
 A new model, or another company's, reads the same files. What was learned survives; the manner may not.
 
-- **Before**: write down what should stay the same and how you would notice. A few questions with known answers from memory, one piece of typical work, one thing it should decline.
-- **After**: run those, then read a day's log beside one from before.
+- **Before**: write down what should stay the same and how you would notice. A few questions with known answers from memory, one piece of typical work, one thing it should decline. `scripts/exam.py` makes such questions from the agent's own files and has both minds answer them ([EXAM.md](EXAM.md)). †
+- **After**: read a day's log beside one from before. What the exam found missing is mended where it stands, with a reason and an example.
 - Let the new one read the old one's writing before it writes much of its own.
 - Try it with and without what the body adds (`scripts/trial.py`, [PARTS.md](PARTS.md)). The help that the last one needed may hold this one back. †
 - The body keeps the session's record in the same place whichever engine made it, so the two can be compared at all. †

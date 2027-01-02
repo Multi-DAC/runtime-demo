@@ -65,6 +65,7 @@ details summary { color: var(--soft); cursor: pointer; font-size: .9rem; }
 details.all > summary { font-size: 1rem; color: var(--ink); margin: .5rem 0; }
 details p { margin: .3rem 0; font-size: .95rem; }
 .item pre { white-space: pre-wrap; max-height: 60vh; }
+#exam pre { white-space: pre-wrap; }
 .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: .5rem 0; }
 .item { border-bottom: 1px solid var(--line); padding: .7rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 40rem) {
