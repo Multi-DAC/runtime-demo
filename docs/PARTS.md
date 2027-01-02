@@ -14,6 +14,7 @@ So this runtime keeps two kinds of structure apart.
 | `since_handoff` | The orientation quotes the day's log from the handoff on | A session that opened in the middle of a day, or was compacted, knew nothing of the hours before |
 | `standing` | The orientation quotes `memory/standing.md`, what you want kept to, in your words | A rule given in a talk is lost when the talk is compacted or the day ends |
 | `goals` | The orientation quotes `memory/goals.md` | Without it, a free hour went to whatever came last |
+| `manner` | The orientation quotes `identity/voice.md`, up to eight exchanges of the agent's own, to a mind that didn't write them | What the agent knew went over to another mind whole, and how it talked did not |
 | `timeline` | One line for each of the last seven days | Questions about last week were answered without a look at the log |
 | `resurfacing` | One memory each from a week, a month and a year ago | What is only searched is found by those who know to look |
 | `recall` | With each message come up to three memories that share the most words with it | The agent looked up what a word reminded it of, and passed over the decision that nothing in the message named |
@@ -81,6 +82,8 @@ So the sentence that says to look does most of the work, and costs a search (abo
 These six were written for these two parts. They show that the parts do what they are for, not how often your days call for it.
 
 Last, `make_easier` and `first_talk`. Whether the first makes the model keep skills, and whether the work is then right the next time, stands in [SKILLS.md](SKILLS.md): it matters for a small model and in the first days of a strong one. `first_talk` was tried without the hello, since a trial has no channel: what somebody said on the first day, a rule among it, was written down and known in the next session in 4 of 4 runs with the guidance and in 4 of 4 without, with Opus 5.6 and with Haiku 5.5 alike. What the part adds is the hello itself. In the one first day that was lived through with Opus 5.6, it came within a quarter of a minute of the start, and the answer to it was turned into a standing rule, two entries in `drives.json` and two memories.
+
+`manner` is for a change of mind and has its figures in [EXAM.md](EXAM.md). With about 900 tokens at a start it costs more than all the others together do in a small home, and it goes by itself when the mind that wrote the exchanges is back.
 
 Whether a new mind still acts like this agent at all is asked by the exam ([EXAM.md](EXAM.md)). Its `--bare` lets the mind sit it without any of the parts.
 

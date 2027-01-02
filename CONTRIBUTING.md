@@ -12,7 +12,7 @@ Issues and pull requests are welcome. For anything larger than a repair, open an
 **What is easiest to take**
 
 - An engine or a channel: one file each, as [docs/ENGINES.md](docs/ENGINES.md) and [docs/CHANNELS.md](docs/CHANNELS.md) describe. Say whether you have run it for real, and for how long. "Written from the documentation, never run" is an honest answer, and it is written down as such.
-- A report of what went wrong on a real machine, above all on a Mac and with the engines and channels that nobody has run yet.
+- A report of what went wrong on a real machine, above all on a Mac and with the engines and channels that nobody has run yet. [docs/TRYING.md](docs/TRYING.md) says what to look at and what to leave out.
 
 **What is looked at longest**
 

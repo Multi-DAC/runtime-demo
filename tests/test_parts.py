@@ -71,6 +71,60 @@ def test_the_orientation_holds_a_part_only_while_it_is_on():
         assert "METRES" in short and "MOSS" not in short                       # a rule has to outlive a compaction
 
 
+def _evenings(home: Path, state: Path, says: list[tuple[int, str, str, str]]) -> None:
+    """[(days ago, which mind, what Operator said, what the agent answered)], in the log and in the record of breaths."""
+    from body.state import State
+    with State(state) as db:
+        for n, (ago, mind, said, answer) in enumerate(says):
+            t = (datetime.now() - timedelta(days=ago)).replace(hour=19, minute=n, second=0, microsecond=0)
+            f = home / "memory" / f"{t.date()}.md"
+            f.parent.mkdir(exist_ok=True)
+            f.write_text((f.read_text(encoding="utf-8") if f.exists() else "# x\n") + f"\n**{t:%H:%M:%S}** — Operator: {said}\n\n**{t + timedelta(seconds=40):%H:%M:%S}** — Agent: {answer}\n", encoding="utf-8")
+            if mind:
+                db.record_breath(started=t.isoformat(), ended=(t + timedelta(seconds=39)).isoformat(), kind="conversation", label="message", model=mind, ok=1)
+
+
+def test_how_the_agent_talks_is_kept_when_the_mind_changes_and_shown_to_the_next():
+    from body import boot, manner, parts
+    with _home() as (d, _ix, _s):
+        home, state = d / "home", d / "state"
+        _evenings(home, state, [(5, "old", "rain on the market", "Three cups, and a wet tent.\n\nI'd count the lady in green as a fourth."), (5, "old", "a second one that day", "The second of that day, which can wait its turn."),
+                                (4, "spare", "the old one was capped", "I am the spare one, and I sound like a leaflet."), (3, "old", "I dreamt of the kiln", "Was it a friendly dream, or the one with the stairs?"),
+                                (2, "old", "make me a list", "- one thing that is to be done\n- and another thing"), (1, "", "fog again", "Then nobody can see how late we open this morning.")])
+        said = lambda mind: "\n".join(manner.section(home, mind))                                     # noqa: E731
+        assert not manner.keep(home, state, "") and not said("new")                                 # no other mind before, no voice to keep
+        assert manner.keep(home, state, "old") and not manner.keep(home, state, "spare")                # the first time only
+        text = (home / manner.FILE).read_text(encoding="utf-8")
+        assert "mind: old" in text and "wet tent.\n\nI'd count" in text and "leaflet" not in text and "another thing" not in text
+        assert text.index("rain on the market") < text.index("dreamt") < text.index("fog again")
+        assert "wet tent" in said("new") and "another mind (old)" in said("new") and not said("old")     # who wrote it needs no example
+        with mock.patch.object(parts, "mind", lambda: "new"), mock.patch.object(boot, "version_lines", lambda state: []):
+            assert "wet tent" in boot.compose() and "wet tent" in boot.compose(after_compaction=True)
+            (home / "parts.json").write_text('{"*": {"manner": false}}', encoding="utf-8")
+            assert "wet tent" not in boot.compose()
+        (home / manner.FILE).write_text("I say little, and I say it dry.\n", encoding="utf-8")            # the agent's own words will do as well
+        assert "I say it dry" in said("new") and "()" not in said("new")
+        evening = [(datetime(2027, 1, 1, h), "q", str(h)) for h in range(20)]
+        assert [a for *_, a in manner.pick([*evening, (datetime(2026, 12, 31, 9), "q", "the day before")], 3)] == ["0", "the day before", "1"]
+
+
+def test_the_body_keeps_the_manner_before_another_mind_speaks():
+    from body import manner
+    from body.state import State
+    b = _fake_body()
+    _evenings(b.cfg.home, b.cfg.state_dir, [(n, "old", f"evening {n}", f"An answer that is dry enough, number {n}.") for n in range(1, 5)])
+    b.keep_manner("old")
+    assert not (b.cfg.home / manner.FILE).exists()                              # it is the first that is known of
+    with State(b.cfg.state_dir) as db:
+        db.set("mind", "old")
+    b.keep_manner("old")
+    b.keep_manner("")
+    assert not (b.cfg.home / manner.FILE).exists()
+    with mock.patch.dict(os.environ, {"AGENT_HOME": str(b.cfg.home)}):
+        b.keep_manner("new")
+    assert "dry enough, number 4" in (b.cfg.home / manner.FILE).read_text(encoding="utf-8")
+
+
 def test_a_drive_of_a_part_that_is_off_does_not_run():
     from body import scheduler
     b = _fake_body()

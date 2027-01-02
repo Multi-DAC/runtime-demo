@@ -28,7 +28,7 @@ from pathlib import Path
 RUNTIME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RUNTIME))
 
-from body import daylog, engines, exam, parts, paths, settings, store  # noqa: E402
+from body import daylog, engines, exam, manner, parts, paths, settings, store  # noqa: E402
 from body.exam import Cant  # noqa: E402
 
 AT_A_TIME = 5            # questions on one sheet for the one who marks
@@ -71,6 +71,14 @@ class Held:
                 raise Cant(f"the memory of the copy could not be made searchable: {wrong}")
         return to
 
+    def moved(self, here: Path) -> Path:
+        """The home as another mind finds it: with what the body puts there when the mind changes."""
+        to = self.room / f"{here.name}-moved"
+        if not to.exists():
+            shutil.copytree(here, to)
+            manner.keep(to, self.state, self.old[1])
+        return to
+
     def sit(self, doing: str, at: Path, who: tuple[str, str], says: dict[str, str], bare: bool = False) -> dict[str, dict]:
         """{key: answer} for {key: message}, without those that broke. Three in a row mean the limit or the network, and what
         came of half an exam is not to be taken for a whole one."""
@@ -106,7 +114,8 @@ class Held:
     def write_paper(self) -> dict:
         made, commit = datetime.now().isoformat(timespec="seconds"), exam.newest(self.home)
         here = self.copy(commit, "home")
-        have, (theirs, its) = exam.sources(here, seed=commit), exam.talk(here)
+        told = self.moved(here) / manner.FILE
+        have, (theirs, its) = exam.sources(here, seed=commit), exam.talk(here, told.read_text(encoding="utf-8") if told.exists() else "")
         want = exam.wanted(self.a.questions, have)
         if sum(want.values()) - want.get("unknown", 0) < 3:
             raise Cant("the agent has too little of its own yet to ask about: some rules, memories or skills have to be there first. Come back when it has lived a while")
@@ -125,7 +134,7 @@ class Held:
         strange = self.sit("a stranger with the same mind", empty, self.old, asked)
         knew = self.mark([(by[k], {"stranger": strange[k]}) for k in strange])
         kept = [q for k, q in by.items() if k in right and (q["kind"] == "unknown" or k in knew and not knew[k]["stranger"]["ok"])]
-        words = {f"t{n}": s for n, s in enumerate(exam.first_words(got) if len(its) >= 3 else [], 1)}
+        words = {f"t{n}": s for n, s in enumerate(exam.first_words(got), 1)}
         again = self.sit(f"{old}, for the second time", here, self.old, {q["id"]: q["say"] for q in kept} | words)
         once = self.sit(f"{old}, in talk", here, self.old, words) if words else {}
         paper = {"made": made, "engine": self.old[0], "mind": self.old[1], "called": old, "commit": commit, "effort": self.effort,
@@ -137,7 +146,7 @@ class Held:
 
     # ---- and the new one
     def hold(self, paper: dict) -> dict:
-        here, new = self.copy(paper["commit"], "home"), exam.called(*self.new, self.cfg.engine)
+        here, new = self.moved(self.copy(paper["commit"], "home")), exam.called(*self.new, self.cfg.engine)
         by = {q["id"]: q for q in paper["questions"]}
         words = {f"t{n}": t for n, t in enumerate(paper["talk"], 1)}
         sat = self.sit(new, here, self.new, {k: q["say"] for k, q in by.items()} | {k: t["say"] for k, t in words.items()})

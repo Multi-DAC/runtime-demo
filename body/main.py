@@ -31,7 +31,7 @@ _BODY = Path(__file__).resolve().parent
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != _BODY]
 sys.path.insert(0, str(RUNTIME))
 
-from body import approvals, boot, channels, daylog, housekeeping, orders, parts, paths, procs, proposals, settings, store, sync  # noqa: E402
+from body import approvals, boot, channels, daylog, housekeeping, manner, orders, parts, paths, procs, proposals, settings, store, sync  # noqa: E402
 from body.channels import Channel, Channels, Heard  # noqa: E402
 from body.config import Config, load  # noqa: E402
 from body.machine import only_mine  # noqa: E402
@@ -266,6 +266,8 @@ class Body:
         self.install_guard()
         with may_fail("the look at what has changed in the runtime"):
             self.watch_runtime()
+        with may_fail("keeping how the agent talks"):
+            self.keep_manner(model)
         kw = {}
         if self.cfg.stream and self.session.engine.can.hears:
             kw["mail"] = self.mail = Mail(kind, in_hand or [], self._new_messages,
@@ -383,6 +385,14 @@ class Body:
         elif there and guard_note:
             daylog.append("body", "the guard is asked again")
         guard_note = "" if there else "THE GUARD WAS NOT ASKED last time: Operator knows; do nothing that it would refuse"
+
+    def keep_manner(self, model: str) -> None:
+        """Before another mind speaks for the first time: what the last one wrote is what Operator knows the agent by."""
+        with State(self.cfg.state_dir) as db:
+            was = db.get("mind")
+        if model and was and was != model and parts.on("manner") and manner.keep(self.cfg.home, self.cfg.state_dir, was):
+            log.info("how the agent talked with %s is kept in %s", was, manner.FILE)
+            daylog.append("body", f"the mind is to change from {was} to {model}; some exchanges from before are kept in {manner.FILE.as_posix()}")
 
     def watch_mind(self, model: str) -> None:
         """Said once for each new mind: which of the body's parts it needs is not known yet."""

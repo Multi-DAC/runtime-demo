@@ -60,6 +60,21 @@ Free text, one rule to a line, in Operator's own words and with the day. The age
 
 `memory/goals.md` is quoted in the same way at the start of a session, if the agent keeps one.
 
+## How the agent talks: `identity/voice.md`
+
+```markdown
+---
+mind: claude-opus-5-6
+kept: 2027-01-01
+---
+
+> rain on the market, sold 3 cups
+
+Three cups in the rain is still three cups. I hope you got home dry.
+```
+
+The body writes it when the mind changes, from the log: up to eight exchanges that were only talk, by the mind that talked most. The orientation quotes it to any other mind than the one named on top. It is never written over, so the agent or you may put in better ones, or a few sentences instead. Without the `mind:` line every mind is shown it.
+
 ## Which reminders a mind gets: `parts.json`
 
 ```json
