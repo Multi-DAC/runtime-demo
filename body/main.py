@@ -15,6 +15,7 @@ import shutil
 import signal
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -47,6 +48,7 @@ from memory_mcp import index  # noqa: E402
 
 log = logging.getLogger("body")
 TAKE_IN_TRIES = 5            # an update that breaks the body this often is passed over, and Operator is told
+HANDOVER_S = 600             # so long is a mind of another program waited for, before the next one takes over
 NEW_DAY_HOUR = 4          # a session older than today rotates after this hour if no handoff closed it
 CAP_NOTICE_EVERY = timedelta(hours=6)
 INBOUND_NOTICE_EVERY = timedelta(hours=1)   # a channel that comes and goes must not turn into a stream of alerts
@@ -259,10 +261,10 @@ class Body:
         self.last_exchange_at = datetime.now()
         log.info("message(s) %s %s", ids, how)
 
-    def _breathe(self, prompt: str, *, kind: str, label: str, effort: str | None = None, in_hand: list[int] | None = None):
-        """One breath as the self, falling back to the fallback mind if the self's is capped."""
+    def _breathe(self, prompt: str, *, kind: str, label: str, effort: str | None = None, in_hand: list[int] | None = None, mind: str = ""):
+        """One breath as the self, falling back to the fallback mind if the self's is capped. `mind`: this one is asked, and no other will do."""
         effort = self._effort_pref() or effort   # Agent's own settings outrank the drive's
-        model = self._model_pref() or self.cfg.self_model
+        model = mind or self._model_pref() or self.cfg.self_model
         self.install_guard()
         with may_fail("the look at what has changed in the runtime"):
             self.watch_runtime()
@@ -285,7 +287,7 @@ class Body:
                 res = self.session.breathe(prompt, kind=kind, label=label, effort=effort, model=model, **kw)
             except CapError as e:
                 fb = self.cfg.fallback_model
-                if not fb or fb == model:
+                if not fb or fb == model or mind:
                     raise
                 log.warning("usage cap on %s; retrying this breath on %s", model, fb)
                 if self.mail:
@@ -301,7 +303,7 @@ class Body:
             with may_fail("the look at the guard"):
                 self.guard_was_there(began, label)
             with may_fail("the look at the mind"):
-                self.watch_mind(model)
+                self.watch_mind(model or manner.plain(res.model or ""))
             with may_fail("noting that the mind is back"):
                 self.owed.mind_is_back()
                 self.scheduler.awake()
@@ -386,18 +388,75 @@ class Body:
             daylog.append("body", "the guard is asked again")
         guard_note = "" if there else "THE GUARD WAS NOT ASKED last time: Operator knows; do nothing that it would refuse"
 
-    def keep_manner(self, model: str) -> None:
-        """Before another mind speaks for the first time: what the last one wrote is what Operator knows the agent by."""
+    def maybe_hand_over(self, now: datetime) -> None:
+        """Another mind has been chosen, and it has never run here: the one before it gets a last breath first (body/manner.py). It is asked once. If
+        that fails, for whatever reason, nothing waits for it: it may have been left because it can't be reached."""
+        engine, new = self.session.engine, self._model_pref() or self.cfg.self_model
         with State(self.cfg.state_dir) as db:
-            was = db.get("mind")
-        if model and was and was != model and parts.on("manner") and manner.keep(self.cfg.home, self.cfg.state_dir, was):
+            was, its, to = db.get("mind"), db.get("mind_engine") or engine.name, f"{engine.name}:{new}"
+            here = its == engine.name
+            if not was or here and new in ("", was) or new in json.loads(db.get("minds") or "[]") or db.get("handed_over") == to or not parts.on("manner"):
+                return
+            db.set("handed_over", to)
+        rows, words = manner.offered(self.cfg.home, self.cfg.state_dir, was), new or f"another one, by {engine.cli}"
+        prompt = manner.ask(self.cfg.home, rows, was, words, now, handoff=here)
+        daylog.append("body", f"the mind is to change from {was} to {words}; {was} is asked for a letter to it, and for what sounds most like Agent")
+        try:
+            if here:
+                self.archive_handoff(now, stamp_time=True)
+                res = self._breathe(f"{header(now, 'drive: handover')}\n\n{prompt}", kind="drive", label="handover", effort="medium", mind=was)
+                self.record(res, "drive", "handover")
+                said = res.text
+            else:
+                said = self._said_by_another(its, was, prompt)
+        except Halted:
+            self.on_halted("handover")
+            return
+        except Exception as e:  # noqa: BLE001
+            log.warning("%s could not be asked before it went: %r", was, e)
+            daylog.append("body", f"{was} could not be asked: {str(e)[:200]}")
+            return
+        wrote = manner.took(self.cfg.home, said, rows, was, words, now)
+        daylog.append("body", f"kept from {was}: {', '.join(f.as_posix() for f in wrote) or 'nothing, since its answer had not the form that was asked for'}")
+        if here:
+            self.session.rotate(f"the mind changes from {was} to {new}")          # the next one begins with the handoff, the letter and the exchanges
+
+    def _said_by_another(self, engine: str, mind: str, prompt: str) -> str:
+        """What a mind of another program answers, as the agent, in a copy of its home: only one program at a time is set up for the home itself."""
+        from dataclasses import replace
+
+        from body import engines, exam
+        if engine not in engines.NAMES or (todo := engines.find(engine)(replace(self.cfg, engine=engine, program="")).todo()):
+            raise BreathError(f"{engine} is not ready: {'; '.join(todo) if engine in engines.NAMES else 'there is no such engine'}")
+        self.busy = ("drive", "handover")
+        try:
+            with tempfile.TemporaryDirectory(prefix="handover-", ignore_cleanup_errors=True) as tmp:
+                exam.unpack(self.cfg.home, exam.newest(self.cfg.home), Path(tmp) / "home")
+                got = exam.sit({"home": str(Path(tmp) / "home"), "engine": engine, "mind": mind, "say": prompt, "effort": "medium", "plainly": True},
+                               self.session.engine.started, HANDOVER_S)
+            if self.halted is self.busy:
+                raise Halted("stopped by Operator")
+            if "said" not in got:
+                raise BreathError(got.get("broke", "no answer"))
+            return got["said"]
+        finally:
+            self.busy, self.moved = None, time.monotonic()
+
+    def keep_manner(self, model: str) -> None:
+        """Before another mind speaks for the first time: what the last one wrote is what Operator knows the agent by. Where that one could be asked, it
+        has chosen already, and this does nothing."""
+        with State(self.cfg.state_dir) as db:
+            was, its = db.get("mind"), db.get("mind_engine") or self.session.engine.name
+        if was and (model and was != model or its != self.session.engine.name) and parts.on("manner") and manner.keep(self.cfg.home, self.cfg.state_dir, was):
             log.info("how the agent talked with %s is kept in %s", was, manner.FILE)
-            daylog.append("body", f"the mind is to change from {was} to {model}; some exchanges from before are kept in {manner.FILE.as_posix()}")
+            daylog.append("body", f"the mind is to change from {was} to {model or self.session.engine.cli}; some exchanges from before are kept in {manner.FILE.as_posix()}")
 
     def watch_mind(self, model: str) -> None:
         """Said once for each new mind: which of the body's parts it needs is not known yet."""
         with State(self.cfg.state_dir) as db:
             was = db.get("mind")
+            if model and db.get("mind_engine") != self.session.engine.name:
+                db.set("mind_engine", self.session.engine.name)
             if not model or was == model:
                 return
             db.set("mind", model)
@@ -407,7 +466,9 @@ class Body:
             log.info("the mind changed from %s to %s", was, model)
             daylog.append("body", f"the mind changed from {was} to {model}")
             if model not in known and not parts.tried(model):
-                self.outbox.add(f"[body] The mind is now {model}; it was {was}. scripts/exam.py shows how much of itself the agent has kept (on the page: Settings), "
+                letter = manner.newest_letter(self.cfg.home, datetime.now())
+                left = f" {was} has left a letter for it: {letter[0].as_posix()}." if letter and letter[1].get("from") == manner.plain(was) else ""
+                self.outbox.add(f"[body] The mind is now {model}; it was {was}.{left} scripts/exam.py shows how much of itself the agent has kept (on the page: Settings), "
                                 f"and scripts/trial.py which of the body's reminders this one can do without.", datetime.now(), notice=True)
 
     def sound_alarm_clock(self) -> None:
@@ -1282,6 +1343,9 @@ class Body:
             self.maybe_rotate_for_new_day(now)
         with may_fail("sending what is unsent"):
             self.flush_unsent()
+        if not self.asleep() and not self.holds():
+            with may_fail("the last breath of the mind that goes"):
+                self.maybe_hand_over(now)
         with may_fail("the look at the sign-in"):
             self.watch_signin(now)
         self.answer_inbox()

@@ -6,9 +6,11 @@ You talk to it where you already are: Telegram, Discord, Slack, Matrix, Signal, 
 
 The model behind the agent can be changed. The runtime drives the command-line program of a coding agent (Claude Code, Google's Antigravity CLI and others), and everything it knows about such a program is in one file. It can also do without one, and talk to a model's API or to a model on your own computer. Whatever the runtime adds to help a model along can be switched off for a model that no longer needs it, and a trial says which that is ([docs/PARTS.md](docs/PARTS.md)). Before you change the model, an exam made from the agent's own memories, rules and skills shows what the new one would lose of them ([docs/EXAM.md](docs/EXAM.md)).
 
-It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
+What the agent remembers, what it has promised and the rules it was given are files, and they stay when the model changes. How it sounds comes partly from the model. As far as it has been seen here, most of that stays within one maker's family of models, though a much smaller one can be told apart; from another maker's, expect another voice. So the model that goes picks examples of how the agent talks and leaves a letter for the next one, and the exam shows how much has changed.
 
-About 24,000 lines of Python in 103 files, and 526 unit tests.
+It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. That design has run one agent almost every day since September 2026, on five Claude models in turn, and a second one on Gemini since November 2026. About a third of the code here runs in the first of them, most of the core among it. The setup, the page, the direct way to a model's API, the backup, the skills and the exam are newer: they have tests and short runs behind them, and no long one. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
+
+About 24,000 lines of Python in 103 files, and 532 unit tests.
 
 ## Setting it up
 
@@ -119,12 +121,12 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
 | `scripts/trial.py`, `config/trials.json` | Tries a model with and without what the runtime adds |
 | `scripts/exam.py`, `body/exam.py` | Holds another model against the present one, on questions from the agent's own files |
-| `body/manner.py` | Keeps some of the agent's own exchanges when the mind changes, and shows them to the next one, so that it goes on sounding like itself |
-| `tests/` | 526 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
+| `body/manner.py` | The last breath of a mind that goes: examples of how the agent talks and a letter, for the next one to open with |
+| `tests/` | 532 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
 
 ## Design points
 
-**The agent is its files.** Identity, memory and handoff are plain files in one folder, in formats described in [docs/FORMATS.md](docs/FORMATS.md). Changing the engine closes the open session and opens the next from the same files. That the files survive doesn't mean that the next model lives by them, so there is an exam for it.
+**The agent is its files.** Identity, memory and handoff are plain files in one folder, in formats described in [docs/FORMATS.md](docs/FORMATS.md). Changing the engine closes the open session and opens the next from the same files. That the files survive doesn't mean that the next model lives by them, so there is an exam for it, and the one that goes leaves a letter.
 
 **What a program can't do is written down, and made up for.** One can't take a message while it works, so the message waits and the sender is told. One doesn't say when it has compacted its context, so that is inferred from the context's size.
 

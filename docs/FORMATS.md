@@ -73,7 +73,21 @@ kept: 2027-01-01
 Three cups in the rain is still three cups. I hope you got home dry.
 ```
 
-The body writes it when the mind changes, from the log: up to eight exchanges that were only talk, by the mind that talked most. The orientation quotes it to any other mind than the one named on top. It is never written over, so the agent or you may put in better ones, or a few sentences instead. Without the `mind:` line every mind is shown it.
+The body writes it when a mind takes over that has never run here: up to eight exchanges from the log that were only talk. The mind that goes chooses them, by number, from two dozen that the body has looked out. If it can't be asked, a rule takes one of each day, by the mind that talked most, and only where the file isn't there yet. The orientation quotes it to any other mind than the one named on top. The agent or you may put in better ones, or a few sentences instead; the body itself writes over them only when the mind that goes chooses anew. Without the `mind:` line every mind is shown it.
+
+## A letter to the next mind: `identity/letters/<date and time>-<mind>.md`
+
+```markdown
+---
+from: claude-opus-5-6
+to: claude-haiku-5-5
+written: 2027-01-01
+---
+
+Take up the thing itself first, and don't explain the joke. …
+```
+
+Written in the last breath of the mind that goes: what the next one wouldn't find in the files or would read wrongly there. The newest is put before any mind but its writer for a week. After that, search finds it like the rest of `identity/`. You can read them too.
 
 ## Which reminders a mind gets: `parts.json`
 

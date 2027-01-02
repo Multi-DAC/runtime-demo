@@ -44,7 +44,7 @@ PARTS = [
          "a rule given in a talk is lost when the talk is compacted or the day ends", OPUS + "6 of 6 runs right with it, none of 6 without"),
     Part("goals", "the orientation quotes memory/goals.md whole", "without it, what a free hour was spent on changed with the last message",
          OPUS + "3 of 3 runs right with it, none of 3 without"),
-    Part("manner", "the orientation quotes identity/voice.md, exchanges of the agent's own, to a mind that didn't write them",
+    Part("manner", "before another mind takes over, the old one picks exchanges that sound like the agent (identity/voice.md) and writes a letter; the orientation quotes both",
          "what the agent knew went over to another mind whole, and how it talked did not",
          "a smaller mind then sounds more like it, though not the same; one near the old mind gains less (docs/EXAM.md)"),
     Part("timeline", "the orientation has one line for each of the last seven days", "questions about last week were answered without a look at the log",

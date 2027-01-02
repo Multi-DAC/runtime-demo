@@ -40,6 +40,10 @@ Marked with † are those the body supports with code.
 
 A new model, or another company's, reads the same files. What was learned survives; the manner may not.
 
+- **The one that goes says what the files don't. †** It chooses what it sounds like at its best, and writes the next one a letter: what matters to the person and was never a rule, what in the files is out of date, which of its own habits not to take over.
+- **A change is no ending, and is not told as one. †** The memory, the promises and the person are there for whoever reads the files next.
+- **Who looks forward to a change is not the only one to judge it.** So there is the exam.
+
 - **Before**: write down what should stay the same and how you would notice. A few questions with known answers from memory, one piece of typical work, one thing it should decline. `scripts/exam.py` makes such questions from the agent's own files and has both minds answer them ([EXAM.md](EXAM.md)). †
 - **After**: read a day's log beside one from before. What the exam found missing is mended where it stands, with a reason and an example.
 - Let the new one read the old one's writing before it writes much of its own.

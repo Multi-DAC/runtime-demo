@@ -109,6 +109,122 @@ def test_how_the_agent_talks_is_kept_when_the_mind_changes_and_shown_to_the_next
         assert [a for *_, a in manner.pick([*evening, (datetime(2026, 12, 31, 9), "q", "the day before")], 3)] == ["0", "the day before", "1"]
 
 
+def _leaving(answer: str = "KEEP: 3, 1, 1, 99\nLETTER:\nMara's jokes come after bad news. Laugh first, and then help.", n: int = 5):
+    """A body whose mind has been "rule" so far, with some evenings behind it, and whose next is "other"; and what its engine was asked."""
+    from body.engines.base import Result
+    from body.state import State
+    b, asked = _fake_body(), []
+    _evenings(b.cfg.home, b.cfg.state_dir, [(k, "rule", f"evening {k}", f"An answer that is dry enough, number {k}.") for k in range(1, n + 1)])
+    with State(b.cfg.state_dir) as db:
+        db.set("mind", "rule")
+        db.set("minds", '["rule"]')
+    b.session.engine.turn = lambda t: asked.append((t.mind, t.prompt)) or Result(text=answer if t.mind == "rule" else "hello", ok=True, session_id="s", model=t.mind)
+    (b.cfg.state_dir / "model.json").write_text(json.dumps({"model": "other", "engine": b.session.engine.name}), encoding="utf-8")
+    return b, asked
+
+
+def test_the_mind_that_goes_chooses_what_it_sounds_like_and_leaves_a_letter():
+    from body import manner
+    b, asked = _leaving()
+    with mock.patch.dict(os.environ, {"AGENT_HOME": str(b.cfg.home), "AGENT_STATE_DIR": str(b.cfg.state_dir)}), mock.patch.object(b, "outbox") as out:
+        b.maybe_hand_over(datetime.now())
+        b.maybe_hand_over(datetime.now())
+        assert [m for m, _ in asked] == ["rule"]                                       # once, and by the one that goes
+        prompt = asked[0][1]
+        assert "other takes over" in prompt and "memory/handoff.md" in prompt and "[5] > evening 1" in prompt and "as it is" not in prompt
+        kept = (b.cfg.home / manner.FILE).read_text(encoding="utf-8")
+        assert "mind: rule" in kept and "number 3" in kept and "number 5" in kept and "number 1" not in kept       # its numbers, and none that isn't there
+        assert b.session.id is None                                                        # the next one begins a session, and so gets the orientation
+        b._breathe("good evening", kind="conversation", label="message")
+        mind, prompt = asked[-1]
+        assert mind == "other" and "Laugh first" in prompt and "number 3" in prompt and prompt.index("Laugh first") < prompt.index("number 3")
+        assert "left a letter" in out.add.call_args[0][0] and "identity/letters/" in out.add.call_args[0][0]
+        (b.cfg.state_dir / "model.json").write_text(json.dumps({"model": "rule", "engine": b.session.engine.name}), encoding="utf-8")
+        b.maybe_hand_over(datetime.now())
+        assert len(asked) == 2                                                             # back to one that has been here
+    later = datetime.now() + timedelta(days=manner.LETTER_DAYS + 1)
+    assert "Laugh first" not in "".join(manner.section(b.cfg.home, "other", later)) and "number 3" in "".join(manner.section(b.cfg.home, "other", later))
+    assert not manner.section(b.cfg.home, "rule")
+
+
+def test_a_mind_that_cant_be_asked_before_it_goes_holds_nothing_up():
+    from body import manner
+    from body.session import CapError
+    b, asked = _leaving()
+    turn = b.session.engine.turn
+    b.session.engine.turn = lambda t: (_ for _ in ()).throw(CapError("usage limit reached")) if t.mind == "rule" else turn(t)
+    with mock.patch.dict(os.environ, {"AGENT_HOME": str(b.cfg.home), "AGENT_STATE_DIR": str(b.cfg.state_dir)}):
+        b.maybe_hand_over(datetime.now())
+        assert not b.asleep() and not (b.cfg.home / manner.FILE).exists()
+        b.maybe_hand_over(datetime.now())
+        b._breathe("good evening", kind="conversation", label="message")
+    assert [m for m, _ in asked] == ["other"] and "number 2" in asked[0][1]                    # the rule has chosen in its place
+    assert not (b.cfg.home / manner.LETTERS).exists()
+
+
+def test_a_mind_of_another_program_is_asked_in_a_copy():
+    from body import exam, manner
+    from body.state import State
+    b, asked = _leaving()
+    jobs = []
+
+    def sit(job, started, limit):
+        jobs.append((job, b.busy))
+        return {"said": "**KEEP:** 2, 4\n\n**LETTER:**\nWhat is settled about the kiln stands nowhere: it is never lit on a Sunday."}
+    with State(b.cfg.state_dir) as db:
+        db.set("mind", "claude-old-5")
+        db.set("mind_engine", "stub")
+        db.conn.execute("UPDATE breaths SET model = 'claude-old-5'")
+        db.conn.commit()
+    with mock.patch.dict(os.environ, {"AGENT_HOME": str(b.cfg.home)}), mock.patch.object(exam, "sit", sit), mock.patch.object(exam, "unpack"), mock.patch.object(exam, "newest"):
+        b.maybe_hand_over(datetime.now())
+        job, busy = jobs[0]
+        assert (job["engine"], job["mind"], job["plainly"]) == ("stub", "claude-old-5", True) and busy and not b.busy and not asked
+        assert "memory/handoff.md" not in job["say"]                                          # what it writes there would go with the copy
+        text = "".join(manner.section(b.cfg.home, "other"))
+        assert "never lit on a Sunday" in text and "number 4" in text and "number 2" in text and "**" not in text
+        with State(b.cfg.state_dir) as db:
+            db.set("handed_over", "")
+        with mock.patch("body.engines.stub.Stub.todo", lambda self: ["it isn't here"]):
+            b.maybe_hand_over(datetime.now())
+        assert len(jobs) == 1
+
+
+def test_stop_ends_a_mind_of_another_program_in_its_last_breath_too():
+    from body import exam, manner, procs
+    from body.state import State
+    b, asked = _leaving()
+    slow, pids = b.cfg.state_dir / "slow.py", []
+    slow.write_text("import time; time.sleep(60)\n", encoding="utf-8")
+    with State(b.cfg.state_dir) as db:
+        db.set("mind_engine", "stub")
+    started = b.session.engine.started
+    b.session.engine.started = lambda pid: pids.append(pid) or started(pid)
+    with mock.patch.dict(os.environ, {"AGENT_HOME": str(b.cfg.home), "AGENT_STATE_DIR": str(b.cfg.state_dir)}), mock.patch.object(exam, "unpack", lambda h, c, to: to.mkdir()), \
+            mock.patch.object(exam, "newest"), mock.patch.object(exam, "SCRIPT", slow), mock.patch.object(b, "on_halted") as halted:
+        t = threading.Thread(target=b.maybe_hand_over, args=(datetime.now(),))
+        t.start()
+        until = time.monotonic() + 15
+        while not pids and time.monotonic() < until:
+            time.sleep(0.05)
+        b.halt("")
+        t.join(15)
+        assert not t.is_alive() and halted.called and not b.busy and not procs.running(pids[0])
+    assert not asked and not (b.cfg.home / manner.LETTERS).exists()
+
+
+def test_an_answer_without_the_form_writes_nothing_and_what_is_there_can_stay():
+    from body import manner
+    d, now = Path(tempfile.mkdtemp()), datetime.now()
+    rows = [(now - timedelta(days=n), f"said {n}", f"An answer, number {n}.") for n in range(4)]
+    assert manner.took(d, "(stub) turn 1 of this session.", rows, "old", "new", now) == [] and not (d / "identity").exists()
+    (d / "identity").mkdir()
+    (d / manner.FILE).write_text("I say it dry.\n", encoding="utf-8")
+    assert "as it is" in manner.ask(d, rows, "old", "new", now, True) and "KEEP" not in manner.ask(d, [], "old", "new", now, True)
+    wrote = manner.took(d, "KEEP: as it is\nLETTER:\n" + "There is a thing about the gate that nobody wrote down.", rows, "vendor/old:1[1m]", "new", now)
+    assert [f.parent.name for f in wrote] == ["letters"] and wrote[0].name.endswith("-vendor-old-1.md") and "dry" in (d / manner.FILE).read_text(encoding="utf-8")
+
+
 def test_who_wrote_a_line_of_the_log_is_read_from_what_the_body_records():
     from body import manner
     from body.engines.base import Result

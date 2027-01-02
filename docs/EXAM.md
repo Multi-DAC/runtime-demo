@@ -69,7 +69,7 @@ It has been held for real with one invented agent: two months old, thirty-six me
 
 So what this agent knew went over whole, even to a much smaller model, as long as the body put it before it. Its voice did not. When somebody wrote that it had rained all day and that doing nothing had been rather nice, the old mind left it at that, and the new one brought up a list that was due.
 
-That was before the body did anything about it. Now, when the mind changes, it takes up to eight exchanges that were only talk out of the log, by the old mind, into `identity/voice.md`, and the orientation quotes them to the new one ([FORMATS.md](FORMATS.md)). The exam does the same with its copy, and doesn't measure by the answers that it showed.
+That was before the body did anything about it. Now up to eight exchanges that were only talk, by the old mind, go into `identity/voice.md` when the mind changes, and the orientation quotes them to the new one ([FORMATS.md](FORMATS.md)). The exam does the same with its copy, where a rule chooses them, and doesn't measure by the answers that it showed.
 
 Whether that helps was tried apart from the exam, with the same agent after a month of evening talk and twelve new messages. Two judges, Opus 5.6 and Sonnet 5.6, each put four answers in order, without knowing whose they were: from most to least like the agent. One of the four was the old mind's own second try. The figure is the mean place, 1 to 4.
 
@@ -82,6 +82,16 @@ Whether that helps was tried apart from the exam, with the same agent after a mo
 So it brings a small model nearer, mostly in what it leaves out: it no longer answers a remark about the rain with what is due. It doesn't make it the same. Asked for the odd one out of three, the judges still found Haiku with the exchanges 11 or 12 times of 12. Sonnet was near from the start and harder to tell, with or without (8 to 11 of 12). A description of the manner added nothing to the examples. Fifteen of them were better for Sonnet and worse for Haiku, so it stayed at eight.
 
 Then a whole exam with the exchanges in place, Haiku 5.5 again, on a new paper. It kept 15 of 17, where the old mind kept 16 on its second try, and in talk it was still taken for the odd one 6 times of 6, each time as less like the agent. What it missed twice was a skill that it should have opened. The exchanges were not to blame: asked that question six times with them and six without, it was right once each way.
+
+Last, the same twelve messages once more, with what the mind that goes does in its last breath: it chooses the exchanges itself and writes a letter.
+
+| Haiku 5.5, placed before | By the one judge | By the other |
+|---|---|---|
+| with its predecessor's choice and letter, before one with the rule's choice | 10 of 12 | 8 of 12 |
+| with its predecessor's choice and letter, before one with nothing | 11 of 12 | 6 of 12 |
+| with the rule's choice, before one with nothing | 8 of 12 | 8 of 12 |
+
+Both judges still told it from the old mind every time. So the last breath helps more than the rule does, by this one letter, and the judges don't agree on how much. Some of the distance is meant: the old mind had written that it asks too many questions and that this is not to be taken over, and the new one asked fewer. What a letter is good for beyond the voice was not measured. This one warned that some of the agent's own replies name the wrong day. Another, written after an exam, passed on the two things that the exam had found missing.
 
 The first paper was written by an earlier version, which had four messages for the voice and not six, and in which a remark about the rehearsal could give an answer away. One small, tidy, invented agent says little about one that has lived for a year, and no exam with another company's model has been held yet.
 

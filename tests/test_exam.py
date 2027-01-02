@@ -187,7 +187,7 @@ def test_who_sits_it_can_write_to_nobody_and_no_other_mind_takes_its_place():
         (d / ".env").write_text("AGENT_CHANNELS=telegram\nTELEGRAM_BOT_TOKEN=123:abc\nTELEGRAM_CHAT_ID=42\nAGENT_PROGRAM=my-claude\nAGENT_FALLBACK_MODEL=spare\nAGENT_OTHER_SERVERS=*\n", encoding="utf-8")
         paths.look_again()
         try:
-            with mock.patch.object(exam.subprocess, "run", lambda *a, **k: seen.update(k["env"]) or mock.Mock(returncode=0, stdout='{"said": "x"}')):
+            with mock.patch.object(exam, "_apart_from_us", lambda job, env, *a: seen.update(env) or (0, '{"said": "x"}', "")):
                 assert exam.sit({"home": str(h), "engine": "agy", "mind": "m", "say": "x"}) == {"said": "x"}
         finally:
             paths.look_again()
@@ -205,8 +205,8 @@ def test_nothing_is_kept_of_a_sitting_in_the_programs_own_folders_either():
             for broken in (subprocess.TimeoutExpired("x", 1), None):
                 seen = []
 
-                def run(args, **k):
-                    at = ClaudeCode._project(Path(k["env"]["AGENT_HOME"]))
+                def run(job, env, *a):
+                    at = ClaudeCode._project(Path(env["AGENT_HOME"]))
                     _write(at / "s1.jsonl", "{}\n")
                     _write(at / "memory" / "x.md", "x")
                     _write(kept / "file-history" / "s1" / "a@v1", "x")
@@ -215,13 +215,27 @@ def test_nothing_is_kept_of_a_sitting_in_the_programs_own_folders_either():
                     seen.append(at)
                     if broken:
                         raise broken
-                    return mock.Mock(returncode=how == "broke", stdout='{"said": "x"}', stderr="it broke")
-                with mock.patch.object(exam.subprocess, "run", run), mock.patch.object(exam.shutil, "copytree"), \
+                    return int(how == "broke"), '{"said": "x"}', "it broke"
+                with mock.patch.object(exam, "_apart_from_us", run), mock.patch.object(exam.shutil, "copytree"), \
                         mock.patch.object(exam.tempfile, "mkdtemp", lambda prefix: str(_made(Path(tmp) / f"{prefix}_a_b"))):
                     exam.sit({"home": "x", "engine": "claude_code", "mind": "m", "say": "x"})
                 assert "--a-b-home" in seen[0].name and not seen[0].exists() and not (kept / "file-history" / "s1").exists()
                 assert (kept / "projects" / "another" / "s2.jsonl").exists() and (kept / "file-history" / "s2").exists()
                 assert not (Path(tmp) / "exam-_a_b").exists()
+
+
+def test_a_sitting_that_takes_too_long_is_ended_and_whoever_waits_knows_its_process():
+    from body import procs
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        slow, seen = Path(tmp) / "slow.py", []
+        _write(slow, "import time; time.sleep(60)\n")
+        with mock.patch.object(exam, "SCRIPT", slow):
+            try:
+                exam._apart_from_us({"say": "x"}, dict(os.environ), Path(tmp), seen.append, 1)
+                raise AssertionError("it went on")
+            except subprocess.TimeoutExpired:
+                pass
+        assert len(seen) == 2 and seen[1] is None and not procs.running(seen[0])
 
 
 def _made(d: Path) -> Path:
