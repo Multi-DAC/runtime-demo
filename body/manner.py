@@ -17,23 +17,32 @@ from . import store
 FILE = Path("identity") / "voice.md"
 EXCHANGES, FEWEST = 8, 3
 DAYS_BACK = 120
+AFTER, LONGEST = timedelta(minutes=1), timedelta(hours=6)       # from a breath's end to its words in the log; how long one may go on after a word
 WORK = re.compile(r"```|^\s*(?:#|\||[-*+]\s|\d+[.)]\s)|https?://", re.M)      # a list, a table, code: that is how work looks, with anybody
 
 
+def plain(mind: str) -> str:
+    """A model's name without the day or the size that the one who answers may put behind it."""
+    return re.sub(r"(\[\w+\]|[-@]\d{8})+$", "", mind)
+
+
 def writers(state: Path) -> Callable[[datetime], str]:
-    """Which mind was at work at a given moment, from the record of breaths; "" where it says nothing. One mind steps in for another that is
-    capped, so the log of a month can be by several."""
+    """Which mind wrote what stands in the log at a given moment, from the record of breaths; "" where it says nothing. One mind steps in for
+    another that is capped, so the log of a month can be by several. A breath is recorded when it ends and its words come into the log right after;
+    what was said in the middle of one belongs to the next that ends."""
     from .state import State
     try:
         with State(state) as db:
-            rows = [(r["started"], r["ended"], r["model"]) for r in db.conn.execute("SELECT started, ended, model FROM breaths WHERE model > '' AND ended > '' ORDER BY started")]
-    except sqlite3.Error:
+            rows = [(datetime.fromisoformat(r["ended"]), plain(r["model"])) for r in db.conn.execute("SELECT ended, model FROM breaths WHERE model > '' AND ended > '' ORDER BY ended")]
+    except (sqlite3.Error, ValueError):
         rows = []
-    starts = [r[0] for r in rows]
+    ends = [r[0] for r in rows]
 
     def at(t: datetime) -> str:
-        n = bisect.bisect_right(starts, t.isoformat()) - 1
-        return rows[n][2] if n >= 0 and t - datetime.fromisoformat(rows[n][1]) < timedelta(minutes=5) else ""
+        n = bisect.bisect_right(ends, t)
+        if n and t - ends[n - 1] < AFTER:
+            return rows[n - 1][1]
+        return rows[n][1] if n < len(rows) and ends[n] - t < LONGEST else ""
     return at
 
 
@@ -69,7 +78,7 @@ def keep(home: Path, state: Path, last: str, now: datetime | None = None) -> boo
         return False
     by, whose = {}, writers(state)
     for row in exchanges(home):
-        by.setdefault(whose(row[0]) or last, []).append(row)
+        by.setdefault(whose(row[0]) or plain(last), []).append(row)
     mind = max(by, key=lambda m: len(by[m]), default="")
     some = pick(by.get(mind, []))
     if len(some) < FEWEST:
@@ -88,7 +97,7 @@ def section(home: Path, mind: str) -> list[str]:
         return []
     m = re.match(r"---\n(.*?)\n---\n(.*)", text, re.S)
     by = re.search(r"^mind:\s*(\S+)", m[1], re.M) if m else None
-    if by and by[1] == mind:
+    if by and plain(by[1]) == plain(mind):
         return []
     return ["", f"## How you talk ({FILE.as_posix()})",
             f"These are answers of yours, written with another mind{f' ({by[1]})' if by else ''}. You are the same one still, and Operator knows this voice, so answer in it: as long or as short, "
