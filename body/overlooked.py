@@ -99,7 +99,7 @@ def take(home: Path, state: Path, day: date, answer: str, now: datetime) -> list
         words = sentence(text, *m.span())                     # the whole of it: "delete the backups" may stand in "don't delete the backups"
         if who == "Operator":                                # what they passed on from somebody else stands in the log as well
             with State(state) as db:
-                own = db.wrote(words) or db.wrote(m[0])
+                own = db.wrote(words, of=text) or db.wrote(m[0], of=text)
             if not own:
                 continue
             words = own["words"]

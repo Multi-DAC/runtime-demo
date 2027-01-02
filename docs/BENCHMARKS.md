@@ -14,7 +14,7 @@ Everything measured so far, with sample sizes and limits. All runs are from Dece
 | Do project records and predictions help? | No gain in short tests | 32 runs |
 | Is an old log entry shown with what holds now? | 33 of 38, before 0 of 38 | 20 corrected facts |
 | Does the nightly job find what nobody wrote down? | All four things in 6 of 6 runs | 18 invented days |
-| Does a second reader find mistakes? | 121 faults in code that had passed its tests | 11 passes |
+| Does a second reader find mistakes? | 130 faults in code that had passed its tests | 12 passes |
 
 ## Memory search
 
@@ -183,6 +183,7 @@ Does the agent need the help? In a normal session, hardly. When a decision, a fa
 | The lasting records, two sessions with half each | 28 faults |
 | The same after the fixes, in two halves again | 22 more |
 | What the fixes had added | 16 more |
+| After those fixes too | 9 more |
 
 - On short work a second reader gains nothing over rereading.
 - On real work it found what the author and the tests had missed: two ways out of a side job's folder, and a saved prediction that was lost. Each fault was checked against the code before it was fixed.

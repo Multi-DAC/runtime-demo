@@ -18,7 +18,9 @@ TOLD = 0.3                       # a share of what only the new one says: an ent
 LEAST = 2.5                      # words in common, whatever the shares say; a short one counts for half
 
 _WORD = re.compile(r"\w+")
-NOT = frozenset(("not", "no", "never", "isn", "doesn", "don", "aren", "wasn", "cannot", "nicht", "kein", "nie", "pas", "jamai", "nunca", "non"))          # as words() cuts them
+_CONTRACTED = re.compile(r"\b(?:(\w+)n['’]t|(ca|wo|do|is|does|did|are|was|were|has|have|had|could|would|should)nt|(can)not)\b")          # cut at the sign, can't would say can
+_WHOLE = {"ca": "can", "wo": "will", "sha": "shall"}
+NOT = frozenset(("not", "no", "never", "nicht", "kein", "nie", "pas", "jamai", "nunca", "non"))          # as words() cuts them
 _SENTENCE = re.compile(r"(?<=[.!?…])\s+|\n+")
 _BRACKETS = re.compile(r"\n\[(?:Operator's words|keywords|feeling): [^\n]*|^(?:Project [^\n]{0,90}?, \w[\w ]{0,20}|Promised to [^\n:]{0,60}|Expected(?: \(\d+% sure\))?): |\s\((?:from|by) [^()\n]*\)\s*$")
 
@@ -26,7 +28,8 @@ _BRACKETS = re.compile(r"\n\[(?:Operator's words|keywords|feeling): [^\n]*|^(?:P
 @lru_cache(maxsize=4096)
 def words(text: str, most: int = 5) -> frozenset[str]:
     """Those that say something, by their beginnings: closes and closed are one, and so are fire and fired."""
-    return frozenset(w if any(c.isdigit() for c in w) else w[:most] for w in _WORD.findall(text.lower()) if len(w) > 2 or w in NOT or any(c.isdigit() for c in w))
+    text = _CONTRACTED.sub(lambda m: f"{_WHOLE.get(w := m[1] or m[2] or m[3], w)} not", text.lower())
+    return frozenset(w if any(c.isdigit() for c in w) else w[:most] for w in _WORD.findall(text) if len(w) > 2 or w in NOT or any(c.isdigit() for c in w))
 
 
 def _much(some: frozenset[str]) -> float:

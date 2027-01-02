@@ -287,12 +287,12 @@ class Page(Channel):
         from memory_mcp import index
         said = {"at": datetime.now().isoformat(timespec="seconds"), "channel": self.name, "words": text}
         if what == "keep" and text:
-            done = f"{index.remember(text, learned_from='Operator, on the page', said=said)} kept"
+            done = f"{index.twin(text, []) or index.remember(text, learned_from='Operator, on the page', said=said)} kept"
         elif not index.item(ref):
             return ""
         elif what == "correct" and text:
-            new = index.remember(text, kind=index.item(ref).get("type") or "note", learned_from="Operator, on the page", said=said, supersedes=[ref],
-                                 links={"contradicts": left} if (left := index.disputed_by([ref]).get(ref)) else None)
+            new = index.twin(text, [ref]) or index.remember(text, kind=index.item(ref).get("type") or "note", learned_from="Operator, on the page", said=said, supersedes=[ref],
+                                                            links={"contradicts": left} if (left := index.disputed_by([ref]).get(ref)) else None)
             done = f"{ref} corrected: see {new}"
         elif what == "fade":
             index.forget(ref, "by Operator, on the page")

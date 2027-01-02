@@ -221,7 +221,7 @@ async function mend(what, ref, text) {
 
 function entry(r) {
   const box = el("div", undefined, "item"), acts = el("div", undefined, "row");
-  const act = (name, run, cls = "quiet") => { const b = el("button", name, cls); b.onclick = run; acts.append(b); return b; };
+  const act = (name, run, cls = "quiet") => { const b = el("button", name, cls); b.onclick = async () => { b.disabled = true; try { await run(); } finally { b.disabled = false; } }; acts.append(b); return b; };
   box.append(el("small", [r.at, r.kind, r.ref, r.origin, r.later && `superseded by ${r.later}`].filter(Boolean).join(" · ")), el("div", r.text), ...(r.since ? [el("small", r.since)] : []), acts);
   act("In context", async () => {
     try { acts.replaceWith(el("pre", (await call(`/api/entry?ref=${encodeURIComponent(r.ref)}`)).text)); } catch (e) { $("done").textContent = e.message; }

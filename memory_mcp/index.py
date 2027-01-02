@@ -686,11 +686,14 @@ def search(query: str, k: int = 10, since: str | None = None, until: str | None 
         results = _fold_questions(results, conn, k)
         _mark_superseded(results, conn, as_of)
         newer.mark(results, conn, "T".join(bound(as_of)) if as_of else "")
+        then = lambda text: _CLOSED_ON.sub(lambda m: "" if re.sub(r"[\[\]]", "", m[1]) > bound(as_of)[0] else m[0], text)          # each entry of a closed project says so, and on that day it may have been open
         for r in results if as_of else ():
             if r["kind"] == "faded" and (since := conn.execute("SELECT at FROM fadings WHERE ref=?", (r["ref"],)).fetchone()):
                 r["kind"], r["faded_since"] = str(item(r["ref"]).get("type") or "item"), since["at"]
-            if r["source"] == "record":              # each entry of a closed project says so, and on that day it may have been open
-                r["snip"] = _CLOSED_ON.sub(lambda m: "" if re.sub(r"[\[\]]", "", m[1]) > bound(as_of)[0] else m[0], r["snip"])
+            if r["source"] == "record":
+                r["snip"] = then(r["snip"])
+            if r.get("since"):
+                r["since"] = [(day, ref, then(text), gone) for day, ref, text, gone in r["since"]]
         return results
     finally:
         if own:
@@ -1204,7 +1207,7 @@ def _again(row: dict, now: datetime) -> str:
 
 def twin(text: str, olds: list[str]) -> str:
     """The memory in which the same was written down a moment ago in place of the same ones: then this is that call once more, and nothing has been corrected twice."""
-    for p in (HOME / "memory" / "items").glob("itm_*.json") if olds else ():
+    for p in (HOME / "memory" / "items").glob("itm_*.json"):
         row = lasting.read(p)
         if row.get("content") == text and sorted(lasting.olds(row)) == sorted(olds) and not row.get("faded") and str(row.get("created")) > (datetime.now() - lasting.AGAIN).isoformat():
             return p.stem

@@ -47,7 +47,8 @@ Releases are tags (`v1.0.0`). Until the first one, `scripts/update.py` installs 
 - **Search** finds projects, outcomes, promises and rules, as soon as they are written and from the first day on.
 - **Memory as of an earlier day** includes what was let go since, leaves out what was written later, and can be asked for by the minute.
 - **Nothing is spoilt by writing:** a file that isn't UTF-8 is refused instead of losing its umlauts.
-- **Morning check:** tells of a second loss in the same file, and of lines lost where others were added.
+- **Morning check:** tells each loss once, also a second one in the same file, and one that was written and lost between two checks.
+- **Same call twice:** a tool call repeated because its answer got lost gives the same record, not a second one.
 - **Searching** no longer waits for the nightly rebuild.
 - **Projects** go by the dates written in them, so a restored home no longer makes all of them look new.
 - **Memory:** an interrupted rebuild or unreadable file no longer leaves the index empty, and a memory is saved even while the index is busy.

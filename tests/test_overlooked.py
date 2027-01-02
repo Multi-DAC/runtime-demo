@@ -478,8 +478,14 @@ def test_what_may_be_a_key_is_named_and_none_is_cut_in_two():
         line = b"x " * 499_980
         (h / "work").mkdir()
         (h / "work" / "one-line.txt").write_bytes(line + old.encode() + b" " + b"y " * 700_000 + perhaps.encode())          # the first piece would end within the key
+        (h / "work" / "mixed.txt").write_bytes(b"\xff\xfe" + f"the key is {old}\n".encode("utf-16-le") + b"ab\n")               # PowerShell began it, and Git Bash went on
+        (h / "work" / "after.txt").write_bytes(b"\xff\xfe" + "a list\n".encode("utf-16-le") + f"{old}\n".encode())
+        (h / "work" / "perhaps.txt").write_bytes(b"\xff\xfe" + f"one {perhaps}\n".encode("utf-16-le"))
         got = export.write(to, h, state)
         with zipfile.ZipFile(to) as z:
+            for n in ("mixed.txt", "after.txt"):
+                assert old.encode() not in (raw := z.read(f"home/work/{n}")) and old.encode("utf-16-le") not in raw and f"{n}: api key, blacked out" in "".join(got["left"]), n
+            assert "perhaps.txt: it may hold a github token" in "".join(got["left"])
             assert old not in z.read(export.MESSAGES).decode("utf-8") and old.encode() not in z.read("home/work/one-line.txt")
         left = "\n".join(got["left"])
         assert "1 may hold a key (2026-12-01T09:05: github token); look before" in left and "one-line.txt: api key, blacked out" in left and "one-line.txt: it may hold a github token" in left, left
@@ -535,6 +541,12 @@ def test_what_was_sent_as_a_message_or_within_one_second_is_found_and_shown_as_a
                               "PROMISE | 09:01:00 | I'll send the plan to the carpenter by Friday.\nPROMISE | 09:02:00 | I'll make the log shorter.", datetime.now())
         assert [r["words"] for r in new] == ["Please don't delete the backups on Sunday.", "Always write “Kiln” with a capital.", "I'll send the plan to the carpenter by Friday."], new
         assert not overlooked.take(h, state, day, 'RULE | 09:00:00 | Always write “Kiln” with a capital.', datetime.now())
+        _log(h, day, ("09:00:00", "Operator", "Close the gate at nine from now on."), ("10:00:00", "Operator", "Fw from the shop: never sell on Mondays again."))
+        _said(state, at, "Close the gate at nine from now on.")
+        _said(state, at + timedelta(hours=1), "Fw from the shop: never sell on Mondays again.", "")
+        _said(state, at + timedelta(hours=8), "Don't close the gate at nine from now on. And never sell on Mondays again, says the shop.")
+        new = overlooked.take(h, state, day, "RULE | 09:00:00 | Close the gate at nine from now on.\nRULE | 10:00:00 | never sell on Mondays again", datetime.now())
+        assert [r["words"] for r in new] == ["Close the gate at nine from now on."], new                          # of that entry, whatever they wrote elsewhere
 
 
 def test_the_pointer_says_what_stands_now_since_when_and_whether_it_was_let_go():
@@ -566,11 +578,28 @@ def test_the_pointer_says_what_stands_now_since_when_and_whether_it_was_let_go()
         assert "on None" not in server.search_memory("harbor office closes Fridays")
 
 
+def test_a_pointer_as_of_an_earlier_moment_does_not_know_that_the_project_was_closed_later():
+    with _home() as (d, ix, server):
+        ago = lambda n: date.today() - timedelta(days=n)                                         # noqa: E731
+        _log(d / "home", ago(30), ("09:00:00", "Agent", "The big kiln is to be fired with birch wood, as decided."))
+        f = d / "home" / "memory" / "projects" / "closed" / "kiln.md"
+        f.parent.mkdir(parents=True)
+        f.write_text(f"# The kiln\nGoal: Bowls.\nBegun: {ago(40)} 09:00\n\n## Decided\n- {ago(35)} 10:00 [prj_aaaa01]: The big kiln is to be fired with birch wood. [from Operator]\n"
+                     f"- {ago(20)} 10:00 [prj_aaaa02]: The big kiln is to be fired with gas. [from Operator · settles prj_aaaa01]\n\n## Closed\n\n{ago(10)} 10:00: Done.\n", encoding="utf-8")
+        ix.build()
+        now, then = server.search_memory("big kiln fired with birch wood"), server.search_memory("big kiln fired with birch wood", as_of=str(ago(15)))
+        assert f"prj_aaaa02 Project The kiln (closed on {ago(10)}), decided" in now and "prj_aaaa02 Project The kiln, decided: The big kiln is to be fired with gas." in then and "closed on" not in then, then
+
+
 def test_a_not_and_words_that_begin_alike_are_noticed_and_so_is_the_old_store():
     from memory_mcp import newer
     told = newer.says_the_old
     assert told("There is a key under the mat, in case you come early.", "There is a key under the mat.", "There is no key under the mat.")
     assert not told("There is no key under the mat.", "There is a key under the mat.", "There is no key under the mat.")
+    for was, now in (("The side door can be locked from outside.", "The side door can't be locked from outside."), ("The side door could be locked from outside.", "The side door couldn’t be locked from outside."),
+                     ("The side door can be locked from outside.", "The side door cannot be locked from outside.")):
+        assert told(f"Yes. {was}", was, now) and told(f"Yes. {now}", now, was) and not told(now, was, now) and not told(was, now, was), (was, now)
+    assert newer.words("the plant and the client want it") == newer.words("The client, the plant: and want")              # a t at the end is no "not"
     assert told("The bakery closes at seven.", "The bakery closes at seven.", "The bakery closes at seventeen.") and not told("The bakery closes at seventeen.", "The bakery closes at seven.", "The bakery closes at seventeen.")
     with _home() as (d, ix, server):
         f = d / "home" / "memory" / "store_export" / "memory.jsonl"
@@ -616,6 +645,61 @@ def test_a_lost_reply_is_told_of_though_another_of_that_day_was_too_long_for_the
             db.conn.commit()
         [words] = _told(d)
         assert "1 message(s) of the agent's" in words, words
+
+
+def test_what_was_written_and_lost_between_two_looks_is_told_of():
+    from body import projects
+    with _life() as (d, _):
+        home, note = d / "home", lambda *a: projects.note(d / "home", "kiln", *a)                 # noqa: E731
+        note("goal", "Bowls without cracks")
+        note("done", "Bought the clay from the village")
+        daylog.append("Agent", "The first line of the day.", datetime.now() - timedelta(hours=1))
+        _commit(home)
+        assert not [w for w in _told(d) if "memory" in w]
+        f = home / projects.FOLDER / "kiln.md"
+        kept = f.read_text(encoding="utf-8")
+        note("failed", "Half the speed cracked three of eight")
+        _commit(home, "a try")
+        f.write_text(kept, encoding="utf-8")
+        _commit(home, "rewritten")
+        log = home / "memory" / f"{(datetime.now() - timedelta(hours=1)).date()}.md"
+        before = log.read_text(encoding="utf-8")
+        for n in range(4):
+            daylog.append("Agent", f"Line number {n} tells of cup {n * 7}.", datetime.now() - timedelta(hours=1))
+        _commit(home, "more")
+        log.write_text(before.replace("The first line of the day.", "Nothing."), encoding="utf-8")
+        [words] = [w for w in _told(d) if "memory" in w]
+        assert "kiln.md (1 line(s) gone" in words and "Half the speed cracked" in words and f"{log.name} (5 line(s) gone" in words, words
+        assert not [w for w in _told(d) if "memory" in w]                                     # the next morning compares with a later state, and it is no news
+        made = home / projects.FOLDER / "The Oven.md"
+        made.write_text("# The Oven\nGoal: It bakes bread.\n\n## Decided\n- Build it of clay.\n", encoding="utf-8")
+        _commit(home, "by hand")
+        _told(d)
+        assert "is closed" in projects.note(home, "The Oven", "closed", "It bakes")
+        assert not [w for w in _told(d) if "memory" in w]
+        made = home / projects.FOLDER / "pond.md"
+        made.write_text("# pond\nGoal: Fish.\n", encoding="utf-8")
+        _commit(home, "and another")
+        _told(d)
+        made.unlink()
+        _commit(home, "gone")
+        with mock.patch.object(records, "State", side_effect=sqlite3.OperationalError("database is locked")):
+            assert "the memory could not be looked through" in "".join(_told(d))
+        assert "pond.md (gone)" in "".join(_told(d))                                            # what could not be looked through is looked through again
+
+
+def test_the_page_writes_a_memory_once_when_a_button_is_pressed_twice():
+    from body.channels.page import Page
+    with _home() as (d, ix, server):
+        page = Page.__new__(Page)
+        page.state_dir, page.name = d / "state", "page"
+        old = _remember(server, "The shop opens at nine.")
+        said = []
+        for n in range(2):
+            with mock.patch("body.channels.page.datetime") as clock:
+                clock.now.return_value = datetime.now() + timedelta(seconds=n * 3)
+                said += [page.mend("correct", old, "The shop opens at ten."), page.mend("keep", "", "The shop sells thread.")]
+        assert said[:2] == said[2:] and len(list((d / "home" / "memory" / "items").glob("itm_*.json"))) == 3, said
 
 
 def test_the_page_shows_what_stands_now_beside_an_old_entry():

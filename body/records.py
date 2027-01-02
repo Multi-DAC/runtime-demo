@@ -167,51 +167,63 @@ def _memory(home: Path, state: Path, now: datetime, was: dict, new: dict) -> lis
     code, head = sync._git(home, "rev-parse", "HEAD")
     if code:
         return []
+    with State(state) as db:
+        erased = {f"memory/items/{ref}.json" for ref in json.loads(db.get("erased") or "[]")}              # on the page, by Operator
     since = was.get("commit") or head
     if sync._git(home, "cat-file", "-e", f"{since}^{{commit}}")[0]:             # words were erased, and the history with them written anew
         since = head
-    found: dict[str, tuple[str, str]] = {}                                      # {file: (what is wrong with it, the commit that has it as it was)}
+    found: dict[str, tuple[str, list[str], str]] = {}                           # {file: (what is wrong with it, the lines that it has no more, a commit that has it as it was)}
+
+    def see(name: str, base: str, fewer: bool) -> None:
+        wrong, lines, at = found.get(name) or ("", [], base)
+        wrong = wrong or _wrong_with(home / name)
+        lines = list(dict.fromkeys([*lines, *(_lines_lost(home, base, name) if fewer and not wrong else [])]))
+        if name not in erased and (wrong or lines):
+            found[name] = wrong, lines, at
     for base in dict.fromkeys((since, head)):                                   # against the newest too: what was written since the last look can have gone as well
         code, out = sync._git(home, "-c", "core.quotepath=false", "diff", "--numstat", "--no-renames", base, "--", "memory")
         if code:
             raise OSError(out[-150:])
         for added, gone, name in (ln.split("\t", 2) for ln in out.split("\n") if ln.count("\t") >= 2):
-            if KEPT.fullmatch(name) and name not in found and (wrong := _wrong_with(home / name) or gone != "0" and _lines_lost(home, base, name)):
-                found[name] = wrong, base[:10]
+            if KEPT.fullmatch(name):
+                see(name, base[:10], gone != "0")
     if since != head:                                                           # and what came and went in between
-        code, out = sync._git(home, "-c", "core.quotepath=false", "log", "--format=:%H", "--name-only", "--diff-filter=D", "--no-renames", f"{since}..{head}", "--", "memory")
+        code, out = sync._git(home, "-c", "core.quotepath=false", "log", "--format=:%H", "--numstat", "--no-renames", f"{since}..{head}", "--", "memory")
         if code:
             raise OSError(out[-150:])
         at = ""
         for ln in filter(None, out.split("\n")):
             if ln.startswith(":"):
                 at = f"{ln[1:11]}^"
-            elif KEPT.fullmatch(ln) and ln not in found and _wrong_with(home / ln) == "gone":
-                found[ln] = "gone", at
+            elif len(row := ln.split("\t", 2)) == 3 and row[1] != "0" and KEPT.fullmatch(row[2]):
+                see(row[2], at, True)
     new["commit"] = head                                                        # not before: what couldn't be looked through now is looked through tomorrow
-    with State(state) as db:
-        erased = {f"memory/items/{ref}.json" for ref in json.loads(db.get("erased") or "[]")}              # on the page, by Operator
-    key = lambda n: hashlib.sha1(f"{n} {found[n][0]}".encode()).hexdigest()[:10]                              # the loss itself: a second one in the same file is news
-    new["lost"] = sorted(key(n) for n in found)
-    found = {n: f for n, f in found.items() if n not in erased and key(n) not in was.get("lost", [])}
-    if not found:
+    key = lambda *what: hashlib.sha1(" ".join(what).encode()).hexdigest()[:10]                              # each loss by itself: a second one in the same file is news, and the first is not
+    told, new["lost"], fresh = set(was.get("lost", [])), [], {}
+    for name, (wrong, lines, at) in found.items():
+        keys = {key(name, x): x for x in ([wrong] if wrong else lines)}
+        new["lost"] += keys
+        if news := [x for k, x in keys.items() if k not in told]:
+            fresh[name] = (wrong or f"{len(news)} line(s) gone, the first: {news[0][:60]}", at)
+    if not fresh:
         return []
-    name, (_, at) = next(iter(found.items()))
-    first = ", ".join(f"{n} ({w})" for n, (w, _) in list(found.items())[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
-    return [(f"memory {' '.join(sorted(key(n) for n in found))}", f"{len(found)} file(s) of its memory have lost something since the last look: {first}. As it was: git -C \"{home}\" show {at}:{name}")]
+    name, (_, at) = next(iter(fresh.items()))
+    first = ", ".join(f"{n} ({w})" for n, (w, _) in list(fresh.items())[:5]) + (f" and {len(fresh) - 5} more" if len(fresh) > 5 else "")
+    return [(f"memory {key(*new['lost'])}", f"{len(fresh)} file(s) of its memory have lost something since the last look: {first}. As it was: git -C \"{home}\" show {at}:{name}")]
 
 
 def _moved(f: Path) -> list[Path]:
     """Where the record of a project is now that was closed since, or taken up again."""
     other = {"projects": f.parent / projects.CLOSED.name, "closed": f.parent.parent}.get(f.parent.name)
-    return [p for p in other.glob("*.md") if re.fullmatch(rf"{re.escape(f.stem)}(-\d{{8}}-\d{{6}})?", p.stem)] if other else []
+    its = lambda p: projects.slug(re.sub(r"-\d{8}-\d{6}$", "", p.stem))                       # one that was made by hand may be called Kiln.md, and is kiln.md from then on
+    return [p for p in other.glob("*.md") if its(p) == its(f)] if other else []
 
 
-def _lines_lost(home: Path, base: str, name: str) -> str:
+def _lines_lost(home: Path, base: str, name: str) -> list[str]:
     """What a file that is only added to had then and has no more. A line in which somebody has put a word right is not lost, nor is one that got a name or a mark."""
     f = home / name
     if not (GROWS.fullmatch(f.name) or GROWS.fullmatch(f"{f.parent.name}/{f.name}")):
-        return ""
+        return []
     code, out = sync._git(home, "show", f"{base}:{name}")
     if code:
         raise OSError(out[-150:])
@@ -223,8 +235,7 @@ def _lines_lost(home: Path, base: str, name: str) -> str:
     if gone:
         old = {ln.strip() for ln in out.splitlines()}
         new = [words(ln) for ln in has if ln.strip() not in old]
-    lost = [ln for ln in gone if (w := words(ln)) and not any(len(w & n) >= 0.6 * len(w) for n in new)]
-    return f"{len(lost)} line(s) gone, the first: {lost[0][:60]}" if lost else ""
+    return [ln for ln in gone if (w := words(ln)) and not any(len(w & n) >= 0.6 * len(w) for n in new)]
 
 
 def _wrong_with(f: Path) -> str:

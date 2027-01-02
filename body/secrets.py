@@ -110,17 +110,20 @@ def without_private_keys(blob: bytes) -> tuple[bytes, int]:
     return b"".join([*out, blob[at:]]), n
 
 
+def _wide(blob: bytes) -> str:
+    """How a text is written that has two bytes to a letter, as Windows PowerShell's `>` writes it; "" for all others."""
+    return {b"\xff\xfe": "utf-16-le", b"\xfe\xff": "utf-16-be"}.get(blob[:2], "")
+
+
 def without_secrets(blob: bytes) -> tuple[bytes, str]:
     """(the text with whatever is surely a credential taken out, what kinds those were)."""
-    if blob[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        wide = "utf-16-le" if blob[:1] == b"\xff" else "utf-16-be"
-        try:
-            text, kinds = without_secrets(blob[2:].decode(wide).encode())
-            return (blob[:2] + text.decode().encode(wide), kinds) if kinds else (blob, "")
-        except UnicodeError:
-            pass
+    kinds = []
+    if wide := _wide(blob):
+        text, found = without_secrets(blob[2:].decode(wide, "replace").encode("utf-8", "replace"))
+        if found:
+            blob, kinds = blob[:2] + text.decode("utf-8", "replace").encode(wide), found.split(", ")           # and then as it is: another program may have added to it with one byte a letter
     blob, n = without_private_keys(blob)
-    kinds = ["private key"] * bool(n)
+    kinds += ["private key"] * bool(n)
     for v in _own():
         if v in blob:
             blob = blob.replace(v, f"<{OWN}>".encode())
@@ -170,7 +173,7 @@ def looks_like_secret(blob: bytes) -> str | None:
     for rx, kind in PATTERNS:
         if rx.search(blob):
             return kind
-    return None
+    return looks_like_secret(blob[2:].decode(wide, "replace").encode("utf-8", "replace")) if (wide := _wide(blob)) else None
 
 
 def is_carrier(path: str) -> bool:

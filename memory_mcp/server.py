@@ -179,7 +179,7 @@ def remember(text: str, learned_from: str, basis: str, kind: str = "note", keywo
         correction, ties = _correction(olds, because), lasting.links(links, home)
     except lasting.Unfit as e:
         return f"Nothing was written: {e}."
-    if same := index.twin(text, olds):
+    if olds and (same := index.twin(text, olds)):
         return f"It is on record already, as {same} (memory/items/{same}.json), superseding {', '.join(olds)}."
     for old, news in index.standing_after(olds).items():
         if left := [n for n in news if n not in olds and n not in ties.get("contradicts", [])]:

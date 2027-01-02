@@ -98,19 +98,22 @@ class State:
             self.conn.execute("INSERT INTO said(at, channel, text, file) VALUES (?,?,?,?)",
                               (datetime.now().isoformat(timespec="milliseconds"), channel, text, file))      # an answer can come within the second
 
-    def wrote(self, words: str) -> dict | None:
+    def wrote(self, words: str, of: str = "") -> dict | None:
         """The last message in which Operator wrote these very words themselves, with the sentence they stand in: not what they forwarded, nor what
         came with the key for programs. Line breaks and capitals don't matter. Parts of words don't count, nor does a word or two out of a
-        longer message: "ok" stands in many, and means something else in each."""
-        if not (want := straight(" ".join(str(words).split()))):
+        longer message: "ok" stands in many, and means something else in each. `of`: a message as the log has it; then no other one counts."""
+        flat = lambda t: " ".join(str(t or "").split())
+        if not (want := straight(flat(words))):
             return None
         there = re.compile(rf"(?<!\w){re.escape(want)}(?!\w)", re.I)
-        for r in self.conn.execute("SELECT id, received, channel, meta FROM inbox ORDER BY id DESC"):
+        for r in self.conn.execute("SELECT id, received, channel, text, meta FROM inbox ORDER BY id DESC"):
+            if of and straight(flat(r["text"]))[:200] != straight(flat(of))[:200]:
+                continue
             try:
                 own = json.loads(r["meta"] or "{}").get("own") or ""
             except ValueError:
                 continue
-            if (m := there.search(straight(own := " ".join(str(own).split())))) and (len(want) >= SHORT_QUOTE or len(own) <= len(want) + 2):
+            if (m := there.search(straight(own := flat(own)))) and (len(want) >= SHORT_QUOTE or len(own) <= len(want) + 2):
                 return {"number": r["id"], "at": r["received"], "channel": r["channel"], "words": sentence(own, *m.span())}
         return None
 
