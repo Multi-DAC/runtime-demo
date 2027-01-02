@@ -8,9 +8,8 @@ flowchart LR
     inbox --> ctx["Context<br/>your rules, today,<br/>related memories"]
     ctx --> run["Model run"]
     run --> reply["Reply"]
-    reply --> log["Log"]
-    log --> git["Commit<br/>and push"]
-    run <-->|each tool call| guard{"Guard"}
+    reply --> log["Log, commit,<br/>push"]
+    run <--> guard["Guard<br/>checks every<br/>tool call"]
 ```
 
 Every message and scheduled task takes this path, one at a time.
