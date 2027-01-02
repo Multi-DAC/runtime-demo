@@ -174,6 +174,8 @@ Not released yet. What has been run for real, and what has only been tested agai
 
 If you miss something, such as a channel that isn't there, ask for it in an issue. Pull requests are welcome too; [CONTRIBUTING.md](CONTRIBUTING.md) says what makes one easy to take.
 
+If you are trying it for somebody else, [docs/TRYING.md](docs/TRYING.md) says what to look at and what to tell of.
+
 ## Licence
 
 Copyright 2026 Clayton Schnell. [Apache License 2.0](LICENSE): you may use it, change it and pass it on, and there is no warranty. The libraries and models that the setup fetches have licences of their own.
