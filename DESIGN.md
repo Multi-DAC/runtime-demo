@@ -7,10 +7,9 @@ flowchart LR
     msg(["Message<br/>or schedule"]) --> inbox["Saved<br/>to disk"]
     inbox --> ctx["Context<br/>your rules, today,<br/>related memories"]
     ctx --> run["Model run"]
-    run <-->|each tool call| guard{"Guard"}
     run --> reply["Reply"]
-    reply --> log["Log"]
-    log --> git[("Commit<br/>and push")]
+    reply --> log[("Log, commit,<br/>push")]
+    run <-->|each tool call| guard{"Guard"}
 ```
 
 Every message and scheduled task takes this path, one at a time.

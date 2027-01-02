@@ -92,7 +92,7 @@ python scripts/trial.py             # Which prompt aids does this model need?
 python scripts/backup.py            # Encrypted backup (--restore brings it back)
 python scripts/update.py            # See what is new (--yes installs it after testing)
 python scripts/import_memory.py     # Import from ChatGPT, Claude or a folder of notes
-python scripts/erase.py "words"     # Remove words everywhere, git history included
+python scripts/erase.py "words"     # Remove words for good (--history: from git too)
 ```
 
 From any chat: `/stop`, `/pause`, `/go`, `/status`. They work without the model.
