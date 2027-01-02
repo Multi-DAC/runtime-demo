@@ -13,7 +13,7 @@ class Stub(Engine):
     cli = "the stub"
     mind = "nobody"
     program = ""
-    can = Can(names_sessions=False, hears=False, says_compacted=False, guards=False, checked="in the tests")
+    can = Can(names_sessions=False, hears=False, says_compacted=False, guards=False, clerk_web="search and read", checked="in the tests")
     minds = {"rule": "rule", "other": "other"}
     default_mind, spare_mind = "rule", "other"
 

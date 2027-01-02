@@ -42,7 +42,7 @@ class ClaudeCode(Engine):
     mind = "Claude"
     program = "claude"
     processes = ("claude",)
-    can = Can(clerk_servers=True, checked="daily use since September 2026")
+    can = Can(clerk_servers=True, clerk_web="search and read", checked="daily use since September 2026")
     others_servers = True            # left out below, unless some are let in by name; then the guard keeps out the rest
     minds = {"opus": OPUS, "fable": FABLE, "sonnet": SONNET, "haiku": HAIKU}
     default_mind, spare_mind = OPUS, SPARE

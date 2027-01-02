@@ -18,7 +18,8 @@ CLOSED = FOLDER / "closed"
 HEAD = {"goal": "Goal", "next": "Next"}                            # one line each, the newest stands
 LISTS = {"decided": "Decided", "failed": "Tried, and did not work", "open": "Open questions", "done": "Done"}
 SHOWN = {"decided": 8, "failed": 8, "open": 4, "done": 3}          # the newest of each that a session opens with
-LINE, WHOLE, MOST = 320, 3000, 7000                                # characters of an entry, of a project, and of all of them
+BEFORE = "What was next before"                                    # where a Next line goes when another takes its place
+LINE, WHOLE, MOST, LEAST = 320, 3000, 7000, 900                    # characters of an entry, of a project, of all of them, and of one among many
 ASLEEP = timedelta(days=30)                                        # a project that nobody has touched for so long is only named
 
 
@@ -33,14 +34,15 @@ def slug(name: str) -> str:
 def _put_in(text: str, what: str, line: str) -> str:
     rows = text.rstrip("\n").split("\n")
     if what in HEAD:
-        at = next((n for n, r in enumerate(rows) if r.startswith(f"{HEAD[what]}: ")), None)
+        top = next((n for n, r in enumerate(rows) if r.startswith("## ")), len(rows))                # below it, a line that begins like this is somebody's own
+        at = next((n for n, r in enumerate(rows[:top]) if r.startswith(f"{HEAD[what]}: ")), None)
         if at is not None:
             rows[at] = f"{HEAD[what]}: {line}"
         else:
-            goal = next((n for n, r in enumerate(rows) if r.startswith("Goal: ")), 0)
+            goal = next((n for n, r in enumerate(rows[:top]) if r.startswith("Goal: ")), 0)
             rows.insert(goal + 1, f"{HEAD[what]}: {line}")
         return "\n".join(rows) + "\n"
-    title = f"## {LISTS[what]}"
+    title = f"## {LISTS.get(what, what)}"
     if title not in rows:
         rows += ["", title]
     end = next((n for n, r in enumerate(rows) if n > rows.index(title) and r.startswith("## ")), len(rows))
@@ -70,10 +72,10 @@ def note(home: Path, name: str, what: str, text: str, now: datetime | None = Non
             old.replace(f)
             new = False
         body = f"# {name.strip()}\n" if new else f.read_text(encoding="utf-8")
-        if what == "goal" and (was := re.search(r"^Goal: (.+)$", body, re.M)) and was[1] != said:
-            body = _put_in(body, "decided", f"- {now:%Y-%m-%d %H:%M}: The goal changed. It was: {was[1]}")
+        if what in HEAD and (was := re.search(rf"^{HEAD[what]}: (.+)$", body.partition("\n## ")[0], re.M)) and was[1] != said:
+            body = _put_in(body, "decided", f"- {now:%Y-%m-%d %H:%M}: The goal changed. It was: {was[1]}") if what == "goal" else _put_in(body, BEFORE, f"- until {now:%Y-%m-%d %H:%M}: {was[1]}")
         line = said if what in HEAD else f"- {now:%Y-%m-%d %H:%M}: {said}"
-        store.put(f, _put_in(body, what, line) if what != "closed" else f"{body.rstrip()}\n\nClosed {now:%Y-%m-%d}: {said}\n")
+        store.put(f, _put_in(body, what, line) if what != "closed" else f"{body.rstrip()}\n\n## Closed\n\n{now:%Y-%m-%d}: {said}\n")
         if what == "closed":
             old.parent.mkdir(parents=True, exist_ok=True)
             if old.exists():                            # somebody has made the open one by hand, beside a closed one of that name
@@ -94,15 +96,22 @@ def open_ones(home: Path) -> list[Path]:
     return [p for _, p in sorted(rows, reverse=True)]
 
 
+def _touched(p: Path) -> float:
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def read(path: Path) -> dict:
     """{name, goal, next, decided, failed, open, done}: the lists with one text for each entry, oldest first."""
     text = path.read_text(encoding="utf-8", errors="replace")
     out = {"name": next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), path.stem), **dict.fromkeys(HEAD, ""), **{k: [] for k in LISTS}}
-    now_in = ""
+    now_in, top = "", True
     for ln in text.splitlines():
         if ln.startswith("## "):
-            now_in = next((k for k, v in LISTS.items() if v.lower() == ln[3:].strip().lower()), "")
-        elif not now_in and (m := re.match(r"(Goal|Next): (.+)", ln)):
+            top, now_in = False, next((k for k, v in LISTS.items() if v.lower() == ln[3:].strip().lower()), "")
+        elif top and (m := re.match(r"(Goal|Next): (.+)", ln)):
             out[m[1].lower()] = m[2].strip()
         elif now_in and re.match(r"\s*[-*] ", ln):
             out[now_in].append(re.sub(r"^\s*[-*] ", "", ln).strip())
@@ -111,14 +120,16 @@ def read(path: Path) -> dict:
     return out
 
 
-def in_short(path: Path) -> str:
+def in_short(path: Path, most: int = WHOLE) -> str:
     """What a session needs to go on with it: the newest of each list. Where that is too much, the oldest entry of the longest list goes first."""
     got, cut = read(path), lambda t: t if len(t) <= LINE else t[:LINE] + " …"
     shown = {k: [cut(r) for r in got[k][-SHOWN[k]:]] for k in LISTS}
-    while sum(len(r) for rows in shown.values() for r in rows) > WHOLE:
-        max(shown.values(), key=lambda rows: sum(map(len, rows))).pop(0)
     out = [f"{HEAD[k]}: {cut(got[k])}" for k in HEAD if got[k]]
+    while (size := sum(len(r) for rows in shown.values() for r in rows)) and size + sum(map(len, out)) > most:
+        max(shown.values(), key=lambda rows: sum(map(len, rows))).pop(0)
     for k, title in LISTS.items():
+        if got[k] and not shown[k]:
+            out.append(f"{title}: {len(got[k])} in the file")
         if rows := shown[k]:
             out += [f"{title}{f' (the last {len(rows)} of {len(got[k])})' if len(got[k]) > len(rows) else ''}:", *(f"- {r}" for r in rows)]
     return "\n".join(out)
@@ -126,11 +137,12 @@ def in_short(path: Path) -> str:
 
 def orientation(home: Path, now: datetime) -> list[str]:
     """The open projects, for a session that opens or was compacted."""
-    out, used, idle = [], 0, []
-    for p in open_ones(home):
+    out, used, idle, here = [], 0, [], open_ones(home)
+    awake = sum(now - datetime.fromtimestamp(t) <= ASLEEP for t in map(_touched, here))
+    for p in here:
         try:
             ago = now - datetime.fromtimestamp(p.stat().st_mtime)
-            text = in_short(p)
+            text = in_short(p, min(WHOLE, max(MOST // max(awake, 1), LEAST)))
         except OSError:
             continue
         if ago > ASLEEP or used + len(text) > MOST:

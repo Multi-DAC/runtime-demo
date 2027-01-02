@@ -20,6 +20,7 @@ Releases are tags (`v1.0.0`). Until the first one, `scripts/update.py` installs 
 - **Projects:** long work keeps one record of its goal, decisions and failed attempts.
 - **Side work:** long jobs and second opinions in a separate session, with a sandbox for commands. [Side work](docs/SIDE-WORK.md)
 - **Handover:** the outgoing model picks voice samples and writes the next one a letter.
+- **Proposals in the chat:** `/show <id>` sends every line of a proposed change. Before, only the web page did.
 - **Control:** `/stop`, `/pause`, `/go`, `/status` and a daily token limit, all without the model.
 - **Safety net:** encrypted backups with full session records, updates tested before they are installed, an external alarm, and a check after each run that the guard was asked.
 - **License:** Apache 2.0.
@@ -38,6 +39,8 @@ Releases are tags (`v1.0.0`). Until the first one, `scripts/update.py` installs 
 - **Memory:** an interrupted rebuild or unreadable file no longer leaves the index empty, and a memory is saved even while the index is busy.
 - **Nightly jobs:** empty results count as failed and are retried. Weekly summaries include Sunday, monthly ones the last days.
 - **Messages:** a partly sent message continues on the fallback channel without gaps or repeats.
+- **Wake-ups:** a note of any length is kept whole. It was cut at 1,000 characters without a word about it.
+- **Scheduled tasks:** one that was due while the computer was off is reported as missed, also after midnight or several days.
 - **Runtime:** survives waking from sleep, a clock set back and invalid numbers in `.env`. Two simultaneous approvals both count.
 - **Setup:** unknown engines or settings are refused before anything happens. Updates keep a file's line endings.
 

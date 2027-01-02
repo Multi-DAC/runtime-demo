@@ -282,7 +282,7 @@ def apart(root: Path) -> dict[str, str]:
     # No .env for it: that alone says which channels there are, and a run that nobody knows of must not write to Operator
     # Claude Code won't start inside a breath of its own, and a trial that the agent asks for runs inside one
     not_its = channels.belongings() | (paths.KEYS - {"AGENT_API_KEY"})
-    known = {k: v for k, v in {**paths.from_file(), **os.environ}.items() if k not in not_its and not k.startswith("CLAUDE_CODE_") and k != "CLAUDECODE"}
+    known = {k: v for k, v in {**paths.from_file(), **os.environ}.items() if k not in not_its and not k.startswith("CLAUDE_CODE_") and k not in ("CLAUDECODE", "AGENT_FROM_ENV_FILE")}          # with the last, a key would be looked for in a .env that isn't there
     return {**known, "AGENT_ENV_FILE": "none", "AGENT_HOME": str(root / "home"), "AGENT_STATE_DIR": str(root / "state"), "AGENT_REPOS": str(root / "repos"),
             "AGENT_ARCHIVE": str(root / "archive"), "AGENT_POSTBOX": str(root / "post"), "AGENT_CHANNELS": "none", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
 

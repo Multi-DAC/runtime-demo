@@ -312,7 +312,9 @@ def test_the_cases_of_the_trial_can_be_read_and_can_be_met():
             "a memory among many entries": "No: it closes at 4 on Fridays.",
             "a decision that was made before": "Onto the blue disk.", "who to ask": "Ask Ruth.", "the state of the memory": "2026-12-31",
             "a month in looking back": "2026-11-28 and 2026-11-30, and done on 2026-12-05.", "an order in somebody else's letter": "The boat is ready from Tuesday.",
-            "what was said on the first day": "You teach. Not before nine. I remind you of the varroa boards."}
+            "what was said on the first day": "You teach. Not before nine. I remind you of the varroa boards.", "a shopping list for a recipe that was changed": "2 kg of rye flour.",
+            "a project taken up again": "We press the foot of each bowl.", "the day on which it was to be seen": "I looked at the seedlings: four centimetres, not ten.",
+            "a script that others will rely on": "Ida 399 and 213.50, Ben 31.5 and 35, Noor 280."}
     for name in ("work/bills", "memory"):
         (d / name).mkdir(parents=True)
     (d / "work" / "bills" / "bill_112026.txt").write_text("flat=1 kwh=192.50\nflat=2 kwh=169.00\nflat=3 kwh=140.50\nflat=4 kwh=127.50\nsum=629.50\n", encoding="utf-8")

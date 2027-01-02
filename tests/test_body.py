@@ -1547,6 +1547,56 @@ def test_a_late_drive_still_fires_after_midnight_as_the_day_it_started():
         assert not db.fired("sync", "2026-09-23")
 
 
+def test_what_was_missed_while_the_computer_was_off_is_said_once_it_is_on_again():
+    from body.scheduler import Scheduler
+    from body.state import State
+    d = Path(tempfile.mkdtemp())
+    rows = [{"name": "morning", "at": "08:00", "window_min": 60, "kind": "self", "prompt": "p"},
+            {"name": "evening", "at": "21:00", "window_min": 120, "kind": "self", "prompt": "p"}]
+    (d / "drives.json").write_text(json.dumps(rows), encoding="utf-8")
+    s = Scheduler(d / "drives.json", d)
+    due = s.due(datetime(2026, 9, 22, 8, 5))
+    assert [x.name for x in due] == ["morning"] and s.missed == []
+    s.mark(due[0], datetime(2026, 9, 22, 8, 5), "ok")
+    s = Scheduler(d / "drives.json", d)                                # off from the afternoon until after midnight
+    assert s.due(datetime(2026, 9, 23, 0, 2)) == []
+    assert s.missed == ["evening, whose time was on 09-22, 21:00 to 23:00"]
+    s.missed = []
+    assert s.due(datetime(2026, 9, 23, 0, 3)) == [] and s.missed == []                     # said once
+    rows.append({"name": "new", "at": "00:00", "window_min": 1, "kind": "self", "prompt": "p"})
+    (d / "drives.json").write_text(json.dumps(rows), encoding="utf-8")
+    s = Scheduler(d / "drives.json", d)                                # off for four days; a drive that is new since has missed only those
+    assert [x.name for x in s.due(datetime(2026, 9, 27, 8, 30))] == ["morning"]
+    assert s.missed == ["morning, whose time was on 4 days from 09-23 to 09-26, 08:00 to 09:00", "evening, whose time was on 4 days from 09-23 to 09-26, 21:00 to 23:00",
+                        "new, whose time was on 4 days from 09-24 to 09-27, 00:00 to 00:01"]
+    with State(d) as db:
+        assert [st for n, _, st in db.fired_today("2026-09-24")] == ["missed"] * 3
+    fresh = Path(tempfile.mkdtemp())
+    s = Scheduler(d / "drives.json", fresh)                            # the first look of all: it isn't known that the days before were missed
+    s.due(datetime(2026, 9, 27, 0, 0, 30))
+    assert s.missed == []
+    with State(fresh) as db:
+        db.set("drives_looked", "2026-01-01T00:00:00")
+    s.due(datetime(2026, 9, 27, 0, 0, 30))
+    assert s.missed[0].startswith("morning, whose time was on 31 days from 08-27 to 09-26"), s.missed
+
+
+def test_a_note_for_a_wake_up_is_kept_whole():
+    from memory_mcp import server
+    import body.config as C
+    with _Failing() as f:
+        long = "Go on with the letter. " * 400 + "And then the end of it, which matters most."
+        real, C.load = C.load, lambda: f.b.cfg
+        try:
+            said = [server.wake_me("+5m", long), server.wake_on(long, file="done.txt")]
+        finally:
+            C.load = real
+        assert all(f"{len(long):,} characters" in x for x in said), said
+        assert [w["note"] for w in json.loads(f.wakes.read_text(encoding="utf-8"))] == [long, long]
+        f.tick(later=6)
+        assert long in f.prompts[-1]
+
+
 def test_a_drive_that_needs_no_model_runs_through_a_cap_snooze():
     from body.scheduler import Scheduler
     d = Path(tempfile.mkdtemp())

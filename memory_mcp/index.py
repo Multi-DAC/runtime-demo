@@ -981,7 +981,7 @@ def forget(item_id: str, reason: str = "") -> bool:
     row = json.loads(p.read_text(encoding="utf-8", errors="replace"))
     row["faded"] = True
     row["faded_at"] = datetime.now().isoformat(timespec="minutes")
-    row["faded_reason"] = reason.strip()[:300]
+    row["faded_reason"] = reason.strip()
     store.write_json(p, row)
     conn = connect()
     try:

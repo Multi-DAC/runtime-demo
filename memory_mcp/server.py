@@ -135,7 +135,8 @@ def timeline(start: str, end: str = "") -> str:
 @_and_with("self_check", """`check`: for what will stop being true without anybody telling you (where something lies, how something is set, what a file says), how the
     body can look whether it still is. It looks each day, and whenever the memory is shown, and marks it when it no longer holds. One of: `exists PATH`, `gone PATH`,
     `has PATH :: TEXT`, `lacks PATH :: TEXT`, `same PATH` (the file is unchanged since now), `newer PATH :: 2d` (something in it was written in the last two days),
-    `run tools/checks/x.py` (a script of yours that only looks; exit code 0 holds, 1 doesn't). Paths are absolute or from your home.""")
+    `run tools/checks/x.py` (a script of yours that only looks; exit code 0 holds, 1 doesn't). Paths are absolute or from your home.
+    Ask for the very words that matter: `has bread.md :: spelt` still holds when the file says "no more spelt".""")
 def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "", supersedes: str = "",
              feeling: str = "", questions: str = "", quote: str = "", outside: bool = False, holds_until: str = "", check: str = "") -> str:
     """Write a durable memory item and index it immediately. `kind` e.g. note, fact, decision, lesson.
@@ -180,6 +181,11 @@ def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "
     qs = [q.strip() for q in questions.splitlines() if q.strip()]
     item_id = index.remember(text, kind=kind, keywords=kws, supersedes=olds, feeling=feeling, questions=qs,
                              learned_from=who, said=said, outside=outside, holds_until=holds_until, check=looks)
+    if looks:
+        try:
+            checks.first(paths.state(), item_id, datetime.now())
+        except OSError:                                     # then the morning round sees to it
+            pass
     near = _still_true(text, item_id, olds) if olds and parts.on("nearest") else ""
     return (f"Remembered as {item_id} (memory/items/{item_id}.json), learned from {who}"
             + (f", resting on Operator's words of {said['at'][:16]}" if said else "")
@@ -265,7 +271,8 @@ def settle_outcome(ref: str, came: str, what_happened: str = "", look_again: str
         return f"Nothing was written: {e}."
     if not row.get("came"):
         return f"{row['id']} comes back on {row['look_on']}."
-    out = [f"{row['id']} came out {row['came']}." if row["came"] != "never known" else f"{row['id']} is closed, and not counted.", outcomes.record(paths.home())]
+    out = [f"{row['id']} came out {row['came']}." if row["came"] != "never known" else f"{row['id']} is closed, and not counted.",
+           f"Before, it stood as {row['before'][-1]['came']}; that stays written in it." if row.get("before") else "", outcomes.record(paths.home())]
     if row["came"] in ("partly", "wrong"):
         out.append("If the mistake was yours and could be made again, keep it: remember(kind='own_mistake') with the situation, what you did, and what would have been right. Each of "
                    "these is asked about in the exam from then on (scripts/exam.py --mistakes).")
@@ -388,7 +395,7 @@ def wake_me(at: str, note: str, every: str = "", only_if: str = "") -> str:
         if wrong:
             return f"Nothing was set: {wrong}"
         only_if = found.relative_to(cfg.home.resolve()).as_posix()
-    entry = {"at": when.isoformat(timespec="minutes"), "note": note.strip()[:1000]}
+    entry = {"at": when.isoformat(timespec="minutes"), "note": note.strip()}
     if only_if:
         entry["if"] = only_if
     if every_min:
@@ -400,19 +407,19 @@ def wake_me(at: str, note: str, every: str = "", only_if: str = "") -> str:
     return (f"Wake-up {wid} set for {when.strftime('%a %H:%M')}"
             + (f", then every {every_min} min until cancel_wake('{wid}')" if every_min else "")
             + (f", each time only if {only_if} says so" if only_if else "")
-            + f": {note.strip()[:80]}")
+            + f". The note is kept whole ({len(note.strip()):,} characters).")
 
 
 @mcp.tool()
 def wake_on(note: str, pid: int = 0, file: str = "", contains: str = "", timeout: str = "6h") -> str:
     """Wake when something you started finishes, instead of guessing a time and polling for it. Give `pid`
     to wake when that process exits, or `file` (with `contains`, e.g. 'DONE exit=') to wake when the file
-    exists and holds that text. The pid is the system's: tools/detach_run.py prints it on its START line,
-    and a detached job's is in its run.json ($! is one too, but not in Git Bash on Windows). The body checks between breaths, within a
+    exists and holds that text. The pid is the system's ($! in Git Bash on Windows is not). The body checks between breaths, within a
     minute, so you can end this breath now and Operator's messages are answered meanwhile. `timeout`
     ('6h', '45m', 'HH:MM' or ISO) wakes you anyway if it never happens, and says so. A subagent inside a
-    breath cannot be waited on like this: it lives and dies with the breath's process. Detach the work
-    instead (detach_run.py, or a lane) and wake on its pid or its log. cancel_wake(id) cancels."""
+    breath cannot be waited on like this: it lives and dies with the breath's process, and so may a command that the breath's own shell
+    runs in the background. Start the work apart, with its output in a file: `nohup … > work/run.log 2>&1 & echo $!`, on Windows
+    `(Start-Process … -WindowStyle Hidden -RedirectStandardOutput work/run.log -PassThru).Id`. cancel_wake(id) cancels."""
     from body.config import load
     from body.procs import created, running, snapshot
     from body.scheduler import describe_event
@@ -434,11 +441,11 @@ def wake_on(note: str, pid: int = 0, file: str = "", contains: str = "", timeout
             return f"Could not read the path {file!r}."
         on = {"file": path, "contains": contains}
     try:
-        wid = set_wake(cfg.state_dir, {"at": deadline.isoformat(timespec="minutes"), "note": note.strip()[:1000], "on": on})
+        wid = set_wake(cfg.state_dir, {"at": deadline.isoformat(timespec="minutes"), "note": note.strip(), "on": on})
     except OSError as e:
         return f"The list of wake-ups can't be changed right now ({e}). Nothing was set; try again."
     return (f"Wake-up {wid}: on {describe_event(on)}, or at {deadline.strftime('%a %H:%M')} if that has not happened "
-            f"by then. The body checks between breaths; you can end this one now.")
+            f"by then. The note is kept whole ({len(note.strip()):,} characters). The body checks between breaths; you can end this one now.")
 
 
 @mcp.tool()
@@ -666,7 +673,8 @@ def set_effort(level: str) -> str:
 @mcp.tool()
 async def publish(repo: str, message: str) -> str:
     """Commit and push one of your repositories in agent-repos, as Agent. `repo` is the folder name,
-    e.g. 'Drift'. Use it the moment an essay or a piece of work is done, so it is published, not parked.
+    e.g. 'Drift'. Only for what Operator has said may be published: this piece, or this repository from now on (then it stands in
+    memory/standing.md, and you need not ask again). With that yes, use it as soon as a piece is done, so that it isn't left lying.
     Git runs on its own thread with no way to prompt; if it has not finished within PUBLISH_DEADLINE_S
     seconds you get the step it is on instead of a hung tool, and the daily log records how it ends."""
     from body.config import load
@@ -725,8 +733,8 @@ async def second_look(asked: str, claim: str, files: str = "", evidence: str = "
         except OSError:                                     # it is being written at this moment
             continue
         if got is None and time.monotonic() - t0 >= LOOK_DEADLINE_S:
-            return f"They are still at it ({row['id']}). You are woken when they are done; end this breath, or do something else meanwhile."
-    return f"They broke off: {got['why']}." if got["state"] != "done" else f"Somebody who has seen only the files and the claim says ({side.BACK.as_posix()}/{got['id']}/REPORT.md):\n\n{got['said']}"
+            return f"They are still at it ({row['id']}). You are woken when they are done; end this breath, or do something else meanwhile.{side.left_out(row)}"
+    return f"They broke off: {got['why']}." if got["state"] != "done" else f"Somebody who has seen only the files and the claim says ({side.BACK.as_posix()}/{got['id']}/REPORT.md):{side.left_out(row)}\n\n{got['said']}"
 
 
 def _side_job(task: str, files: str = "", web: bool = False, commands: bool = False, minutes: int = 60, stop: str = "") -> str:
@@ -745,7 +753,7 @@ def _side_job(task: str, files: str = "", web: bool = False, commands: bool = Fa
     except (side.Cant, OSError) as e:
         return f"It did not begin: {e}."
     return (f"Side job {row['id']} is at work with {len(row['had'])} file(s), for at most {row['minutes']} min. You are woken when it is done; its report will be {side.BACK.as_posix()}/{row['id']}/REPORT.md. "
-            "Don't wait for it in this breath.")
+            f"Don't wait for it in this breath.{side.left_out(row)}")
 
 
 from body import side as _side  # noqa: E402

@@ -39,7 +39,8 @@ def _drive(b, name="x"):
 
 def test_only_the_word_itself_is_an_order():
     assert [orders.read(t) for t in ("/stop", " !Stop ", "/go", "/status@my_bot", "/PAUSE")] == ["stop", "stop", "go", "status", "pause"]
-    assert not any(orders.read(t) for t in ("stop", "/stop it", "/start", "please /stop", "/stop\n/go", "", "/"))
+    assert [orders.read(t) for t in ("/show", "!show 0907-a-b", "/show@my_bot 0907-a", "/SHOW 0907-A")] == ["show", "show 0907-a-b", "show 0907-a", "show 0907-A"]
+    assert not any(orders.read(t) for t in ("/show me the way", "/show ../x/y", "stop", "/stop it", "/start", "please /stop", "/stop\n/go", "", "/"))
     assert [orders.tokens(t) for t in ("0", "5M", "500k", "5,000,000", "5_000_000", "12 m", "lots", "1.5M", "-3")] == \
         [0, 5_000_000, 500_000, 5_000_000, 5_000_000, 12_000_000, -1, -1, -1]
 
@@ -64,6 +65,55 @@ def test_a_pause_holds_what_starts_by_itself_and_answers_operator():
         _hear(b, "/go", 5)
         b.last_exchange_at = None
         assert not b.holds() and b.tick(datetime.now()) == 1 and breaths[-1] == "x"
+
+
+def test_a_proposal_is_sent_whole_and_a_yes_counts_for_what_was_sent():
+    from body import approvals, proposals
+    b, env = _body()
+    files, told = [], []
+
+    class Line(_Line):
+        def send_file(self, path, caption="", kind=None):
+            files.append(Path(path).read_text(encoding="utf-8"))
+            return True, "sent"
+    line, none = Line(), _Line()
+    none.send_file = lambda *a, **k: (False, "no files here")
+    b.channels.tell = lambda said, to="", answers=(): told.append(said) or ("telegram", 100 + len(told))
+
+    def show(text, ref, at=line):
+        _hear(b, text, ref, at)
+        for t in threading.enumerate():
+            if t.name == "show":
+                t.join(10)
+    with env:
+        show("/show", 1)
+        assert "No proposal waits" in b.channels.sent[-1]
+        pid, page = proposals.create(b.cfg.home, "A change", "y" * 900 + " the end of it")
+        new = page.parent / pid / "body" / "orders.py"
+        new.parent.mkdir(parents=True)
+        new.write_text("WORDS = ()\u202e\n", encoding="utf-8")
+        show("/show", 2)
+        assert len(files) == 1 and "the end of it" in files[0] and "+WORDS = ()<U+202E>" in files[0] and "-import sqlite3" in files[0]
+        assert "the agent's limits" in files[0] and "That is all of proposal" in told[-1] and "body/orders.py" in told[-1]
+        assert approvals.give(b.cfg.state_dir, pid, page.parent / pid, ("telegram", 200)) is None        # the yes counts
+        approvals.withdraw(b.cfg.state_dir, pid)
+        show(f"/show {pid}", 3, none)                                                                     # as text, where no file can go
+        assert len(files) == 1 and "+WORDS = ()<U+202E>" in b.channels.sent[-1]
+        real = approvals.whole
+
+        def meanwhile(p):
+            new.write_text("something else\n", encoding="utf-8")
+            return real(p)
+        with mock.patch.object(approvals, "whole", meanwhile):
+            n = len(told)
+            show(f"/show {pid}", 4)
+        assert len(told) == n and "were changed while" in b.channels.sent[-1]
+        proposals.create(b.cfg.home, "Another", "z")
+        show("/show", 5)
+        assert "Say which" in b.channels.sent[-1] and pid in b.channels.sent[-1]
+        show("/show 0101-nothing", 6)
+        assert "There is no proposal 0101-nothing" in b.channels.sent[-1]
+        assert not b._pending()                                                                           # the mind saw none of it
 
 
 def test_words_that_operator_only_passes_on_are_no_order():

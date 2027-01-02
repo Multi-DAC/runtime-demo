@@ -9,8 +9,10 @@ message arrived, and only when the yes came after it. It is used up by one attem
 AGENT_MAY_PASS_ON_APPROVALS=1 takes the agent's word for it (settle_proposal), for an Operator who prefers that."""
 from __future__ import annotations
 
+import difflib
 import hashlib
 import sys
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -56,6 +58,35 @@ def said_of(folder: Path) -> str:
     return look(folder)[1]
 
 
+def visible(text: str) -> str:
+    """With every character that is not seen spelled out. One of them can turn a line round, so that it reads as something else than it does."""
+    return "".join(c if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp") else f"<U+{ord(c):04X}>" for c in text)
+
+
+def changes(old: Path, new: Path) -> list[str]:
+    """Every line in which one file differs from another, made here from the files themselves: the agent's own account of it proves nothing."""
+    def lines(p: Path) -> list[str] | None:
+        if not p.is_file():
+            return []
+        try:
+            return p.read_bytes().decode("utf-8").removesuffix("\n").split("\n")          # at nothing else: what splits a line for one program doesn't for another
+        except UnicodeDecodeError:
+            return None
+    a, b = lines(old), lines(new)
+    if a is None or b is None:
+        return [f"(not text: {new.stat().st_size} bytes, sha256 {hashlib.sha256(new.read_bytes()).hexdigest()})"]
+    found = difflib.unified_diff(a, b, "as it is" if old.is_file() else "(no such file yet)", "as it would be", lineterm="", n=3)
+    return [visible(ln.removesuffix("\r")) for ln in found] or ["(no difference)"]
+
+
+def whole(page: Path) -> str:
+    """A proposal with every line that it would change, as text to read."""
+    folder, out = page.parent / page.stem, [visible(page.read_text(encoding="utf-8", errors="replace")).rstrip()]
+    for n in carried(folder):
+        out += ["", "=" * 8 + f" {visible(n)}" + (" (the agent's limits, or code that runs outside them)" if watched(n) else ""), *changes(paths.runtime() / n, folder / n)]
+    return "\n".join(out) + "\n"
+
+
 def shadows(name: str) -> bool:
     """Whether Python would read this file in place of one of its own modules: `json.py`, or anything in a folder `json`."""
     first, _, rest = name.casefold().partition("/")
@@ -90,11 +121,15 @@ def _of(state_dir: Path, pid: str) -> dict:
 Send = Callable[[str, tuple[str, ...]], tuple[str, int] | None]
 
 
-def tell(state_dir: Path, pid: str, folder: Path, send: Send, text: str, then: str = "") -> bool:
+def tell(state_dir: Path, pid: str, folder: Path, send: Send, text: str, then: str = "", only: str | None = None) -> bool:
     """Send Operator `text` with all the files named under it. `send(text, answers)` returns the channel and the place that the message has in the
-    chat there, or None when it did not arrive where a yes counts; then they have been told nothing."""
+    chat there, or None when it did not arrive where a yes counts; then they have been told nothing. `only`: the digest of the files that they
+    have just been shown; if the files are others by now, nothing is sent."""
     now, said = look(folder)
-    at = send(f"{text.strip()}\nWhat it would change, as the runtime reads it: {said}.\n{then or f'Reply: ok {pid} · no {pid} · later {pid}'}",
+    if only is not None and now != only:
+        return False
+    more = f"\n/show {pid} sends every line of it." if now and only is None else ""
+    at = send(f"{text.strip()}\nWhat it would change, as the runtime reads it: {said}.\n{then or f'Reply: ok {pid} · no {pid} · later {pid}{more}'}",
               tuple(f"{word} {pid}" for word in ("ok", "no", "later")))
     if at is None:
         return False

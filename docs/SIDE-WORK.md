@@ -15,16 +15,18 @@ The agent starts them with its tools `side_job` and `second_look`. You only need
 
 ## What happens
 
-1. The runtime copies the named files into a new, empty folder. Key files, `private/` and the whole home are refused.
+1. The runtime copies the named files into a new, empty folder. Key files, `private/`, the runtime's state folder and the whole home are refused. Links, `.git`, installed packages and a model program's settings stay out, and the agent is told which.
 2. A separate session works there, as its own process. The agent goes on with other things.
-3. New and changed files come back to `work/side/<id>/`, next to `REPORT.md`. Nothing that exists is overwritten, and files that a model program would read as instructions stay behind.
+3. New and changed files come back to `work/side/<id>/`, next to `REPORT.md`. Nothing that exists is overwritten. In both directions, a file that a model program would read as instructions gets another name: `CLAUDE.md` becomes `CLAUDE.md.txt`.
 4. The agent is woken, reads the report and checks it.
 
-`/stop` ends side jobs too. `/status`, the web page and `python scripts/side.py` list them. While the agent is paused or its daily limit is reached, no side job starts. Their tokens count toward the limit.
+Up to 3,000 files and 200 MB come back, 30 MB per file. Whatever doesn't come back stays in the job's folder for two days, and the report names it. If the computer stops in the middle, the agent gets a report with what was done by then.
+
+`/stop` ends side jobs too, with all they have started. `/status`, the web page and `python scripts/side.py` list them. While the agent is paused or its daily limit is reached, no side job starts. Their tokens count toward the limit.
 
 ## Web access
 
-Off unless the agent asks for it per job. A job with web access can send out what it was given, so the agent is told to keep private files away from it. Its report is marked as information, not instructions.
+Off unless the agent asks for it per job. On `claude_code` and `agy` a job can search and read pages, on `direct` only read pages. The other engines refuse such a job. A job with web access can send out what it was given, so the agent is told to keep private files away from it. Its report is marked as information, not instructions.
 
 ## Commands
 
@@ -46,4 +48,8 @@ Without one, side jobs still read, write and search the web, but run nothing. Co
 
 - A second look is another opinion by the same model. It can miss what the agent missed.
 - A side job can't ask anything. A vague task gives a vague result.
-- Engines without a guard can't run either.
+- Engines without a guard can't run either, and neither can `codex`, which reads files only through a shell.
+- On `direct`, the API key must be saved with `scripts/setup.py --key`. One that only the environment holds is kept from the agent's tools.
+- On macOS, a program that detaches itself from its command can outlive the job. It stays inside the sandbox.
+- The tokens of a job that broke off aren't known, so they don't count toward the limit.
+- The model's own program runs under your account. It may tell the session things like your account's email address.

@@ -50,7 +50,7 @@ def put(path: Path, text: str) -> None:
     """Replace the file in one step. Raises OSError when that can't be done now; the old file then stands."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     try:
-        with tmp.open("w", encoding="utf-8") as f:
+        with tmp.open("w", encoding="utf-8", errors="backslashreplace") as f:          # half a character, as a mind now and then writes one, is no reason to keep nothing
             f.write(text)
             on_disk(f)
         for n in range(TRIES):

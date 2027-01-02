@@ -219,6 +219,17 @@ def test_a_message_that_is_not_in_the_log_is_told_of_once():
         assert "1 message(s)" in words
 
 
+def test_what_was_written_down_before_midnight_and_sent_after_it_is_not_missing():
+    with _life() as (d, _):
+        midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        daylog.append("Agent", "The kiln is off, good night.", midnight - timedelta(seconds=20))
+        with State(d / "state") as db:
+            db.said("page", "The kiln is off, good night.")
+            db.conn.execute("UPDATE said SET at = ?", ((midnight + timedelta(seconds=5)).isoformat(),))
+            db.conn.commit()
+        assert _told(d, midnight + timedelta(hours=8)) == []
+
+
 def test_a_memory_that_is_gone_or_empty_is_told_of_with_the_way_back():
     with _life() as (d, _):
         home, items = d / "home", d / "home" / "memory" / "items"

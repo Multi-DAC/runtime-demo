@@ -25,7 +25,7 @@ class Codex(Engine):
     mind = "OpenAI"
     program = "codex"
     processes = ("codex",)
-    can = Can(names_sessions=False, hears=False, checked="")
+    can = Can(names_sessions=False, hears=False, clerk_files=False, checked="")
     minds = {}                      # its models are not named here: "" lets the CLI choose; set AGENT_SELF_MODEL to choose one
 
     others_servers = True           # ~/.codex/config.toml counts in every folder

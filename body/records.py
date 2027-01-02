@@ -100,8 +100,12 @@ def _messages(home: Path, state: Path, now: datetime, was: dict, new: dict) -> l
     """Each message, of either side, against the daily log of its day. The body's own notices are not written there."""
     plain, logs, out = lambda t: " ".join(t.split()), {}, []
 
+    def days(at: datetime) -> list[date]:
+        """Its own and the next, and shortly after midnight the one before: what was written down at 23:59 may have gone out at 00:01."""
+        return sorted({(at - timedelta(minutes=30)).date(), at.date(), at.date() + timedelta(days=1)})
+
     def logged(at: datetime, text: str) -> bool:
-        for d in (at.date(), at.date() + timedelta(days=1)):
+        for d in days(at):
             if d not in logs:
                 try:
                     logs[d] = plain((home / "memory" / f"{d}.md").read_text(encoding="utf-8", errors="replace"))
@@ -123,7 +127,7 @@ def _messages(home: Path, state: Path, now: datetime, was: dict, new: dict) -> l
             text = plain(daylog.as_kept(LATE.sub("", r["text"] or "")))[:ENOUGH]
             if table == "said" and (r["file"] or NOTICE.match(text)) or not text or logged(at, text):
                 continue
-            if table == "inbox" or CUT not in logs[at.date()]:        # else it may be the end of a long one, which the log leaves out and says so
+            if table == "inbox" or not any(CUT in logs[d] for d in days(at)):        # else it may be the end of a long one, which the log leaves out and says so
                 lost.append(at)
         new.setdefault(table, 0)
         if lost:

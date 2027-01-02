@@ -318,10 +318,10 @@ def records_check(cfg: Config) -> str:
 def self_check(cfg: Config) -> str:
     """Each morning: whether the memories that can be looked after still hold (body/checks.py). No model involved; the next orientation tells the agent."""
     from . import checks, daylog
-    n, broke, back = checks.every(cfg.home, cfg.state_dir, datetime.now())
+    n, broke, back, late = checks.every(cfg.home, cfg.state_dir, datetime.now())
     if broke:
         daylog.append("body", "memories that no longer hold:\n" + "\n".join(f"- {r['id']}: {saw}" for r, saw in broke))
-    return f"{n} memories have a check" + (f"; no longer so: {', '.join(r['id'] for r, _ in broke)}" if broke else "") + (f"; so again: {', '.join(r['id'] for r in back)}" if back else "")
+    return f"{n} memories have a check" + (f"; no longer so: {', '.join(r['id'] for r, _ in broke)}" if broke else "") + (f"; so again: {', '.join(r['id'] for r in back)}" if back else "") + (f"; no time was left for {late}, which come first tomorrow" if late else "")
 
 
 TASKS = {"backup": backup, "records_check": records_check, "self_check": self_check, "daily_summary": daily_summary, "nightly_sync": nightly_sync, "prune_cap_transcripts": prune_cap_transcripts,

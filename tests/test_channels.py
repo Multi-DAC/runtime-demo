@@ -727,7 +727,7 @@ def test_what_is_not_seen_is_spelled_out():
     d = _tmp()
     (d / "a").write_bytes(b"x = 1\r\ny = 2\r\n")
     (d / "b").write_bytes("x = 1\r\ny = 2  # \u202e hi \u2066\r\nz\x0bq = 3\r\n".encode())
-    lines = page_module._changes(d / "a", d / "b")
+    lines = approvals.changes(d / "a", d / "b")
     assert " x = 1" in lines and "+y = 2  # <U+202E> hi <U+2066>" in lines and "+z<U+000B>q = 3" in lines, lines
 
 

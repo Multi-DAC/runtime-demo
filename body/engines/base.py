@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .. import machine, paths
+from .. import machine, paths, procs
 from ..habits import tool_line  # noqa: F401 (the engines take it from here)
 from ..paths import RUNTIME
 from ..secrets import KEYS as BODYS_KEYS, keyless
@@ -105,6 +105,8 @@ class Can:
     says_compacted: bool = True     # a hook runs when the context is compacted; else the body infers it from `context`
     hook_speaks: bool = True        # and one after it can put text before the mind; else the next prompt opens with it
     clerk_servers: bool = False     # a clerk can be given a tool server (`servers`), and its calls to it reach the hook
+    clerk_files: bool = True        # a clerk reads files with a tool of their own, and not through a shell, which it doesn't get
+    clerk_web: str = ""             # what a clerk can do with the web: "search and read", "read pages of", or nothing that is known
     checked: str = ""               # what has been run against the real CLI, and when; "" for nothing yet
 
 
@@ -439,6 +441,8 @@ def run_once(args: list[str], *, engine: Engine, prompt: str, cwd: Path, env: di
         out = b"".join(talk.lines())
         code, err = talk.end()
     except BaseException:
+        if pid := getattr(talk.proc, "pid", None):
+            procs.end_tree(pid)                   # a command that it had running would go on without it
         talk.kill()
         raise
     return subprocess.CompletedProcess(args, code, out, err.encode("utf-8"))

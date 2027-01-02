@@ -30,7 +30,7 @@ class Agy(Engine):
     mind = "Gemini"
     program = "agy"
     processes = ("agy",)
-    can = Can(names_sessions=False, hears=False, says_compacted=False, checked="agy 1.6.7, December 2026")
+    can = Can(names_sessions=False, hears=False, says_compacted=False, clerk_web="search and read", checked="agy 1.6.7, December 2026")
     minds = {"neon": "gemini-4-neon-xhigh", "carbon": "gemini-4-carbon-high", "helium": "gemini-helium-high"}
     default_mind, spare_mind = "gemini-4-neon-xhigh", "gemini-4-carbon-high"
     rotate_at_tokens, rotate_after_compactions = 400_000, 2

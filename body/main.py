@@ -656,16 +656,41 @@ class Body:
         if order == "stop":
             threading.Thread(target=self.halt, args=(ch.name,), name="stop", daemon=True).start()
             return
+        if order.startswith("show"):
+            threading.Thread(target=self.show_proposal, args=(order[5:], ch), name="show", daemon=True).start()
+            return
         if order == "pause":
             said = f"Paused. {'The agent finishes ' + self.busy[1] + ' first. ' if self.busy else ''}Nothing starts by itself until /go; messages are answered. /stop ends what runs."
         daylog.append("body", said.splitlines()[0])
         self.channels.send(f"[runtime] {said}", ch.name)
         self.wake.set()
 
+    def show_proposal(self, pid: str, ch: Channel) -> None:
+        """All of a proposal into the chat it was asked for in, as a file where files can go. A yes after it counts for exactly this."""
+        with may_fail("showing a proposal"):
+            waiting = proposals.summary(self.cfg.home)["open"]
+            page = proposals.find(self.cfg.home, pid or waiting[0]) if pid or len(waiting) == 1 else None
+            if page is None:
+                self.channels.send(f"[runtime] {f'There is no proposal {pid}.' if pid else 'Say which.' if waiting else 'No proposal waits for you.'}"
+                                   + (f" Waiting: {', '.join(waiting)}" if waiting else ""), ch.name)
+                return
+            folder = page.parent / page.stem
+            mark, text = approvals.digest(folder), approvals.whole(page)
+            with tempfile.TemporaryDirectory(prefix="agent-show-") as d:
+                (at := Path(d) / f"{page.stem}.txt").write_text(text, encoding="utf-8")
+                there = ch.send_file(at, f"Proposal {page.stem}, whole")[0]
+            if not there and not self.channels.send(text, ch.name)[0]:
+                return
+            if mark and folder.parent.name == "runtime" and not approvals.tell(self.cfg.state_dir, page.stem, folder, lambda said, answers: self.channels.tell(said, ch.name, answers),
+                                                                    f"[runtime] That is all of proposal {page.stem}.", only=mark):
+                self.channels.send(f"[runtime] The files of {page.stem} were changed while you were sent them, or a yes doesn't count here. Say /show {page.stem} again.", ch.name)
+
     def halt(self, to: str) -> None:
         """End the program that runs now and all it has started, and what Operator had written before with it. In a thread of its own: it may
         take some seconds, and the channel must go on hearing."""
-        busy, clerk, done = self.busy, self.clerical, "Nothing was running."
+        busy, clerk, done, beside = self.busy, self.clerical, "Nothing was running.", []
+        with may_fail("ending the side jobs"):           # before the breath: the keeper of one that it has just given out is among what it started, and would go with it
+            beside += side.stop(self.cfg.home, self.cfg.state_dir)
         if busy or clerk:
             with State(self.cfg.state_dir) as db:
                 self.halted_to = max((r["id"] for r in db.unanswered()), default=0)
@@ -679,9 +704,10 @@ class Body:
             over = self.busy is not busy if busy else not self.clerical
             done = (f"Stopped: {busy[1] if busy else 'a background job, which runs again later'}." if over else
                     f"{busy[1] if busy else 'A script'} could not be stopped; it is still running.")
-        with may_fail("ending the side jobs"):
-            if beside := side.stop(self.cfg.home, self.cfg.state_dir):
-                done = f"{'' if done == 'Nothing was running.' else done + ' '}{len(beside)} side job{'s' if len(beside) != 1 else ''} ended ({', '.join(beside)})."
+        with may_fail("ending the side jobs"):           # and one that it has given out since
+            beside += side.stop(self.cfg.home, self.cfg.state_dir)
+        if beside:
+            done = f"{'' if done == 'Nothing was running.' else done + ' '}{len(beside)} side job{'s' if len(beside) != 1 else ''} ended ({', '.join(beside)})."
         with may_fail("noting the stop"):
             daylog.append("body", f"{done} Nothing starts by itself until /go.")
         self.channels.send(f"[runtime] {done} Nothing starts by itself until /go. What you write from now on is answered"
@@ -960,7 +986,7 @@ class Body:
 
     @staticmethod
     def say_given_up(name: str, why: str, wake: dict | None) -> None:
-        note = f" Its note: {str(wake.get('note', ''))[:300]}" if wake else ""
+        note = f" Its note: {wake.get('note', '')}" if wake else ""          # whole: the wake is gone, and this is where it can still be read
         with may_fail("the daily log"):
             daylog.append("body", f"{name} failed every time and was given up ({why[:160]}).{note}")
 

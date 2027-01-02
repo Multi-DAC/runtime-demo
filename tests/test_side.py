@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -69,7 +71,7 @@ def test_a_side_job_runs_by_itself_and_wakes_the_agent():
     with _life() as (_d, h, state, cfg, server):
         assert "knows nothing else" in server._side_job("do it")
         out = server._side_job("Add up the bills in work/bill and say what they come to.", "work/bill\nwork/note.txt")
-        assert "is at work with 2 file(s)" in out, out
+        assert "is at work with 3 file(s)" in out and "They did not get: work/bill/.claude/settings.json" in out, out
         ref = out.split()[2]
         row = _until(lambda: next((r for r in side.rows(state) if r["id"] == ref and r["state"] != "running"), None))
         assert row["state"] == "done" and row["said"] == "(stub) here", row
@@ -104,7 +106,9 @@ def test_what_goes_into_the_room_is_what_was_named_and_no_keys():
     with _life() as (d, h, _state, _cfg, _server):
         room = d / "room"
         had = side._fill(room, h, "work/bill\n\n  work/note.txt\n")
-        assert sorted(had) == ["work/bill/sum.py", "work/note.txt"]                                       # and not what a CLI would take for its orders
+        assert sorted(had) == ["work/bill/CLAUDE.md.txt", "work/bill/sum.py", "work/note.txt"]             # what a CLI would take for its orders is a text here
+        side._fill(d / "room1", h, "work/bill", kept := [])
+        assert kept == ["work/bill/.claude/settings.json (settings of a CLI)"] and "work/bill/.claude/settings.json" in side.left_out({"out": kept}) and not side.left_out({"out": []})
         outside = d / "elsewhere" / "a.txt"
         outside.parent.mkdir()
         outside.write_text("x", encoding="utf-8")
@@ -128,6 +132,22 @@ def test_what_goes_into_the_room_is_what_was_named_and_no_keys():
                 assert "too much" in str(e)
 
 
+def test_two_files_of_one_name_are_both_there_and_no_folder_brings_the_home_along():
+    from body import side
+    with _life() as (d, h, state, _cfg, _server):
+        for n in ("old", "new"):
+            (d / "else" / n).mkdir(parents=True)
+            (d / "else" / n / "report.md").write_text(n, encoding="utf-8")
+        had = side._fill(d / "room", h, "\n".join(str(d / "else" / n / "report.md") for n in ("old", "new", "old")))
+        assert sorted(had) == ["new/report.md", "report.md"] and (d / "room" / "new" / "report.md").read_text(encoding="utf-8") == "new"
+        for bad in (d, h.parent, state):
+            try:
+                side._fill(d / "room2", h, str(bad))
+                raise AssertionError(f"{bad} went in")
+            except side.Cant:
+                pass
+
+
 def test_what_comes_back_is_new_and_gives_nobody_orders():
     from body import side
     with _life() as (d, h, _state, _cfg, _server):
@@ -137,10 +157,19 @@ def test_what_comes_back_is_new_and_gives_nobody_orders():
             (room / name).parent.mkdir(parents=True, exist_ok=True)
             (room / name).write_text(text, encoding="utf-8")
         link(room / "away", h / "private")
-        came, left = side._bring_back(room, had, to)
-        assert came == ["out/list.csv", "work/note.txt"] and (to / "work" / "note.txt").read_text(encoding="utf-8") == "changed\n"
+        for name in ("REPORT.md", "its-REPORT.md", "out/CLAUDE.local.md", "out/.claude/skills/x/SKILL.md", ".github/copilot-instructions.md"):
+            (room / name).parent.mkdir(parents=True, exist_ok=True)
+            (room / name).write_text("its own words\n", encoding="utf-8")
+        (room / "a.bin").write_bytes(b"x" * 90)
+        with mock.patch.object(side, "ONE", 50), mock.patch.object(side, "BYTES", 100):
+            came, left = side._bring_back(room, had, to)
+        names = [x.split(" ")[0] for x in came]
+        assert sorted(names) == sorted(["its-REPORT.md", "2-its-REPORT.md", "out/list.csv", "work/note.txt", "out/CLAUDE.md.txt", "out/CLAUDE.local.md.txt", "out/_claude/skills/x/SKILL.md.txt", "x/mcp.json.txt",
+                                        "_github/copilot-instructions.md.txt"]), came
+        assert all((to / n).is_file() for n in names) and "(it was REPORT.md)" in " ".join(came) and not (to / "REPORT.md").exists()
+        assert sorted({x.split()[0].split("/")[0] for x in left}) == ["a.bin", "away", "node_modules"], left          # it is too large, and takes the place of nothing else
+        assert (to / "work" / "note.txt").read_text(encoding="utf-8") == "changed\n"
         assert (h / "work" / "note.txt").read_text(encoding="utf-8") == "note\n"                          # its own stands as it was
-        assert [x.split()[0] for x in left] == ["out/CLAUDE.md", "x/.mcp.json"], left
 
 
 # ------------------------------------------------------------------ what it can reach
@@ -214,7 +243,7 @@ def test_no_more_at_once_than_allowed_and_none_in_a_pause():
 def test_commands_are_refused_where_nothing_keeps_them_in():
     from body import sandbox, side
     with _life(AGENT_ENGINE="claude_code") as (_d, _h, state, cfg, _server), mock.patch.object(side, "_keeper", _asleep()):
-        for found, engine, says in (("", "claude_code", "could keep its commands in"), ("docker", "codex", "no commands on")):
+        for found, engine, says in (("", "claude_code", "could keep its commands in"), ("docker", "codex", "only through a shell"), ("docker", "grok", "no commands on")):
             from dataclasses import replace
             with mock.patch.object(sandbox, "found", lambda found=found: found):
                 try:
@@ -257,6 +286,270 @@ def test_one_that_is_gone_without_a_word_is_reported_and_old_ones_are_put_away()
         with mock.patch.object(side, "KEPT", timedelta(0)):
             side.settle(h, state)
         assert not side.rows(state) and [r["id"] for r in side.rows(state, old=True)] == [row["id"]]
+
+
+def test_stop_in_the_breath_that_gave_it_out_is_no_crash():
+    from test_body import _fake_body, _FakeTg
+    from body import procs, side
+    with _life():
+        b = _fake_body()
+        b.channels, b.busy = _FakeTg(), ("drive", "x")
+        with mock.patch.object(side, "_keeper", _asleep()):
+            row = side.begin(b.cfg, "work", "Count the words of the long book.")
+
+        def ends(pid):                                      # the breath goes, and with it all that it has started
+            _asleep.all[0].kill()
+            b.busy = None
+        real = procs.end_tree
+        with mock.patch.object(procs, "recorded", lambda: 999999), mock.patch.object(procs, "end_tree", lambda pid: ends(pid) if pid == 999999 else real(pid)):
+            b.halt("")
+        _over()
+        assert row["id"] in b.channels.sent[-1] and side.settle(b.cfg.home, b.cfg.state_dir) == [] and not _wakes(b.cfg.state_dir)
+        assert side.rows(b.cfg.state_dir)[-1]["why"] == "stopped by Operator"
+
+
+def test_whatever_breaks_off_is_told_once_and_nothing_stays_behind():
+    from body import procs, scheduler, side, store
+    from body.side import _file
+    with _life() as (_d, h, state, cfg, _server):
+        # somebody asked for a second look, and everything stopped while they waited
+        with mock.patch.object(side, "_keeper", _asleep(0)):
+            look = side.begin(cfg, "look", "Is the sum right?", tell=False)
+        _over()
+        with store.changing(_file(state, look["id"]), {}) as r:
+            r["by"] = 999999
+        assert side.settle(h, state) == [look["id"]] and len(_wakes(state)) == 1 and not Path(look["room"]).exists()
+        # it stopped while the files were being copied
+        with mock.patch.object(side, "_fill", mock.Mock(side_effect=side.Cant("held"))), mock.patch.object(Path, "unlink", lambda *a, **k: None), mock.patch.object(side.shutil, "rmtree", lambda *a, **k: None):
+            try:
+                side.begin(cfg, "work", "Count the words of the long book.")
+            except side.Cant:
+                pass
+        half = next(r for r in side.rows(state) if r["id"] != look["id"])
+        assert side.settle(h, state) == []                                                               # whoever asks is still at it
+        with store.changing(_file(state, half["id"]), {}) as r:
+            r["by"] = 999999
+        assert side.settle(h, state) == [half["id"]] and len(_wakes(state)) == 2 and not Path(half["room"]).exists()
+        # the wake-up could not be written at that moment; and one that can't be settled holds up no other
+        with mock.patch.object(side, "_keeper", _asleep(0)):
+            jobs = [side.begin(cfg, "work", f"Count the words of book {n}.") for n in (1, 2)]
+        _over()
+        real = side._end
+        with mock.patch.object(side, "_end", lambda *a, **k: (_ for _ in ()).throw(OSError("held")) if a[2] == jobs[0]["id"] else real(*a, **k)), \
+                mock.patch.object(scheduler, "set_wake", mock.Mock(side_effect=OSError("held"))):
+            side.settle(h, state)
+        assert len(_wakes(state)) == 2 and [next(r["state"] for r in side.rows(state) if r["id"] == j["id"]) for j in jobs] == ["running", "broke"]
+        side.settle(h, state)
+        side.settle(h, state)
+        assert len(_wakes(state)) == 4 and not any(Path(j["room"]).exists() for j in jobs)
+        # it has ended, and its keeper is about to say so: that is not for anybody else to say as well
+        with mock.patch.object(side, "_keeper", _asleep()), mock.patch.object(side, "_tell"):
+            row = side.begin(cfg, "work", "Count the words of the short book.")
+            side._end(h, state, row["id"], {"said": "12"})
+        side.settle(h, state)
+        assert len(_wakes(state)) == 4
+        _over()
+        side.settle(h, state)
+        side.settle(h, state)
+        assert len(_wakes(state)) == 5
+        # the keeper alone was ended: the session that it kept goes too
+        with mock.patch.object(side, "_keeper", _asleep(0)):
+            row = side.begin(cfg, "work", "Count the words of the last book.")
+        _over()
+        alone = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        side._note_session(state, row["id"], alone.pid)
+        side.settle(h, state)
+        assert alone.wait(timeout=20) is not None and not procs.running(alone.pid)
+
+
+def test_what_is_too_much_to_bring_back_waits_where_it_is():
+    from body import side
+    with _life() as (_d, h, state, cfg, _server), mock.patch.object(side, "ONE", 50):
+        with mock.patch.object(side, "_keeper", _asleep(0)):
+            row = side.begin(cfg, "work", "Draw a large picture.")
+        (big := Path(row["room"]) / "home" / "big.bin").write_bytes(b"x" * 90)
+        _over()
+        side.settle(h, state)
+        said = (h / side.BACK / row["id"] / "REPORT.md").read_text(encoding="utf-8")
+        assert big.exists() and "big.bin" in said and str(big.parent) in said and "1 more did not come back" in _wakes(state)[0]["note"]
+        side.settle(h, state)
+        assert big.exists()
+        with mock.patch.object(side, "KEPT", timedelta(0)):
+            side.settle(h, state)
+        assert not big.exists() and not side.rows(state)
+
+
+def test_a_second_look_that_nobody_waits_for_any_more_is_told_of():
+    from body import side, store
+    with _life() as (_d, h, state, cfg, _server):
+        for gone in (False, True):
+            with mock.patch.object(side, "_keeper", _asleep()):
+                row = side.begin(cfg, "look", f"Is the sum right, {gone}?", tell=False)
+            if gone:
+                with store.changing(side._file(state, row["id"]), {}) as r:
+                    r["by"] = 999999
+            side._end(h, state, row["id"], {"said": "It is."})
+            _over()
+            assert len(_wakes(state)) == int(gone)
+        assert "is done" in _wakes(state)[0]["note"]
+
+
+def test_on_direct_a_key_that_the_tools_do_not_have_is_missed_at_once():
+    from dataclasses import replace
+    from body import side
+    env = {"AGENT_ENGINE": "direct", "AGENT_API_PROVIDER": "anthropic", "AGENT_SELF_MODEL": "x", "AGENT_API_KEY": "", "ANTHROPIC_API_KEY": "", "AGENT_KEYS_FILE": ""}
+    with _life(**env) as (_d, _h, state, cfg, _server), mock.patch.object(side, "_keeper", _asleep(0)):
+        try:
+            side.begin(replace(cfg, engine="direct", self_model="x"), "work", "Count the words of the long book.")
+            raise AssertionError("it began")
+        except side.Cant as e:
+            assert "no key" in str(e) and "kept from your tools" in str(e), e
+        assert not side.rows(state)
+        os.environ["AGENT_API_KEY"] = "k"
+        side.begin(replace(cfg, engine="direct", self_model="x"), "work", "Count the words of the long book.")
+    _over()
+
+
+def test_the_tokens_of_two_that_end_at_once_are_both_counted():
+    import threading
+    from body import orders
+    from body.state import State
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        with State(Path(tmp)) as db:
+            orders.note_clerk(db, "2027-01-01", {"input_tokens": 9})
+            orders.note_clerk(db, "2027-01-02", {"input_tokens": 1})
+            assert db.get("clerks") == "2027-01-02 1"
+
+        def ends():
+            with State(Path(tmp)) as db:
+                for _ in range(20):
+                    orders.note_clerk(db, "2027-01-02", {"input_tokens": 1})
+        both = [threading.Thread(target=ends) for _ in range(3)]
+        for t in both:
+            t.start()
+        for t in both:
+            t.join()
+        with State(Path(tmp)) as db:
+            assert db.get("clerks") == "2027-01-02 61" and orders.spent(db, "2027-01-02") == 61
+
+
+def test_a_room_that_is_gone_is_said_to_be_gone():
+    import shutil
+    from body import side
+    with _life() as (_d, h, state, cfg, _server):
+        with mock.patch.object(side, "_keeper", _asleep(0)):
+            row = side.begin(cfg, "work", "Draw a large picture.")
+        _over()
+        shutil.rmtree(row["room"])
+        side.settle(h, state)
+        assert "Its folder is gone" in (h / side.BACK / row["id"] / "REPORT.md").read_text(encoding="utf-8") and "Its folder is gone" in _wakes(state)[0]["note"]
+
+
+def test_odd_names_and_half_characters_hold_nothing_up():
+    from body import side
+    with _life() as (_d, h, state, cfg, _server):
+        with mock.patch.object(side, "_keeper", _asleep(0)):
+            row = side.begin(cfg, "work", "Unpack the old archive.")
+        room = Path(row["room"]) / "home"
+        try:
+            (room / "k\udce4se.txt").write_text("x", encoding="utf-8")
+            (room / "a\nb.txt").write_text("x", encoding="utf-8")
+        except OSError:                                     # Windows and the Mac have no such names
+            pass
+        (room / "plain.txt").write_text("x", encoding="utf-8")
+        _over()
+        side._end(h, state, row["id"], {"said": "done \ud83d" + "x" * 70_000})
+        got, report = side.rows(state)[-1], (h / side.BACK / row["id"] / "REPORT.md").read_text(encoding="utf-8")
+        assert got["state"] == "done" and "plain.txt" in got["came"] and len(_wakes(state)) == 1 and "x" * 70_000 in report and "more characters are in its report" in got["said"]
+        assert all((h / side.BACK / row["id"] / c.split(" (")[0]).is_file() for c in got["came"])
+
+
+def test_what_does_not_come_back_is_named():
+    from body import side, store
+    with _life() as (d, _h, _state, _cfg, _server):
+        room, to = d / "r" / "home", d / "to"
+        for n in (".git/HEAD", "venv/bin/x", "a/__pycache__/x.pyc", ".mcp.json", ".claude/settings.json"):
+            (room / n).parent.mkdir(parents=True, exist_ok=True)
+            (room / n).write_text(n, encoding="utf-8")
+        (d / "r" / "state").mkdir()
+        own = side._installed(room)
+        store.write_json(d / "r" / "state" / "installed.json", {n: own[n] for n in (".mcp.json", ".claude/settings.json")})
+        (room / ".mcp.json").write_text("another", encoding="utf-8")
+        link(room / "away", d / "home")
+        came, left = side._bring_back(room, {}, to)
+        assert came == ["mcp.json.txt (it was .mcp.json)"], (came, left)
+        assert sorted(x.split(" (")[0] for x in left) == [".git/", "away", "venv/"], left
+
+
+def test_a_command_that_prints_without_end_fills_nothing():
+    from body import sandbox
+    with tempfile.TemporaryDirectory() as tmp:
+        (room := Path(tmp) / "room").mkdir()
+        loud = "import sys\nprint('first')\nfor n in range(300): sys.stdout.write('y' * 100_000)\nprint('last')"
+        with mock.patch.object(sandbox, "line", lambda *a: [sys.executable, "-c", loud]):
+            code, said = sandbox.run(room, "", 60, "docker")
+        assert code == 0 and said.startswith("first") and said.rstrip().endswith("last") and len(said) < 21_000 and "left out" in said
+        with mock.patch.object(sandbox, "line", lambda *a: [sys.executable, "-c", "print('ä' * 30_000)"]):
+            said = sandbox.run(room, "", 60, "docker")[1]
+        assert "left out" in said and "\ufffd" not in said or WINDOWS
+
+
+def test_what_a_command_leaves_running_on_a_mac_ends_with_it():
+    """There the system doesn't see to it. The way it is done works on any Unix, so it is tried on each."""
+    from body import procs, sandbox
+    if WINDOWS:
+        raise SkipTest("no groups of processes")
+    with tempfile.TemporaryDirectory() as tmp:
+        (room := Path(tmp) / "room").mkdir()
+        with mock.patch.object(sandbox, "line", lambda _k, _f, command, *_: ["/bin/sh", "-c", command]):
+            code, said = sandbox.run(room, "sleep 60 & echo $!", 20, "sandbox-exec")
+        assert code == 0
+        _until(lambda: not procs.running(int(said)), 10)
+        assert not list(Path(tmp).glob("*.group"))
+        # and when whoever ran it was ended meanwhile
+        p = subprocess.Popen(["/bin/sh", "-c", "sleep 60 & echo $!"], stdout=subprocess.PIPE, text=True, start_new_session=True)
+        child, born = int(p.stdout.readline()), procs.created(p.pid) or 0
+        p.stdout.close()
+        p.wait()
+        (Path(tmp) / f"{p.pid}.group").write_text(str(born), encoding="utf-8")
+        sandbox.clear("sandbox-exec", room)
+        _until(lambda: not procs.running(child), 10)
+
+
+def test_a_container_ends_with_the_job():
+    from body import sandbox
+    with tempfile.TemporaryDirectory() as tmp:
+        asked = []
+
+        def docker(args, **_kw):
+            asked.append(args[1:])
+            return subprocess.CompletedProcess(args, 0, "abc def\n", "")
+        with mock.patch.object(sandbox.subprocess, "run", docker):
+            sandbox.clear("bubblewrap", Path(tmp))
+            assert asked == []
+            sandbox.clear("docker", Path(tmp))
+        line = sandbox.line("docker", Path(tmp), "true")
+        assert asked[0][:3] == ["ps", "-q", "--filter"] and asked[0][3] == f"label={line[line.index('--label') + 1]}" and asked[1] == ["kill", "abc", "def"]
+
+
+def test_a_command_ends_when_the_session_is_gone():
+    """The tool server looks after those it runs for: they can't tell it any more."""
+    script = ("import subprocess, sys, threading, time; sys.path.insert(0, sys.argv[1]); from unittest import mock; from body import room_tools as r, sandbox\n"
+              "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); print(p.pid, flush=True)\n"
+              "with mock.patch.object(sandbox, 'found', lambda: ''): r._with_the_session(int(sys.argv[2]))")
+    from body import procs
+    outer = subprocess.Popen([sys.executable, "-c", "import os, subprocess, sys; print(os.getpid(), flush=True); subprocess.run([sys.executable, '-c', sys.argv[1], sys.argv[2], str(os.getpid())])",
+                              script, str(RUNTIME)], stdout=subprocess.PIPE, text=True)
+    session, child = (int(outer.stdout.readline()) for _ in range(2))               # its own number: in a venv on Windows a launcher stands before it
+    try:
+        assert procs.running(child)
+        os.kill(session, signal.SIGTERM)
+        _until(lambda: not procs.running(child), 20)
+    finally:
+        for pid in (child, outer.pid):
+            procs.end_tree(pid)
+        outer.stdout.close()
+        outer.wait()
 
 
 # ------------------------------------------------------------------ the sandbox

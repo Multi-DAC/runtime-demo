@@ -51,4 +51,9 @@ Open an issue or write to whoever asked you. Include:
 python scripts/autostart.py remove
 ```
 
-Then delete the agent's folder and this one. What remains is your backup folder and the session records of the model's program (for Claude Code, in `~/.claude/projects`).
+Then delete:
+
+- the agent's folder, and this one (the state folder is in it, unless you put it elsewhere)
+- the keys: this agent's file in `~/.agent-keys/`, or the whole folder if it was your only agent. Revoke bot tokens where you made them
+
+What remains is your backup folder and the session records of the model's program (for Claude Code, in `~/.claude/projects`).

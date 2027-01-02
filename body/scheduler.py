@@ -18,7 +18,7 @@ import logging
 import re
 import sqlite3
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import parts, paths
@@ -30,6 +30,7 @@ from .store import Kept, changing, held, read_json, write_json
 log = logging.getLogger("body.scheduler")
 AT = re.compile(r"([01]?\d|2[0-3]):[0-5]\d")
 KINDS = ("self", "housekeeping", "script")
+LOOKS_BACK = 31          # days: a drive that was missed before that is not told any more
 RETRY_AFTER = (5, 20)     # minutes before a wake whose breath failed is tried again; after the last it is given up
 
 
@@ -98,6 +99,19 @@ class Drive:
             dom=int(d["dom"]) if d.get("dom") else None,
             needs_model=bool(d.get("needs_model", kind != "script")), part=d.get("part"), gate=d.get("if"),
         )
+
+
+def _days(first: date, last: date) -> list[date]:
+    return [first + timedelta(days=n) for n in range((last - first).days + 1)]
+
+
+def _when(days: list[date], today: date) -> str:
+    """Put before the hours of a drive that was missed; nothing if that was only today."""
+    if days == [today]:
+        return ""
+    if len(days) == 1:
+        return f"on {days[0]:%m-%d}, "
+    return f"on {len(days)} days from {days[0]:%m-%d} to {days[-1]:%m-%d}, "
 
 
 class Scheduler:
@@ -193,7 +207,9 @@ class Scheduler:
         today = now.date()
         out: list[Drive] = []
         zero = paths.get("AGENT_DAY_ZERO", "")
+        missed: dict[str, list[tuple[date, str]]] = {}
         with State(self.state_dir) as db:
+            looked = self._looked(db, now)
             snooze = db.get("snooze_until")
             snoozed = held or bool(snooze and snooze > now.isoformat())
             rest = db.get("rest_until")
@@ -201,13 +217,13 @@ class Scheduler:
             for d in self.drives:
                 if d.part and not parts.on(d.part):
                     continue
-                # yesterday first: its late drives come before today's, and only a window that ran past
-                # midnight is still open (a closed one was recorded as missed yesterday)
-                for day in (today - timedelta(days=1), today):
+                # Earlier days first: their late drives come before today's. A window that had closed by the last look was settled
+                # then; one that closed since, while the computer was off, is missed and has not been said yet.
+                for day in _days(min(looked.date(), today) - timedelta(days=1), today):
                     hh, mm = map(int, d.at.split(":"))
                     start = datetime.combine(day, datetime.min.time()).replace(hour=hh, minute=mm)
                     end = start + timedelta(minutes=d.window_min)
-                    if day < today and end.date() <= day or day.isoformat() < zero:
+                    if day < today and end < looked or day.isoformat() < zero:
                         continue
                     if day.weekday() not in d.days or (d.dom and day.day != d.dom) or db.fired(d.name, day.isoformat()):
                         continue
@@ -220,7 +236,7 @@ class Scheduler:
                         key = replace(d, day=day.isoformat()).key
                         why = self.owed.get(key).get("why")
                         if day.isoformat() > zero:             # on its first day the agent was not there yet
-                            self.missed.append(f"{d.name}, whose time was {d.at} to {end:%H:%M}{f' (its breath broke off: {why})' if why else ''}")
+                            missed.setdefault(d.name, []).append((day, f"{d.at} to {end:%H:%M}{f' (its breath broke off: {why})' if why else ''}"))
                         self.owed.over([key])
                         log.info("drive %s missed %s (window closed)", d.name, "today" if day == today else day.isoformat())
                         continue
@@ -232,9 +248,21 @@ class Scheduler:
                     if self.owed.waits(d.key, now):
                         continue
                     out.append(replace(d, prompt=" ".join(filter(None, (d.prompt, self.owed.note([d.key]))))))
+            for name, days in missed.items():
+                self.missed.append(f"{name}, whose time was {_when([day for day, _ in days], today)}{days[-1][1]}")
+            if now.isoformat(timespec="minutes") != looked.isoformat(timespec="minutes"):
+                db.set("drives_looked", now.isoformat(timespec="seconds"))
             if not snoozed:
                 out.extend(self._due_wakeups(now))
         return out
+
+    @staticmethod
+    def _looked(db: State, now: datetime) -> datetime:
+        """When the drives were last looked through. Where that isn't known, nothing is said of the days before."""
+        try:
+            return max(datetime.fromisoformat(db.get("drives_looked") or ""), now - timedelta(days=LOOKS_BACK))
+        except ValueError:
+            return datetime.combine(now.date(), datetime.min.time())
 
     def _due_wakeups(self, now: datetime) -> list[Drive]:
         """Breaths Agent scheduled for itself. Consumed as they come due. A wake_me fires at its time;

@@ -204,7 +204,7 @@ def packages(ask: Asker) -> None:
         else:
             done.write_text("\n".join(sorted(had | {"models:1"})) + "\n")
     if "recall" in want and os.name == "nt" and shutil.which("nvidia-smi"):
-        print("HINT  To search on your NVIDIA card, put its build of PyTorch in by hand (README, \"Searching memory by meaning\").")
+        print("HINT  To search on your NVIDIA card, put its build of PyTorch in by hand (README, \"Search by meaning\").")
 
 
 def _part_of(had: set[str], part: str) -> bool:

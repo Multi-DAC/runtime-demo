@@ -25,6 +25,8 @@
 
 runtime-demo keeps one agent running on your own computer, day after day. It answers your messages, does scheduled work, remembers what matters, and recovers by itself after a crash or reboot. The agent is a folder of plain files. The model is a setting.
 
+It is written for seven [engines](#engines). Two have passed a live check so far: Claude Code and Google's Antigravity CLI.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/page-dark.png">
@@ -37,7 +39,7 @@ runtime-demo keeps one agent running on your own computer, day after day. It ans
 
 <table>
 <tr><td width="27%"><b>One agent, any model</b></td><td>Identity, memory, rules and promises are files, so they survive a model change. The outgoing model picks samples of the agent's voice and writes the next one a letter.</td></tr>
-<tr><td width="27%"><b>Memory you can check</b></td><td>Hybrid search with a reranker. Every memory names its source, quotes of you are verified against what you wrote, and corrections supersede instead of overwriting.</td></tr>
+<tr><td width="27%"><b>Memory you can check</b></td><td>Keyword search out of the box, search by meaning with a reranker as an option. Every memory names its source, quotes of you are verified against what you wrote, and corrections supersede instead of overwriting.</td></tr>
 <tr><td width="27%"><b>Unprompted recall</b></td><td>Relevant memories arrive with your message, before the agent knows it should look.</td></tr>
 <tr><td width="27%"><b>Habits become skills</b></td><td>Work that took three tries is kept as a <a href="https://agentskills.io">skill</a>. A weekly job mines the last month for more.</td></tr>
 <tr><td width="27%"><b>Long work</b></td><td>Projects keep their decisions and failed attempts for weeks. Side jobs run in a separate, closed-off session while the agent keeps answering you.</td></tr>
@@ -98,7 +100,7 @@ python scripts/import_memory.py     # Import from ChatGPT, Claude or a folder of
 python scripts/erase.py "words"     # Remove words for good (--history: from git too)
 ```
 
-From any chat: `/stop`, `/pause`, `/go`, `/status`. They work without the model.
+From any chat: `/stop`, `/pause`, `/go`, `/status`, and `/show <id>` for every line a proposal would change. They work without the model.
 
 ## How it fits together
 
@@ -121,7 +123,7 @@ More in [DESIGN.md](DESIGN.md).
 ## By the numbers
 
 <table>
-<tr><td width="27%"><b>6,896 runs on 117 of 118 days</b></td><td>The first agent on this design, across five Claude models, since September 2026. A second has run on Gemini since November.</td></tr>
+<tr><td width="27%"><b>6,896 runs on 117 of 118 days</b></td><td>The first agent on this design, across five Claude models, since September 2026. A second has run on Gemini since November. Both run their own version of the design, not this repository.</td></tr>
 <tr><td width="27%"><b>1 session a day</b></td><td>Down from 35 to 79 cold starts, each reloading 25,000 to 35,000 tokens.</td></tr>
 <tr><td width="27%"><b>43 of 45 kept</b></td><td>Rules, memories, skills and promises that survived a switch from Opus 5.6 to Haiku 5.5.</td></tr>
 <tr><td width="27%"><b>532 tests on 3 systems</b></td><td>No model and no network needed.</td></tr>
@@ -141,6 +143,9 @@ More in [DESIGN.md](DESIGN.md).
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/switch-dark.svg">
   <img src="docs/assets/switch-light.svg" alt="Kept after switching from Opus 5.6 to Haiku 5.5: Opus on a retake 98%, Haiku 96%, Haiku with aids off 64%." width="100%">
 </picture>
+
+- **Recall:** a default install searches by keywords, the 51.1%. The 74.3% needs the [optional models](#search-by-meaning) and, in practice, a graphics card.
+- **Unasked:** one sentence in the prompt (`look_first`) does most of it. Bringing memories along by itself showed no clear extra gain.
 
 Most samples are small, and the last two charts come from invented agents. Sizes, intervals and limits are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
@@ -181,7 +186,9 @@ Most samples are small, and the last two charts come from invented agents. Sizes
 
 Pre-release. About a third of the code, most of the core included, runs the first agent every day. Setup, the web page, direct API access, backups, skills and the exam are newer, with tests and short live runs behind them. On macOS only the test suite has run so far.
 
-Search by meaning is optional: it adds 1 to 5 GB of PyTorch and 2.4 GB of models, and wants a graphics card. On Windows with an NVIDIA card, install the GPU build yourself:
+### Search by meaning
+
+Optional. It adds 1 to 5 GB of PyTorch and 2.4 GB of models, and wants a graphics card. On Windows with an NVIDIA card, install the GPU build yourself:
 
 ```powershell
 .venv\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cu130

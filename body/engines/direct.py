@@ -38,7 +38,7 @@ class Direct(Engine):
     name = "direct"
     cli = "the standalone engine"
     mind = _Set(lambda p: p.title, "a model's API")
-    can = Can(clerk_servers=True, checked="")
+    can = Can(clerk_servers=True, clerk_web="read pages of", checked="")
     minds: dict[str, str] = {}                 # which there are depends on the provider: AGENT_SELF_MODEL has to be set
 
     # the loop says itself what kind of failure it was, and begins with it

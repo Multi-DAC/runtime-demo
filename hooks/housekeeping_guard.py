@@ -30,6 +30,7 @@ ALLOWED = [
 ]
 READERS = {"read_file", "view_file", "list_dir", "find_by_name", "grep_search", "finish", "wait", "wait_5_seconds",       # agy
            "Read", "Glob", "Grep", "LS", "TodoWrite", "StructuredOutput",                          # Claude Code, the Copilot CLI, direct
+           "ToolSearch",                                                                           # fetches the description of a tool; the call to that tool comes here too
            "grep", "todo_write", "glob", "list_directory"}                                         # Grok Build, Qwen Code
 
 
@@ -51,8 +52,8 @@ def reason(call: wire.Call) -> str | None:
             from body.side import orders_for_a_cli
             if bad := [p for p in call.paths if orders_for_a_cli(Path(p))]:
                 return f"{', '.join(bad)} is a name under which a CLI would take it for its orders; give it another"
-    elif call.tool in WEB and "web" in ROOM:
-        return None
+    elif "web" in ROOM and (call.tool in WEB or call.tool in ("Agent", "Task") and call.args.get("subagent_type") == "web-fetch"):
+        return None                                       # the second: Claude Code may offer no tool for pages but a helper of that name. What it calls comes here too
     elif call.tool not in READERS:
         return f"no {call.tool} in a clerical session"
     elif call.kind in ("read", "list"):

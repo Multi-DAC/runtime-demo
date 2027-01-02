@@ -77,7 +77,9 @@ Only you can erase words, with `scripts/erase.py` or on the page. `memory/item-q
 | `newer PATH :: 2d` | The file, or the newest in the folder, is at most that old (`h` for hours) |
 | `run tools/checks/x.py` | The agent's own script exits with 0. 1 means the memory no longer holds |
 
-Checks run every morning and when a memory is shown. They only read, except what the agent's own script does. A check that can't be made proves nothing. A failed one marks the memory; only a correction changes it.
+Checks run every morning and when a memory is shown, and each answer says what was checked. They only read, except what the agent's own script does. A check that can't be made proves nothing. A failed one marks the memory; only a correction changes it.
+
+A check proves only what it looks for. "We don't buy spelt any more" still passes `has list.md :: spelt` if the list says "no more spelt". The morning round takes a minute at most, and what it didn't get to comes first the next day.
 
 ## Project
 
@@ -90,7 +92,7 @@ Next: Press the foot of each bowl, then fire eight.
 - 2026-12-14 18:20: Half the speed, 75 degrees an hour: three of eight cracked.
 ```
 
-Entries are added and never rewritten. The sections are `Decided`, `Tried, and did not work`, `Open questions` and `Done`; your own sections are left alone. A session opens with the newest entries of each project touched in the last 30 days.
+Entries are added and never rewritten. The sections are `Decided`, `Tried, and did not work`, `Open questions` and `Done`. Earlier next steps move to `What was next before`, and a finished project ends with `Closed`. Your own sections are left alone. A session opens with the newest entries of each project touched in the last 30 days.
 
 ## Outcome
 
@@ -100,7 +102,7 @@ Entries are added and never rewritten. The sections are `Decided`, `Tried, and d
  "came": "wrong", "happened": "Water came in by the chimney", "settled": "2027-03-01T09:10"}
 ```
 
-`sure` is a percentage from 50 to 100. `came` is `right`, `partly`, `wrong` or `never known`, and missing until then.
+`sure` is a percentage from 50 to 100. `came` is `right`, `partly`, `wrong` or `never known`, and missing until then. If the agent changes its verdict, the earlier one stays under `before`.
 
 ## Voice samples: `identity/voice.md`
 

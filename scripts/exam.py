@@ -247,8 +247,9 @@ def run(cfg, a) -> int:
     # after a change, the paper that the one before it sat is worth keeping, however old it is
     old = exam.named(a.old, cfg.engine) if a.old else was if paper and was != here and new == here and not a.paper else here
     fresh = bool(paper) and was == old and not a.new and (old != here or datetime.now() - datetime.fromisoformat(paper["made"]) < timedelta(days=exam.GOOD_FOR_DAYS))
-    if a.mistakes:
-        new, fresh = old, False
+    if a.mistakes:                                          # about the model in use, whoever sat the last paper
+        new = old = exam.named(a.to, cfg.engine) if a.to else here
+        fresh = False
     elif not a.mended and not a.paper and new == old and not fresh:
         raise Cant("say with --to which model is to be tested; with no paper from before, there is nothing to compare the one in use with")
     if a.mended and not last.get("got"):

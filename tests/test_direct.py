@@ -116,6 +116,25 @@ def test_a_picture_is_shown_to_a_mind_that_can_see():
             assert not _pictures(s.fake.asked[-1]) and "can't see any" in json.dumps(s.fake.asked[-1])
 
 
+def test_a_search_follows_no_link_out_of_its_folder():
+    from here import link
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp).resolve()
+        for n, text in (("room/a.txt", "the harbour\n"), ("else/key.txt", "the secret harbour\n")):
+            (d / n).parent.mkdir(exist_ok=True)
+            (d / n).write_text(text, encoding="utf-8")
+        link(d / "room" / "away", d / "else")
+        try:
+            (d / "room" / "x").symlink_to(d / "else" / "key.txt")
+            (d / "room" / "again").symlink_to(d / "room" / "a.txt")
+        except OSError:                                     # Windows lets not everybody make one
+            pass
+        t = Tools(d / "room", d / "room", dict(os.environ))
+        said = t.call("Grep", {"pattern": "harbour", "path": str(d / "room")})
+        assert "a.txt:1:the harbour" in said and "secret" not in said
+        assert "key" not in t.call("Glob", {"pattern": "**/*"})
+
+
 def test_a_helper_looks_and_answers_and_can_do_nothing_else():
     ask = {"calls": [("Helper", {"question": "What is the word in memory/long.txt?"})]}
     for provider, more in BOTH:

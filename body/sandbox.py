@@ -12,12 +12,17 @@ Nothing of this is installed by the runtime. Where nothing is found there are no
 them, or "none"; left empty, the first that works is taken."""
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import uuid
+from collections.abc import Callable
+from contextlib import suppress
 from functools import cache
 from pathlib import Path
 
@@ -38,6 +43,8 @@ PROFILE = """(version 1)
 (allow sysctl-read)
 (allow file-read* (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/opt/homebrew") (subpath "/Library/Developer") (subpath "/Library/Frameworks/Python.framework")
     (subpath "/Applications/Xcode.app") (subpath "/private/var/select") (subpath "/private/var/db/xcode_select_link") (literal "/"))
+(deny file-read* (subpath "/opt/homebrew/var") (subpath "/opt/homebrew/etc") (subpath "/usr/local/var") (subpath "/usr/local/etc"))
+(allow file-read* (regex #"^(/opt/homebrew|/usr/local)/etc/(openssl|ca-certificates)"))
 (allow file-read-metadata)
 (allow file-read* file-write* (subpath (param "ROOM")))
 (allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
@@ -65,6 +72,54 @@ def _in_wsl(folder: Path) -> str:
     return f"/mnt/{text[0].lower()}{text[2:].replace(os.sep, '/')}" if re.match(r"[A-Za-z]:\\", text) else text
 
 
+def _mark(folder: Path) -> str:
+    return f"agent-room={hashlib.sha256(str(folder.resolve()).encode()).hexdigest()[:16]}"
+
+
+def clear(kind: str, folder: Path) -> None:
+    """End what still runs for this folder and is no child of whoever asked for it: a container, and on a Mac what a command has left running."""
+    for note in folder.parent.glob("*.group") if kind == "sandbox-exec" else ():
+        with suppress(OSError, ValueError):
+            _end_group(int(note.stem), int(note.read_text(encoding="utf-8")))
+    if kind not in ("docker", "podman"):
+        return
+    how = {"capture_output": True, "text": True, "stdin": subprocess.DEVNULL, "timeout": TRY_S, **QUIET}
+    try:
+        if ids := subprocess.run([which(kind) or kind, "ps", "-q", "--filter", f"label={_mark(folder)}"], **how).stdout.split():
+            subprocess.run([which(kind) or kind, "kill", *ids], **how)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _end_group(pid: int, born: int) -> None:
+    """All that this process has started and that has not gone its own way, also when it has ended itself. Not if the number is somebody else's by now."""
+    if procs.created(pid) in (None, born):
+        with suppress(OSError):
+            os.killpg(pid, signal.SIGKILL)
+
+
+def _listen(out) -> tuple[threading.Thread, Callable[[], str]]:
+    """Take in what a command prints, and keep only its beginning and its end: what comes out of the walls must not fill this computer."""
+    head, tail, seen, half = bytearray(), bytearray(), [0], SAYS * 2
+
+    def take() -> None:
+        while part := out.read1(65536):
+            seen[0] += len(part)
+            fits = half - len(head)
+            head.extend(part[:fits])
+            tail.extend(part[fits:])
+            del tail[:-half]
+
+    def said() -> str:
+        if (more := seen[0] - len(head) - len(tail)) <= 0:
+            text = bytes(head + tail).decode("utf-8", "replace")
+            return text if len(text) <= SAYS else f"{text[:SAYS // 2]}\n… ({len(text) - SAYS} characters left out)\n{text[-SAYS // 2:]}"
+        first, last = (bytes(x).decode("utf-8", "replace") for x in (head, tail))
+        return f"{first[:SAYS // 2]}\n… (more than {more:,} characters left out)\n{last[-SAYS // 2:]}"
+    (t := threading.Thread(target=take, name="room-out", daemon=True)).start()
+    return t, said
+
+
 def line(kind: str, folder: Path, command: str, name: str = "") -> list[str]:
     """The command line that runs `command` in `folder` and keeps it there."""
     if kind == "bubblewrap":
@@ -74,7 +129,7 @@ def line(kind: str, folder: Path, command: str, name: str = "") -> list[str]:
     if kind == "sandbox-exec":
         return ["/usr/bin/sandbox-exec", "-D", f"ROOM={os.path.realpath(folder)}", "-p", PROFILE, "/bin/sh", "-c", command]
     who = ["--user", f"{os.getuid()}:{os.getgid()}"] if not WINDOWS and kind == "docker" else []
-    return [which(kind) or kind, "run", "--rm", "--pull", "never", "--name", name or f"room-{uuid.uuid4().hex[:12]}", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+    return [which(kind) or kind, "run", "--rm", "--pull", "never", "--name", name or f"room-{uuid.uuid4().hex[:12]}", "--label", _mark(folder), "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--read-only", "--tmpfs", "/tmp", "--memory", "4g", "--pids-limit", "512", *who, "-e", "HOME=/tmp", "-v", f"{folder}:/work", "-w", "/work",
             paths.ruled("AGENT_SANDBOX_IMAGE") or IMAGE, "/bin/sh", "-c", command]
 
@@ -111,19 +166,26 @@ def run(folder: Path, command: str, timeout: int, kind: str = "") -> tuple[int, 
     if not kind:
         raise OSError("there is nothing here that could keep a command in")
     name = f"room-{uuid.uuid4().hex[:12]}"
-    with tempfile.TemporaryFile() as out:
-        p = subprocess.Popen(line(kind, folder, command, name), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, cwd=str(folder),
-                             env={k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "DOCKER_HOST", "XDG_RUNTIME_DIR")}, **QUIET)
-        try:
-            code, late = p.wait(timeout=timeout), ""
-        except subprocess.TimeoutExpired:
-            procs.end_tree(p.pid)
-            if kind in ("docker", "podman"):              # what runs there is no child of ours
-                subprocess.run([which(kind) or kind, "kill", name], capture_output=True, stdin=subprocess.DEVNULL, timeout=TRY_S, **QUIET)
-            p.wait(timeout=TRY_S)
-            code, late = 124, f"\n(ended after {timeout} s)"
-        out.seek(0)
-        text = out.read().decode("utf-8", "replace")
-    if len(text) > SAYS:
-        text = f"{text[:SAYS // 2]}\n… ({len(text) - SAYS} characters left out)\n{text[-SAYS // 2:]}"
-    return code, text + late
+    grouped = kind == "sandbox-exec"                      # bubblewrap ends what is left of a command with it, and so does a container
+    p = subprocess.Popen(line(kind, folder, command, name), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(folder), start_new_session=grouped,
+                         env={k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "DOCKER_HOST", "XDG_RUNTIME_DIR")}, **QUIET)
+    listening, said = _listen(p.stdout)
+    born, note = procs.created(p.pid) or 0, folder.parent / f"{p.pid}.group"
+    if grouped:
+        note.write_text(str(born), encoding="utf-8")      # for clear(), should this process be ended meanwhile
+    try:
+        code, late = p.wait(timeout=timeout), ""
+    except subprocess.TimeoutExpired:
+        procs.end_tree(p.pid)
+        if kind in ("docker", "podman"):                  # what runs there is no child of ours
+            subprocess.run([which(kind) or kind, "kill", name], capture_output=True, stdin=subprocess.DEVNULL, timeout=TRY_S, **QUIET)
+        p.wait(timeout=TRY_S)
+        code, late = 124, f"\n(ended after {timeout} s)"
+    finally:
+        if grouped:
+            _end_group(p.pid, born)
+            note.unlink(missing_ok=True)
+    listening.join(5)
+    if not listening.is_alive():                          # else something holds on to it, and closing it would wait for that
+        p.stdout.close()
+    return code, said() + late

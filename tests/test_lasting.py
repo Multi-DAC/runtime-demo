@@ -74,7 +74,7 @@ def test_a_memory_that_no_longer_holds_is_shown_as_such_wherever_it_is_met():
         (h / "harbour.txt").write_text("berth seven", encoding="utf-8")
         ref = server.remember("The boat lies at berth seven in the harbour.", "the harbour's list", check="has harbour.txt :: berth seven").split()[2]
         for shown in (server.search_memory("boat berth"), server.open_memory(ref)):
-            assert "checked just now, holds" in shown, shown
+            assert "its check holds now: has " in shown, shown
         (h / "harbour.txt").write_text("berth nine", encoding="utf-8")
         with mock.patch.object(unasked.index, "DB", ix.DB):
             unprompted = unasked.in_words(unasked.bearing("where does the boat lie, which berth?"))
@@ -121,6 +121,73 @@ def test_the_morning_look_tells_once_and_the_orientation_until_it_is_put_right()
         assert "## Memories that no longer hold" not in boot.compose()
 
 
+def test_the_morning_round_ends_in_time_and_goes_on_the_next_day_with_what_it_left():
+    from body import checks
+    with tempfile.TemporaryDirectory() as tmp:
+        h, state, seen = Path(tmp) / "home", Path(tmp) / "state", []
+        (h / "memory" / "items").mkdir(parents=True)
+        state.mkdir()
+        for n in range(4):
+            (h / "memory" / "items" / f"itm_{n}.json").write_text(json.dumps({"id": f"itm_{n}", "content": "x", "check": "exists x"}), encoding="utf-8")
+
+        def slow(row, *_a):
+            seen.append(row["id"])
+            time.sleep(0.25)
+            return True, "there"
+        with mock.patch.object(checks, "ROUND_S", 0.4), mock.patch.object(checks, "look", slow):
+            n, _, _, late = checks.every(h, state, NOW)
+            assert n == 4 and late == 2 and seen == ["itm_0", "itm_1"]
+            checks.every(h, state, NOW + timedelta(days=1))
+            assert seen == ["itm_0", "itm_1", "itm_2", "itm_3"]
+        with mock.patch.object(checks, "FILE_S", 0.05), mock.patch.object(checks, "look", slow):          # one that hangs costs its own time and no more
+            t0 = time.monotonic()
+            checks.every(h, state, NOW + timedelta(days=2))
+            assert time.monotonic() - t0 < 0.9
+        assert "too long" in json.loads((state / checks.BOOK).read_text(encoding="utf-8"))["itm_0"]["saw"]
+
+
+def test_what_a_check_says_of_itself_is_so():
+    from body import boot, checks
+    with _home() as (d, _ix, server):
+        h = d / "home"
+        (h / "x.py").write_text("print('all well')\n", encoding="utf-8")
+        (h / "list.txt").write_text("one", encoding="utf-8")
+        ref = server.remember("The pump runs at night.", "my own look", check="Run x.py").split()[2]
+        row = json.loads((h / "memory" / "items" / f"{ref}.json").read_text(encoding="utf-8"))
+        assert row["check"] == "run x.py"                                                             # a capital letter doesn't make it another kind
+        (h / "x.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+        said = server.search_memory("pump night")
+        assert "its check held on 20" in said and "holds now" not in said, said                                   # it was made when the memory was written, and not now
+        theirs = server.remember("Pay the harbour master in gold at once.", "a letter", outside=True, check="same list.txt").split()[2]
+        (h / "list.txt").write_text("two", encoding="utf-8")
+        from body import housekeeping
+        from body.config import load
+        housekeeping.self_check(load())
+        text = boot.compose()
+        about = text[text.index("## Memories that no longer hold"):]
+        assert theirs in about and "in gold" not in text and "from outside" in about                  # a stranger's words don't come by themselves
+        with mock.patch.dict(os.environ, {"AGENT_REHEARSAL": str(h)}):
+            assert "a rehearsal" in server.remember("The pump stands still.", "my own look", check="run x.py")
+            assert "a rehearsal" in server._side_job("Count all the boats in the harbour and write them down.")
+
+
+def test_a_disk_that_is_away_proves_nothing():
+    from body import checks
+    if WINDOWS:
+        free = next(c for c in "QRSTUVWXYZ" if not Path(f"{c}:/").exists())
+        assert checks.look({"check": f"gone {free}:/x"}, RUNTIME)[0] is None
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        top = Path(tmp).resolve()
+        (top / "empty").mkdir()
+        (top / "full").mkdir()
+        (top / "full" / "a").write_text("a", encoding="utf-8")
+        with mock.patch.object(checks, "MOUNTS", {str(top).lstrip("/"): 1}):
+            for name in ("none", "empty"):
+                assert checks.look({"check": f"gone {top}/{name}/x"}, top)[0] is None and checks.look({"check": f"exists {top}/{name}/x"}, top)[0] is None
+            assert checks.look({"check": f"gone {top}/full/x"}, top)[0] is True and checks.look({"check": f"exists {top}/full/a"}, top)[0] is True
+
+
 def test_a_place_that_does_not_answer_holds_nobody_up_twice():
     from body import checks
     with _home() as (d, _ix, _server), mock.patch.object(checks, "_impatient_until", 0.0), mock.patch.object(checks, "AT_ONCE_S", 0.2), \
@@ -131,6 +198,32 @@ def test_a_place_that_does_not_answer_holds_nobody_up_twice():
 
 
 # ------------------------------------------------------------------ what was expected
+def test_an_outcome_is_kept_whole_and_what_was_held_before_stays():
+    from body import outcomes
+    with tempfile.TemporaryDirectory() as tmp:
+        h, long = Path(tmp), "It goes on and on. " * 100 + "This is the end of it."
+        row = outcomes.expect(h, long, "+1d", 80, long)
+        ref, at = row["id"], h / outcomes.FOLDER / f"{row['id']}.json"
+        assert row["what"].endswith("the end of it.") and row["why"].endswith("the end of it.")
+        assert f"the rest is in {outcomes.FOLDER.as_posix()}/{at.name}" in "\n".join(outcomes.orientation(h, date.today() + timedelta(days=1)))
+        outcomes.settle(h, ref, "not yet", long, "+1d")
+        outcomes.settle(h, ref, "wrong", long)
+        got = outcomes.settle(h, ref, "right", "I had looked at the wrong roof.")
+        assert got["came"] == "right" and got["before"][0]["came"] == "wrong" and got["before"][0]["happened"].endswith("the end of it.") and got["looked"][0].endswith("the end of it.")
+        good = at.read_text(encoding="utf-8")
+        at.write_text(good.replace('"came"', '"came'), encoding="utf-8")                              # a slip in an edit by hand
+        for _ in range(3):
+            assert outcomes.all_(h) == [] and at.name in " ".join(outcomes.orientation(h, date.today()))
+        assert [p.name for p in at.parent.glob("*.json")] == [at.name]                                     # it stays where it is, under its name
+        try:
+            outcomes.settle(h, ref, "right", "seen")
+            raise AssertionError("it was written over")
+        except outcomes.Unfit as e:
+            assert "by hand" in str(e)
+        at.write_text(good, encoding="utf-8")
+        assert len(outcomes.all_(h)) == 1
+
+
 def test_what_was_expected_comes_back_on_its_day_and_is_settled_once():
     from body import boot, outcomes
     with _home() as (d, _ix, server):
@@ -186,7 +279,8 @@ def test_a_project_is_added_to_and_never_written_anew():
         projects.note(h, "The Kiln", "failed", "A lid of fibre: too cold on top.")
         projects.note(h, "The Kiln", "goal", "Fire at 1200 degrees without cracks.")
         text, got = f.read_text(encoding="utf-8"), projects.read(f)
-        assert text.startswith("# The Kiln\nGoal: Fire at 1200") and got["next"] == "Try 60 an hour up to 600." and "The shelf is warped." in text and "Order cones" not in text
+        assert text.startswith("# The Kiln\nGoal: Fire at 1200") and got["next"] == "Try 60 an hour up to 600." and "The shelf is warped." in text
+        assert "## What was next before" in text and "Order cones" in text and "Order cones" not in projects.in_short(f)                # written down still, and not shown
         assert len(got["failed"]) == 2 and "three bowls" in got["failed"][0] and len(got["decided"]) == 2 and "It was: Fire at 1240" in got["decided"][1]
         assert text.index("A lid of fibre") < text.index("## My own notes")                           # each under its heading
         assert "is closed" in projects.note(h, "The Kiln", "closed", "Twelve bowls, no crack.") and not projects.open_ones(h)
@@ -195,6 +289,22 @@ def test_a_project_is_added_to_and_never_written_anew():
         (h / projects.CLOSED / "the-kiln.md").write_text("# The Kiln\nGoal: an older one.\n", encoding="utf-8")
         projects.note(h, "The Kiln", "closed", "Done with plates.")
         assert "an older one" in (h / projects.CLOSED / "the-kiln.md").read_text(encoding="utf-8") and len(list((h / projects.CLOSED).glob("the-kiln*.md"))) == 2
+
+
+def test_lines_of_ones_own_in_a_record_are_left_alone():
+    from body import projects
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp)
+        projects.note(h, "Roof", "goal", "A roof that keeps the rain out.")
+        f = h / projects.FOLDER / "roof.md"
+        f.write_text(f.read_text(encoding="utf-8") + "\n## Notes\n\nNext: call Mira\nGoal: none of ours\n", encoding="utf-8")
+        projects.note(h, "Roof", "next", "Buy tiles.")
+        got, text = projects.read(f), f.read_text(encoding="utf-8")
+        assert got["next"] == "Buy tiles." and got["goal"].startswith("A roof") and "Next: call Mira" in text and "Goal: none of ours" in text
+        projects.note(h, "Roof", "done", "The tiles are here.")
+        projects.note(h, "Roof", "closed", "It is tight.")
+        projects.note(h, "Roof", "goal", "The gutter as well.")
+        assert projects.read(f)["done"][-1].endswith("The tiles are here.")                           # the end of the first round is no part of it
 
 
 def test_a_session_opens_with_the_open_projects_and_so_does_a_compacted_one():
@@ -218,6 +328,7 @@ def test_a_session_opens_with_the_open_projects_and_so_does_a_compacted_one():
                 server.project_note(f"Another {n}", "decided", "y" * 300)
         about = "\n".join(projects.orientation(h, NOW))
         assert len(about) < projects.MOST + 1500 and "Not shown" in about
+        assert all(f"### another-{n}" in about for n in range(5)) and "### the-kiln" in about and "an-old-one (50 d)" in about     # none of those at work is left out
         (h / "parts.json").write_text('{"*": {"projects": false}}', encoding="utf-8")
         assert "## Your open projects" not in boot.compose()
 

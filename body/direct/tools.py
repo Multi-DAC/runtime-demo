@@ -180,11 +180,14 @@ class Tools:
         return f"changed {n if replace_all else 1} place(s) in {p}"
 
     def _files(self, root: Path):
+        """Without what a link leads to outside of it: the guard was asked about this folder, and about nothing else."""
+        real = root.resolve()
         for d, dirs, names in os.walk(root):
-            dirs[:] = [x for x in dirs if x not in SKIPPED]
+            dirs[:] = [x for x in dirs if x not in SKIPPED and (Path(d) / x).resolve().is_relative_to(real)]
             for n in names:
-                if Path(d) / n not in KEYS:
-                    yield Path(d) / n
+                p = Path(d) / n
+                if p not in KEYS and (not p.is_symlink() or (at := p.resolve()).is_relative_to(real) and at not in KEYS):
+                    yield p
 
     def _glob(self, pattern: str, path: str = "") -> str:
         root = self._at(path) if path else self.cwd

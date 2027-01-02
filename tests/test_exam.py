@@ -381,6 +381,10 @@ def test_its_own_mistakes_are_asked_about_with_the_same_words_each_time():
         runs = json.loads((d / "state" / "exams" / "mistakes.json").read_text(encoding="utf-8"))["runs"]
         assert [list(r["got"].items()) for r in runs] == [[("itm_7", False)], [("itm_7", True)]], runs
         assert "0 right then, 1 now" in exam.last(d / "state")["report"]
+        minds, last = [], exam.paper(d / "state")
+        (d / "state" / "exams" / "paper.json").write_text(json.dumps({"questions": [], **last, "engine": "stub", "mind": "the one before", "made": datetime.now().isoformat()}), encoding="utf-8")
+        with mock.patch.object(exam, "sit", lambda job: minds.append(job["mind"]) or {"said": "fine", "did": []}):
+            assert _run("--mistakes", "--yes") == 0 and minds == ["rule"]                                     # the model in use, and not the one whose paper lies there
         (h / "memory" / "items" / "itm_7.json").unlink()
         subprocess.run(["git", "-C", str(h), "-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qam", "x"], check=True, capture_output=True)
         assert _run("--mistakes", "--yes") == 1 and "no mistake of its own" in exam.going(d / "state")["trouble"]

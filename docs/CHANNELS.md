@@ -30,6 +30,7 @@ Setup asks for each channel's keys and has you confirm your identity with a numb
 | `/pause` | Lets the current run finish, then the same |
 | `/go` | Resumes and catches up on what is still due |
 | `/status` | Current run, today's usage, what's next, what waits for you |
+| `/show <id>` | Sends a proposal as a file, with every line it would change. A yes after it counts for exactly that |
 
 They work without the model. Use `!stop` in apps that reserve `/`, such as Slack. A paused agent still answers you. Email and API clients can stop the agent but not resume it.
 

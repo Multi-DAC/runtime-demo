@@ -1,9 +1,10 @@
-"""Four words of Operator's to the body itself. No mind is asked, so they work while it is away, or is what the trouble is:
+"""A few words of Operator's to the body itself. No mind is asked, so they work while it is away, or is what the trouble is:
 
     /stop      ends what the agent is doing now, and nothing starts by itself until /go
     /pause     lets that finish; nothing starts by itself until /go
     /go        as before
     /status    how it is
+    /show      a proposal with every line that it would change (/show <id>, where more than one waits)
 
 Messages are answered in a pause as at any other time. (! does in place of /, since some apps keep / for themselves.)
 AGENT_DAY_TOKENS makes the same kind of pause by itself, until midnight, once the day has used that much."""
@@ -17,11 +18,13 @@ from pathlib import Path
 from . import paths, store
 from .state import State
 
-WORDS = ("stop", "pause", "go", "status")
+WORDS = ("stop", "pause", "go", "status", "show")
 
 
 def read(text: str) -> str:
-    """Which of them this message is, or "": it must hold that word and nothing else."""
+    """Which of them this message is, or "": it must hold that word and nothing else, but for the id after `show`."""
+    if m := re.fullmatch(r"[/!]show(?:@\w+)?\s+([\w.-]+)", text.strip(), re.I):
+        return f"show {m[1]}"
     m = re.fullmatch(r"[/!](\w+)(@\w+)?", text.strip())             # Telegram adds @ and the bot's name
     return m[1].lower() if m and m[1].lower() in WORDS else ""
 
@@ -33,8 +36,10 @@ def weigh(usage: dict) -> int:
 
 def note_clerk(db: State, day: str, usage: dict) -> None:
     """Clerks' runs are no breaths, and cost as much."""
-    was, _, n = (db.get("clerks") or "").partition(" ")
-    db.set("clerks", f"{day} {(int(n) if was == day else 0) + weigh(usage)}")
+    with db.conn:                        # in one step: two that end at the same time are two processes
+        db.conn.execute("INSERT INTO kv (key, value) VALUES ('clerks', :day || ' ' || :n) ON CONFLICT (key) DO UPDATE SET value = :day || ' ' || "
+                        "(:n + CASE WHEN substr(value, 1, length(:day) + 1) = :day || ' ' THEN CAST(substr(value, length(:day) + 2) AS INTEGER) ELSE 0 END)",
+                        {"day": day, "n": weigh(usage)})
 
 
 def spent(db: State, day: str) -> int:

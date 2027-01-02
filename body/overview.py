@@ -14,6 +14,7 @@ from .state import State
 LATELY = 8                             # lines of the body's log that tell of something wrong
 WORDS = [("/stop", "ends the current run, and nothing starts by itself until /go"), ("/pause", "lets the current run finish, then the same"),
          ("/go", "resumes, and lifts the daily limit until midnight"), ("/status", "current run, today's usage, what's next; works without the model"),
+         ("/show <id>", "sends a proposal with every line that it would change"),
          ("ok <id>", "approves a proposal; no <id> and later <id> do what they say")]
 
 

@@ -8,7 +8,6 @@ scrypt digest. What comes with the key for programs is read like any message, an
 from __future__ import annotations
 
 import base64
-import difflib
 import hashlib
 import hmac
 import json
@@ -19,13 +18,13 @@ import secrets
 import sqlite3
 import threading
 import time
-import unicodedata
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import approvals, exam, orders, overview, paths, proposals, settings, skills, store
+from ..approvals import visible
 from ..state import State
 from .base import Channel, Heard, Spool, Trouble
 
@@ -236,7 +235,7 @@ class Page(Channel):
             return None
         folder, told = p.parent / pid, []
         seen, text = self.mark_of(pid), p.read_text(encoding="utf-8", errors="replace")
-        changes = [{"name": visible(n), "watched": approvals.watched(n), "lines": _changes(paths.runtime() / n, folder / n)} for n in approvals.carried(folder)]
+        changes = [{"name": visible(n), "watched": approvals.watched(n), "lines": approvals.changes(paths.runtime() / n, folder / n)} for n in approvals.carried(folder)]
         approvals.tell(self.state_dir, pid, folder, lambda text, _: told.append(text) or (self.name, self.place()), "You have it before you.")
         if self.mark_of(pid) != seen:
             return None                # it was written to at this moment: what is shown must be what is approved
@@ -367,26 +366,6 @@ class _Finder:
             if (proc := getattr(self.worker, "proc", None)) is not None:
                 proc.kill()
             self.worker = None
-
-
-def visible(text: str) -> str:
-    """With every character that is not seen spelled out. One of them can turn a line round, so that it reads as something else than it does."""
-    return "".join(c if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp") else f"<U+{ord(c):04X}>" for c in text)
-
-
-def _changes(old: Path, new: Path) -> list[str]:
-    def lines(p: Path) -> list[str] | None:
-        if not p.is_file():
-            return []
-        try:
-            return p.read_bytes().decode("utf-8").removesuffix("\n").split("\n")          # at nothing else: what splits a line for one program doesn't for another
-        except UnicodeDecodeError:
-            return None
-    a, b = lines(old), lines(new)
-    if a is None or b is None:
-        return [f"(not text: {new.stat().st_size} bytes, sha256 {hashlib.sha256(new.read_bytes()).hexdigest()})"]
-    found = difflib.unified_diff(a, b, "as it is" if old.is_file() else "(no such file yet)", "as it would be", lineterm="", n=3)
-    return [visible(ln.removesuffix("\r")) for ln in found] or ["(no difference)"]
 
 
 class _Server(ThreadingHTTPServer):

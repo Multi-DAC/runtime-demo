@@ -19,6 +19,10 @@ Reminders, overviews and summaries that help the model along. Stronger models te
 | `summaries` | Daily, weekly and monthly summaries | The timeline and long-range questions had no source |
 | `make_easier` | Asks for a skill after repeated work | The same problem was solved again |
 | `skill_mining` | Drafts skills from a month of work | Nobody noticed the weekly routine |
+| `projects` | Shows each long job's goal, next step and failed attempts | A failed approach was tried again weeks later |
+| `self_check` | Checks each day whether a memory still holds | A memory of where something lies stayed wrong |
+| `outcomes` | Brings back a prediction on its day | The agent never learned how its advice turned out |
+| `second_reader` | Has a fresh session read work before it counts as done | The author read over the mistake |
 
 ## Switch them
 
@@ -41,7 +45,7 @@ python scripts/trial.py --yes                                  # All on against 
 python scripts/trial.py --yes --without timeline,resurfacing   # All on against all but these
 ```
 
-Every case runs three times each way, in a throwaway home with the real model. Seventeen cases are few, so the report also says how large a loss could go unseen. Ten cases from your agent's real work are worth more: write them like `config/trials.json` and pass them with `--cases`.
+Every case runs three times each way, in a throwaway home with the real model. Twenty-one cases are few, so the report also says how large a loss could go unseen. Ten cases from your agent's real work are worth more: write them like `config/trials.json` and pass them with `--cases`.
 
 On Opus 5.6, `standing`, `goals` and `since_handoff` made the difference. See [Benchmarks](BENCHMARKS.md#prompt-aids).
 
