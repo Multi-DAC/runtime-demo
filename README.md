@@ -193,4 +193,4 @@ python tests/run.py      # About a minute; -j 8 uses more cores
 
 ## License
 
-[Apache 2.0](LICENSE). Designed and operated by Clayton Schnell, built with AI coding tools under his design and review. Libraries and models that setup downloads carry their own licenses.
+[Apache 2.0](LICENSE). Designed and operated by Clayton Iggulden-Schnell, built with AI coding tools under his design and review. Libraries and models that setup downloads carry their own licenses.
