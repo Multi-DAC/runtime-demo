@@ -87,9 +87,6 @@ PARTS += [
     Part("on_record", "Asks, before a session closes, what was promised, decided or corrected in it and isn't on record",
          "records are only as complete as the agent's habit of writing them",
          NIGHT + "what came up in passing was written down in 12 of 12 runs, and in 12 of 12 without it; a session of several hours was not tried"),
-    Part("overlooked", "Shows what was promised, decided or corrected in the last two weeks and stands only in the log; a background job looks each night",
-         "a session that breaks off never gets to write down what was settled in it",
-         NIGHT + "the clerk found all four things in 4 of 4 days whose session broke off, and named one too many in 1 of 4 on which all was on record; claude-opus-5-6: 2 of 2, and none too many"),
     Part("second_reader", "Lets a fresh session read a piece of work before it is called done", "whoever has made a mistake tends to read over it",
          OPUS + "nothing gained on short pieces; on the code of this runtime it found dozens of faults that had passed the tests (docs/BENCHMARKS.md)"),
 ]

@@ -8,7 +8,7 @@ import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import engines, overlooked, parts, procs
+from . import engines, procs
 from .config import Config
 from .daylog import quoted
 from .machine import BASH, QUIET, WINDOWS
@@ -22,9 +22,8 @@ SUMMARY_SYSTEM = (
     "You are not the agent. You read one day's log and write a short factual summary file for Agent's timeline. "
     "Third person, past tense, plain and specific: what happened, what was decided, what was left open, "
     "and anything Operator said that Agent should remember. Under 1,500 characters. No preamble, no headings "
-    "other than the title line. Do not editorialise. "
+    "other than the title line. Do not editorialise. Write the file and reply only 'done'."
 )
-ONLY_DONE = "Write the file and reply only 'done'."
 
 
 SUMMARY_LOOKBACK_DAYS = 14
@@ -70,19 +69,7 @@ def _summarise_day(cfg: Config, day: date) -> str:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     prompt = (f"Read {log_path} (it may be long; read it all). Then write {out_path} with the first line "
               f"'# {day.isoformat()} — summary (generated)' followed by the summary.")
-    asks = ""
-    try:
-        if parts.on("overlooked") and date.today() - day <= timedelta(days=overlooked.DAYS):
-            asks = overlooked.question(cfg.home, day)
-    except Exception:  # noqa: BLE001 — the summary must not wait for it
-        log.exception("what is on record could not be put together")
-    res = run_model(cfg, prompt + asks, SUMMARY_SYSTEM + ("Write the file first, and then reply as you are asked to." if asks else ONLY_DONE), allowed_tools="Read,Write", max_turns=24)
-    if asks:
-        try:
-            if new := overlooked.take(cfg.home, cfg.state_dir, day, res.text or "", datetime.now()):
-                log.info("%s thing(s) of %s may not be on record", len(new), day)
-        except Exception:  # noqa: BLE001
-            log.exception("what the clerk found overlooked could not be kept")
+    res = run_model(cfg, prompt, SUMMARY_SYSTEM, allowed_tools="Read,Write", max_turns=24)
     if out_path.exists():
         log.info("daily summary written for %s (%s turns)", day, res.turns)
         return f"written {out_path.name}"

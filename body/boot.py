@@ -16,7 +16,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
-from body import bearings, checks, engines, manner, outcomes, overlooked, parts, paths, projects, skills, standing  # noqa: E402
+from body import bearings, checks, engines, manner, outcomes, parts, paths, projects, skills, standing  # noqa: E402
 from body.machine import git  # noqa: E402
 from body.secrets import keyless  # noqa: E402
 from memory_mcp import index  # noqa: E402
@@ -165,13 +165,6 @@ def compose(now: datetime | None = None, after_compaction: bool = False, mind: s
                 lines += ["", *about]
         except Exception as e:  # noqa: BLE001 — one file that somebody has spoilt must not cost the rest of this
             lines.append(f"(your promises, {outcomes.PROMISED.folder.as_posix()}/, could not be read: {e})")
-
-    if parts.on("overlooked") and not after_compaction:
-        try:
-            if about := overlooked.orientation(home, now.date()):
-                lines += ["", *about]
-        except Exception as e:  # noqa: BLE001
-            lines.append(f"({overlooked.FILE.as_posix()} could not be read: {e})")
 
     # the long work, after a compaction too: the handoff is of one day, and a summary forgets first what did not work
     if parts.on("projects"):

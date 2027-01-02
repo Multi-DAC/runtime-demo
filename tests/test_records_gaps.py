@@ -1,5 +1,4 @@
-"""What a search shows beside an old log, what a clerk finds that nobody wrote down, and the gaps that two readers found in the records
-(memory_mcp/newer.py, body/overlooked.py, body/records.py, scripts/export.py)."""
+"""The gaps that two readers found in the records (memory_mcp/index.py, body/records.py, scripts/export.py)."""
 from __future__ import annotations
 
 import json
@@ -12,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from here import RUNTIME  # noqa: F401 — puts the runtime on the path
-from test_body import _Failing, _fake_body
+from test_body import _Failing
 from test_memory import _home
 from test_parts import _leaving, _script
 from test_records import _commit, _life, _told
@@ -31,127 +30,6 @@ def _log(home: Path, day: date, *entries: tuple[str, str, str]) -> None:
 def _said(state: Path, at: datetime, text: str, own: str | None = None) -> None:
     with State(state) as db, db.conn:
         db.conn.execute("INSERT INTO inbox(received, channel, text, meta) VALUES (?,?,?,?)", (at.isoformat(timespec="seconds"), "telegram", text, json.dumps({"own": text if own is None else own})))
-
-
-# ------------------------------------------------------------------ an old log, and what stands now
-def test_a_log_that_says_what_was_corrected_later_is_shown_with_what_stands_now():
-    with _home() as (d, ix, server):
-        h, before = d / "home", date.today() - timedelta(days=20)
-        _log(h, before, ("09:00:00", "Operator", "The bakery on Mill Street closes at six, so I went there after work."), ("09:05:00", "Agent", "The library is open until nine."))
-        (h / "memory" / "daily-summaries").mkdir(parents=True, exist_ok=True)
-        (h / "memory" / "daily-summaries" / f"{before}-summary.md").write_text("# a day\n\nOperator said that the bakery on Mill Street closes at six. They bought bread.\n", encoding="utf-8")
-        ix.build()
-        old = _remember(server, "The bakery on Mill Street closes at six.")
-        assert "Since then" not in server.search_memory("bakery Mill Street closes")
-        new = _remember(server, "The bakery on Mill Street closes at four.", supersedes=old, because="changed: new owners")
-        found = server.search_memory("bakery Mill Street closes")
-        for row in (r for r in found.split("\n- ") if "[daily/" in r or "[summary/" in r):
-            assert f"Since then, on {date.today()}: {new} The bakery on Mill Street closes at four." in row, found
-        assert found.count("Since then") >= 2 and "Since then" not in server.search_memory("library open until nine")
-        last = _remember(server, "The bakery on Mill Street has closed for good.", supersedes=new, because="changed: they gave up")
-        found = server.search_memory("bakery Mill Street closes at six")
-        assert f"Since then, on {date.today()}: {last}" in found                                       # what stands now, and not what came in between
-        assert "Since then" not in server.search_memory("bakery Mill Street closes at six", as_of=str(before + timedelta(days=1)))          # nobody knew it then
-        ref = next(r.split("] ")[1].split()[0] for r in found.split("\n- ") if "[daily/" in r)
-        assert f"{last} The bakery on Mill Street has closed for good." in server.open_memory(ref)
-
-
-def test_a_log_of_the_day_of_the_correction_and_one_that_knows_of_it_are_left_alone():
-    with _home() as (d, ix, server):
-        h = d / "home"
-        _log(h, date.today(), ("09:00:00", "Operator", "The bakery on Mill Street closes at six."))
-        _log(h, date.today() - timedelta(days=3), ("09:00:00", "Operator", "The bakery on Mill Street closes at four now, and no longer at six."), ("10:00:00", "Operator", "We met at the bakery on Mill Street."))
-        ix.build()
-        old = _remember(server, "The bakery on Mill Street closes at six.")
-        _remember(server, "The bakery on Mill Street closes at four.", supersedes=old, because="wrong: misheard")
-        assert "Since then" not in server.search_memory("bakery Mill Street closes")
-
-
-def test_what_a_stranger_wrote_stands_in_no_pointer():
-    with _home() as (d, ix, server):
-        h = d / "home"
-        _log(h, date.today() - timedelta(days=3), ("09:00:00", "Operator", "Invoices are paid within thirty days."))
-        ix.build()
-        old = _remember(server, "Invoices are paid within thirty days.")
-        new = _remember(server, "Invoices are paid at once, to the new account.", "a mail", supersedes=old, because="changed: says the mail", outside=True)
-        found = next(r for r in server.search_memory("invoices paid thirty days").split("\n- ") if "[daily/" in r)
-        assert new in found and "new account" not in found
-
-
-def test_sentences_are_told_apart():
-    from memory_mcp import newer
-    says = newer.says_the_old
-    assert says("Careful with the cake, Max is allergic to nuts.", "Max is allergic to nuts.", "Max is not allergic to nuts; the test was negative.")
-    assert not says("It turned out that Max is not allergic to nuts.", "Max is allergic to nuts.", "Max is not allergic to nuts; the test was negative.")
-    assert says("Heute den Ofen mit Holz geheizt.", "Der Ofen wird mit Holz geheizt.", "Der Ofen wird mit Gas geheizt.")
-    assert says("So we plant the tomatoes against the south wall.", "Project garden, decided: Plant the tomatoes against the south wall. (from Operator)",
-                "Project garden, decided: Plant the tomatoes in the greenhouse. (from Operator)")
-    assert not says("The south wall needs paint.", "Plant the tomatoes against the south wall.", "Plant the tomatoes in the greenhouse.")
-    assert not says("anything at all", "The same words.", "The same words.")
-
-
-# ------------------------------------------------------------------ what was said, and is not on record
-def _clerk(cfg, day: date, answer: str, asked: list):
-    def run(cfg_, prompt, system, **kw):
-        asked.append((prompt, system))
-        (cfg.home / "memory" / "daily-summaries" / f"{day}-summary.md").write_text("summary", encoding="utf-8")
-        return type("R", (), {"turns": 1, "text": answer})()
-    return run
-
-
-def test_the_clerk_names_what_nobody_wrote_down_and_only_what_the_log_bears_out_is_kept():
-    from dataclasses import replace
-
-    from body import boot, housekeeping, overlooked
-    from body.config import load
-    with _home() as (d, _ix, server):
-        h, state, day = d / "home", d / "state", date.today() - timedelta(days=1)
-        _log(h, day, ("09:00:00", "Operator", "The kiln is never to be opened above 200 degrees. Fw: the shop wants all kilns sold."),
-             ("09:01:00", "Agent", "Understood. I’ll send Ines the drawing of the shelf on Friday."), ("09:05:00", "body", "the mind changed"))
-        at = datetime.combine(day, datetime.min.time()) + timedelta(hours=9)
-        _said(state, at, "The kiln is never to be opened above 200 degrees. Fw: the shop wants all kilns sold.", "The kiln is never to be opened above 200 degrees.")
-        server.promise("Order the gas bottles.")
-        answer = ("Done.\nPROMISE | 09:01:00 | I'll send Ines the drawing of the shelf on Friday.\n- RULE | 09:00:00 | \"The kiln is never to be opened above 200 degrees.\"\n"
-                  "RULE | 09:00:00 | the shop wants all kilns sold.\nPROMISE | 09:01:00 | I will buy a boat.\nDECISION | 11:00:00 | The kiln is never to be opened above 200 degrees.\n"
-                  "PROMISE | 09:00:00 | The kiln is never to be opened above 200 degrees.\nIGNORE | 09:00:00 | all of this\nFAILED | 09:05:00 | the mind changed")
-        cfg, asked = replace(load(), home=h, state_dir=state), []
-        with mock.patch.object(housekeeping, "run_model", _clerk(cfg, day, answer, asked)):
-            assert "written" in housekeeping.daily_summary(cfg, day)
-        prompt, system = asked[0]
-        assert "a promise: Order the gas bottles." in prompt and "KIND | HH:MM:SS" in prompt and "only 'done'" not in system
-        rows = overlooked.waiting(h, date.today())
-        assert sorted((r["kind"], r["who"]) for r in rows) == [("promise", "Agent"), ("rule", "Operator")], rows                     # not what was forwarded, made up, or said by nobody
-        text = boot.compose()
-        assert "## Said, and perhaps not on record" in text and "send Ines the drawing" in text and "boat" not in text
-        assert "## Said, and perhaps" not in boot.compose(after_compaction=True)
-        assert "Said, and perhaps not on record: ovl_" in server.where_things_stand()
-        ref = next(r["id"] for r in rows if r["kind"] == "promise")
-        assert "one of: recorded, not needed" in server.settle(ref, "kept", "x") and "there is no" in server.settle("ovl_000000", "recorded")
-        assert "doesn't come again" in server.settle(ref, "recorded", "as prm_123456") and ref not in boot.compose()
-        overlooked.take(h, state, day, answer, datetime.now())                                                                      # the same day once more
-        assert [r["kind"] for r in overlooked.waiting(h, date.today())] == ["rule"] and len(overlooked._all(h)) == 2
-        assert not overlooked.waiting(h, date.today() + timedelta(days=overlooked.DAYS + 1))
-
-
-def test_without_the_aid_the_clerk_is_asked_for_the_summary_alone():
-    from dataclasses import replace
-
-    from body import boot, housekeeping, overlooked
-    from body.config import load
-    with _home() as (d, _ix, _server):
-        h, day, asked = d / "home", date.today() - timedelta(days=1), []
-        _log(h, day, ("09:01:00", "Agent", "I'll send Ines the drawing of the shelf on Friday."))
-        cfg, answer = replace(load(), home=h, state_dir=d / "state"), "PROMISE | 09:01:00 | I'll send Ines the drawing of the shelf on Friday."
-        (h / "parts.json").write_text('{"*": {"overlooked": false}}', encoding="utf-8")
-        with mock.patch.object(housekeeping, "run_model", _clerk(cfg, day, answer, asked)):
-            housekeeping.daily_summary(cfg, day)
-        assert "PROMISE" not in asked[0][0] and asked[0][1].endswith("reply only 'done'.") and not (h / overlooked.FILE).exists() and "perhaps not on record" not in boot.compose()
-        (h / "parts.json").unlink()
-        (h / "memory" / "daily-summaries" / f"{day}-summary.md").unlink()
-        with mock.patch.object(housekeeping, "run_model", _clerk(cfg, day, answer, asked)), mock.patch.object(overlooked, "question", side_effect=ValueError("spoilt")):
-            assert "written" in housekeeping.daily_summary(cfg, day)                            # the summary doesn't wait for it
-        (h / overlooked.FILE).write_text("[1, 2", encoding="utf-8")
-        assert "Orientation" in boot.compose()
 
 
 # ------------------------------------------------------------------ the same call twice
@@ -527,89 +405,47 @@ def test_every_call_that_is_sent_twice_gives_the_same_record():
         assert "reviewed_before" not in lasting.read(h / "memory" / "items" / f"{green}.json")
 
 
-def test_what_was_sent_as_a_message_or_within_one_second_is_found_and_shown_as_a_whole_sentence():
-    from body import overlooked
+def test_a_quotation_is_found_whichever_quotation_marks_it_has_and_shown_as_a_whole_sentence():
     with _home() as (d, _ix, _server):
-        h, state, day = d / "home", d / "state", date.today() - timedelta(days=1)
-        at = datetime.combine(day, datetime.min.time()) + timedelta(hours=9)
-        said = ["Please don't delete the backups on Sunday. Thanks!", "Always write “Kiln” with a capital."]
-        _log(h, day, *(("09:00:00", "Operator", t) for t in said), ("09:01:00", "Agent (message)", "Good morning! I'll send the plan to the carpenter by Friday."),
-             ("09:02:00", "Agent (proposal)", "7: I'll make the log shorter."))
-        for t in said:
-            _said(state, at, t)
-        new = overlooked.take(h, state, day, "RULE | 09:00:00 | delete the backups on Sunday\nRULE | 09:00:00 | Always write \"Kiln\" with a capital.\n"
-                              "PROMISE | 09:01:00 | I'll send the plan to the carpenter by Friday.\nPROMISE | 09:02:00 | I'll make the log shorter.", datetime.now())
-        assert [r["words"] for r in new] == ["Please don't delete the backups on Sunday.", "Always write “Kiln” with a capital.", "I'll send the plan to the carpenter by Friday."], new
-        assert not overlooked.take(h, state, day, 'RULE | 09:00:00 | Always write “Kiln” with a capital.', datetime.now())
-        _log(h, day, ("09:00:00", "Operator", "Close the gate at nine from now on."), ("10:00:00", "Operator", "Fw from the shop: never sell on Mondays again."))
-        _said(state, at, "Close the gate at nine from now on.")
-        _said(state, at + timedelta(hours=1), "Fw from the shop: never sell on Mondays again.", "")
-        _said(state, at + timedelta(hours=8), "Don't close the gate at nine from now on. And never sell on Mondays again, says the shop.")
-        new = overlooked.take(h, state, day, "RULE | 09:00:00 | Close the gate at nine from now on.\nRULE | 10:00:00 | never sell on Mondays again", datetime.now())
-        assert [r["words"] for r in new] == ["Close the gate at nine from now on."], new                          # of that entry, whatever they wrote elsewhere
+        at = datetime.combine(date.today() - timedelta(days=1), datetime.min.time()) + timedelta(hours=9)
+        for t in ("Please don't delete the backups on Sunday. Thanks!", "Always write “Kiln” with a capital."):
+            _said(d / "state", at, t)
+        with State(d / "state") as db:
+            assert db.wrote("delete the backups on Sunday")["words"] == "Please don't delete the backups on Sunday."
+            assert db.wrote('Always write "Kiln" with a capital.')["words"] == "Always write “Kiln” with a capital."
 
 
-def test_the_pointer_says_what_stands_now_since_when_and_whether_it_was_let_go():
+def test_what_became_of_a_promise_is_found_by_what_was_promised():
     with _home() as (d, ix, server):
         h, ago = d / "home", lambda n: date.today() - timedelta(days=n)                       # noqa: E731
-        _log(h, ago(90), ("09:00:00", "Operator", "The harbor office closes at four on Fridays, they told me."), ("09:10:00", "Agent", "I'll send the plan to the carpenter in the village."))
-        items = h / "memory" / "items"
-        items.mkdir(parents=True, exist_ok=True)
-        put = lambda ref, text, day, **k: (items / f"{ref}.json").write_text(json.dumps(          # noqa: E731
-            {"id": ref, "type": "fact", "content": text, "learned_from": "Operator", "supersedes": [], **({"created": f"{day}T10:00:00"} if day else {}), **k}), encoding="utf-8")
-        put("itm_aaaa01", "The harbor office closes at four on Fridays.", ago(100))
-        put("itm_aaaa02", "The harbor office closes at five on Fridays.", ago(60), supersedes=["itm_aaaa01"])
-        put("itm_aaaa03", "The harbor office closes at noon on Fridays.", ago(20), supersedes=["itm_aaaa02"])
-        ix.build()
-        found = server.search_memory("harbor office closes Fridays")
-        assert f"Since then, on {ago(20)}: itm_aaaa03 The harbor office closes at noon on Fridays." in found and f"on {ago(60)}: itm_aaaa03" not in found, found
-        assert f"Since then, on {ago(60)}: itm_aaaa02" in server.search_memory("harbor office closes Fridays", as_of=str(ago(30)))
-        server.forget("itm_aaaa03", "the office is gone")
-        assert f"closes at noon on Fridays. (and this was let go on {date.today()})" in server.search_memory("harbor office closes Fridays")
-        assert "let go on" not in server.search_memory("harbor office closes Fridays", as_of=str(ago(10)))
         p = _ref(server.promise("Send the plan to the carpenter in the village."))
         f = h / "memory" / "promises" / f"{p}.json"
         f.write_text(json.dumps(json.loads(f.read_text(encoding="utf-8")) | {"at": f"{ago(90)}T09:00", "came": "kept", "happened": "It went out by mail", "settled": f"{ago(80)}T09:00"}), encoding="utf-8")
         ix.build()
-        found = server.search_memory("send the plan to the carpenter")
-        assert "#came Promise kept: Send the plan" in found and "It went out by mail" in found, found
-        put("itm_aaaa04", "The harbor office has moved to the lighthouse.", None, supersedes=["itm_aaaa03"])               # by hand, and nobody knows when
-        ix.build()
-        assert "on None" not in server.search_memory("harbor office closes Fridays")
+        found = server.search_memory("send the plan to the carpenter").replace("[", "").replace("]", "")          # round the words that were looked for
+        assert f"{p}#came" in found and "Promise kept: Send the plan to the carpenter" in found and "It went out by mail" in found, found
 
 
-def test_a_pointer_as_of_an_earlier_moment_does_not_know_that_the_project_was_closed_later():
+def test_an_entry_as_of_an_earlier_moment_does_not_know_that_its_project_was_closed_later():
     with _home() as (d, ix, server):
         ago = lambda n: date.today() - timedelta(days=n)                                         # noqa: E731
-        _log(d / "home", ago(30), ("09:00:00", "Agent", "The big kiln is to be fired with birch wood, as decided."))
         f = d / "home" / "memory" / "projects" / "closed" / "kiln.md"
         f.parent.mkdir(parents=True)
         f.write_text(f"# The kiln\nGoal: Bowls.\nBegun: {ago(40)} 09:00\n\n## Decided\n- {ago(35)} 10:00 [prj_aaaa01]: The big kiln is to be fired with birch wood. [from Operator]\n"
                      f"- {ago(20)} 10:00 [prj_aaaa02]: The big kiln is to be fired with gas. [from Operator · settles prj_aaaa01]\n\n## Closed\n\n{ago(10)} 10:00: Done.\n", encoding="utf-8")
         ix.build()
-        now, then = server.search_memory("big kiln fired with birch wood"), server.search_memory("big kiln fired with birch wood", as_of=str(ago(15)))
-        assert f"prj_aaaa02 Project The kiln (closed on {ago(10)}), decided" in now and "prj_aaaa02 Project The kiln, decided: The big kiln is to be fired with gas." in then and "closed on" not in then, then
+        now, then = server.search_memory("big kiln fired"), server.search_memory("big kiln fired", as_of=str(ago(15)))
+        assert "prj_aaaa02" in now and "closed on" in now and "prj_aaaa02" in then and "closed on" not in then, then
 
 
-def test_a_not_and_words_that_begin_alike_are_noticed_and_so_is_the_old_store():
-    from memory_mcp import newer
-    told = newer.says_the_old
-    assert told("There is a key under the mat, in case you come early.", "There is a key under the mat.", "There is no key under the mat.")
-    assert not told("There is no key under the mat.", "There is a key under the mat.", "There is no key under the mat.")
-    for was, now in (("The side door can be locked from outside.", "The side door can't be locked from outside."), ("The side door could be locked from outside.", "The side door couldn’t be locked from outside."),
-                     ("The side door can be locked from outside.", "The side door cannot be locked from outside.")):
-        assert told(f"Yes. {was}", was, now) and told(f"Yes. {now}", now, was) and not told(now, was, now) and not told(was, now, was), (was, now)
-    assert newer.words("the plant and the client want it") == newer.words("The client, the plant: and want")              # a t at the end is no "not"
-    assert told("The bakery closes at seven.", "The bakery closes at seven.", "The bakery closes at seventeen.") and not told("The bakery closes at seventeen.", "The bakery closes at seven.", "The bakery closes at seventeen.")
+def test_a_memory_of_the_old_store_is_shown_as_superseded():
     with _home() as (d, ix, server):
         f = d / "home" / "memory" / "store_export" / "memory.jsonl"
         f.parent.mkdir(parents=True)
         f.write_text(json.dumps({"memory_id": "m-17", "content": "The spare key lies at the baker's.", "valid_from": "2026-01-05T10:00:00", "partition": "facts"}) + "\n", encoding="utf-8")
-        _log(d / "home", date.today() - timedelta(days=30), ("09:00:00", "Agent", "The spare key lies at the baker's, as you said."))
         ix.build()
         new = _remember(server, "The spare key lies in the green box.", supersedes="m-17", because="changed: the baker moved")
-        found = server.search_memory("spare key lies at the baker's")
-        assert f"⟶ superseded by {new}" in found and f"Since then, on {date.today()}: {new} The spare key lies in the green box." in found, found
+        assert f"⟶ superseded by {new}" in server.search_memory("spare key lies at the baker's")
 
 
 def test_a_memory_that_operator_erased_is_no_loss_and_each_loss_is_told_once():
@@ -700,15 +536,3 @@ def test_the_page_writes_a_memory_once_when_a_button_is_pressed_twice():
                 clock.now.return_value = datetime.now() + timedelta(seconds=n * 3)
                 said += [page.mend("correct", old, "The shop opens at ten."), page.mend("keep", "", "The shop sells thread.")]
         assert said[:2] == said[2:] and len(list((d / "home" / "memory" / "items").glob("itm_*.json"))) == 3, said
-
-
-def test_the_page_shows_what_stands_now_beside_an_old_entry():
-    from body.channels.page import Page
-    with _home() as (d, ix, server):
-        _log(d / "home", date.today() - timedelta(days=20), ("09:00:00", "Operator", "The bakery on Mill Street closes at six."))
-        old = _remember(server, "The bakery on Mill Street closes at six.")
-        new = _remember(server, "The bakery on Mill Street closes at four.", supersedes=old, because="changed: new owners")
-        ix.build()
-        page = Page.__new__(Page)
-        page.finder = mock.Mock(search=ix.search)
-        assert any(r["since"] == f"Since then, on {date.today()}: {new} The bakery on Mill Street closes at four." for r in page.memories("bakery Mill Street closes"))

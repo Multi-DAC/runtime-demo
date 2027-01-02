@@ -278,8 +278,7 @@ class Page(Channel):
         for r in found:
             it = index.item(r["ref"]) if r["source"] == "item" else {}
             rows.append({"ref": r["ref"], "at": f"{r['date'] or ''} {(r['time'] or '')[:5]}".strip(), "kind": r["kind"], "own": bool(it),
-                         "text": it.get("content") or r.get("snip") or r.get("text") or "", "origin": index.origin(it), "later": r.get("superseded_by") or "",
-                         "since": " ".join(index.since(r).split())})
+                         "text": it.get("content") or r.get("snip") or r.get("text") or "", "origin": index.origin(it), "later": r.get("superseded_by") or ""})
         return rows
 
     def mend(self, what: str, ref: str, text: str) -> str:

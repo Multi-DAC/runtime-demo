@@ -19,8 +19,6 @@ Releases are tags (`v1.0.0`). Until the first one, `scripts/update.py` installs 
 - **Outcomes:** what the agent expected comes back on its day. `scripts/exam.py --mistakes` retests its own recorded mistakes, and `--core` asks every model the same ten questions.
 - **Projects:** long work keeps one record of its goal, decisions and failed attempts.
 - **Records that last:** a correction says why and marks what was derived from it. Decisions can be reversed and questions answered without deleting anything. Promises stay until they are kept. Two accounts can stay disputed. Every record names the model that wrote it. [Formats](docs/FORMATS.md#versions)
-- **Since then:** an old log entry or summary that says what was corrected later is shown with what holds now.
-- **Overlooked:** a nightly job names promises, decisions and corrections that stand only in the log. The agent decides what goes on record.
 - **Where things stand:** worked out from the records on request, and shown to a model that takes over.
 - **Export:** `scripts/export.py` writes the home, all messages and all runs into one open file.
 - **Side work:** long jobs and second opinions in a separate session, with a sandbox for commands. [Side work](docs/SIDE-WORK.md)

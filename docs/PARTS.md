@@ -24,7 +24,6 @@ Reminders, overviews and summaries that help the model along. Stronger models te
 | `outcomes` | Brings back a prediction on its day | The agent never learned how its advice turned out |
 | `promises` | Opens a session with every promise not yet kept | One forgetful handoff was the end of it |
 | `on_record` | Asks before a session closes what isn't on record yet | Records were only as complete as the habit of writing them |
-| `overlooked` | Shows what was promised, decided or corrected and stands only in the log. The background job that sums up each day looks for it | A session that broke off took it along |
 | `second_reader` | Has a fresh session read work before it counts as done | The author read over the mistake |
 
 ## Switch them

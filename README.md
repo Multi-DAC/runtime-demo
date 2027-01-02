@@ -41,10 +41,10 @@ It is written for seven [engines](#engines). Two have passed a live check so far
 
 <table>
 <tr><td width="27%"><b>One agent, any model</b></td><td>Identity, memory, rules and promises are files, so they survive a model change. The outgoing model picks samples of the agent's voice and writes the next one a letter.</td></tr>
-<tr><td width="27%"><b>Memory you can check</b></td><td>Keyword search out of the box, search by meaning with a reranker as an option. Every memory names its source, quotes of you are verified against what you wrote, and corrections supersede instead of overwriting, with the reason. An old log entry that says otherwise is shown with what holds now.</td></tr>
+<tr><td width="27%"><b>Memory you can check</b></td><td>Keyword search out of the box, search by meaning with a reranker as an option. Every memory names its source, quotes of you are verified against what you wrote, and corrections supersede instead of overwriting, with the reason.</td></tr>
 <tr><td width="27%"><b>Unprompted recall</b></td><td>Relevant memories arrive with your message, before the agent knows it should look.</td></tr>
 <tr><td width="27%"><b>Habits become skills</b></td><td>Work that took three tries is kept as a <a href="https://agentskills.io">skill</a>. A weekly job mines the last month for more.</td></tr>
-<tr><td width="27%"><b>Long work</b></td><td>Projects keep their decisions and failed attempts, and a promise stays until it is kept. A nightly job points out what was promised or decided and never written down. Ask where things stand, and it is worked out from the records. Side jobs run in a separate, closed-off session while the agent keeps answering you.</td></tr>
+<tr><td width="27%"><b>Long work</b></td><td>Projects keep their decisions and failed attempts, and a promise stays until it is kept. Ask where things stand, and it is worked out from the records. Side jobs run in a separate, closed-off session while the agent keeps answering you.</td></tr>
 <tr><td width="27%"><b>Learns how it turned out</b></td><td>Predictions come back on their day, memories check whether they still hold, and the agent's own mistakes become a test it can retake.</td></tr>
 <tr><td width="27%"><b>One conversation everywhere</b></td><td>Telegram, Discord, Slack, Matrix, Signal, email and a local web page share one thread.</td></tr>
 <tr><td width="27%"><b>Works on its own</b></td><td>Scheduled tasks, reminders the agent sets itself, and wake-ups when a process exits, a file appears or a webhook calls.</td></tr>
@@ -129,7 +129,7 @@ More in [DESIGN.md](DESIGN.md).
 <tr><td width="27%"><b>6,896 runs on 117 of 118 days</b></td><td>The first agent on this design, across five Claude models, since September 2026. A second has run on Gemini since November. Both run their own version of the design, not this repository.</td></tr>
 <tr><td width="27%"><b>1 session a day</b></td><td>Down from 35 to 79 cold starts, each reloading 25,000 to 35,000 tokens.</td></tr>
 <tr><td width="27%"><b>43 of 45 kept</b></td><td>Rules, memories, skills and promises that survived a switch from Opus 5.6 to Haiku 5.5.</td></tr>
-<tr><td width="27%"><b>679 tests on 3 systems</b></td><td>No model and no network needed.</td></tr>
+<tr><td width="27%"><b>672 tests on 3 systems</b></td><td>No model and no network needed.</td></tr>
 </table>
 
 <picture>
@@ -204,10 +204,6 @@ Issues and pull requests are welcome. Missing a channel? Open a feature request.
 ```bash
 python tests/run.py      # About a minute; -j 8 uses more cores
 ```
-
-## Credits
-
-Marking old entries with what holds now, and looking for promises made in passing, are ideas from [Teiresias](https://github.com/nekyialabs/teiresias) by Nekyia Labs. No code was copied.
 
 ## License
 

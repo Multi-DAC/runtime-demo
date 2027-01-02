@@ -115,7 +115,7 @@ def _result_line(r: dict, then: str = "") -> str:
     elif r["source"] == "record" and live:
         who = " · ".join(index.doubts(r["ref"], by=then))
     who = f" · {who}" if who else ""
-    return f"- {when} [{r['source']}/{r['kind']}] {r['ref']}{who}{via}{tag}\n  {r['snip']}{index.since(r)}"
+    return f"- {when} [{r['source']}/{r['kind']}] {r['ref']}{who}{via}{tag}\n  {r['snip']}"
 
 
 @mcp.tool()
@@ -346,19 +346,14 @@ def promise(what: str, to: str = "Operator", by: str = "", links: str = "") -> s
 def settle(ref: str, came: str, what_happened: str = "", look_again: str = "") -> str:
     """Say what became of something that was open. `came`, for what you expected (out_…): right, partly, wrong, never known; for a promise (prm_…): kept, withdrawn (who took it back,
     and why), broken; for both: not yet (`look_again`: when to look next). holds: for a memory (itm_…), or any of these, that is marked because something it rests on has changed, and that is
-    right all the same. For what a clerk found in the log (ovl_…): recorded, once you have written it down where it belongs, or not needed. `what_happened`: what is so now and how you know it,
+    right all the same. `what_happened`: what is so now and how you know it,
     looked up or told and not recalled."""
-    from body import lasting, outcomes, overlooked
+    from body import lasting, outcomes
     if ref.strip().startswith("itm_"):
         if came.strip().lower() != "holds" or not what_happened.strip():
             return "Nothing was written: of a memory, `came` can only be `holds`, with how you know in `what_happened`. One that doesn't hold is superseded with remember, or let go with forget."
         try:
             return f"Written down: you looked at {ref.strip()} again, and it holds." if index.reviewed(ref.strip(), what_happened) else f"There is no memory {ref!r}."
-        except lasting.Unfit as e:
-            return f"Nothing was written: {e}."
-    if ref.strip().startswith("ovl_"):
-        try:
-            return f"{ref.strip()}: {overlooked.settle(paths.home(), ref.strip(), came, what_happened, datetime.now())['answer']}. It doesn't come again."
         except lasting.Unfit as e:
             return f"Nothing was written: {e}."
     if ref.strip().startswith("prj_"):

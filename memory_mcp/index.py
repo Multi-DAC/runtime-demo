@@ -35,7 +35,6 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from body import lasting, outcomes, paths, projects, standing, store  # noqa: E402
-from memory_mcp import newer  # noqa: E402
 
 HOME = paths.home()
 REPOS = paths.repos()
@@ -685,15 +684,12 @@ def search(query: str, k: int = 10, since: str | None = None, until: str | None 
             results = _reread(query, _fuse([query, *(also or [])], max(2 * k, POOL if hasattr(dense, "rerank") else 0), dense, conn, filt), dense, conn)
         results = _fold_questions(results, conn, k)
         _mark_superseded(results, conn, as_of)
-        newer.mark(results, conn, "T".join(bound(as_of)) if as_of else "")
         then = lambda text: _CLOSED_ON.sub(lambda m: "" if re.sub(r"[\[\]]", "", m[1]) > bound(as_of)[0] else m[0], text)          # each entry of a closed project says so, and on that day it may have been open
         for r in results if as_of else ():
             if r["kind"] == "faded" and (since := conn.execute("SELECT at FROM fadings WHERE ref=?", (r["ref"],)).fetchone()):
                 r["kind"], r["faded_since"] = str(item(r["ref"]).get("type") or "item"), since["at"]
             if r["source"] == "record":
                 r["snip"] = then(r["snip"])
-            if r.get("since"):
-                r["since"] = [(day, ref, then(text), gone) for day, ref, text, gone in r["since"]]
         return results
     finally:
         if own:
@@ -1334,17 +1330,9 @@ def entry(ref: str, around: int = 2, max_chars: int = 12_000) -> str:
             at = next(i for i, r in enumerate(rows) if r["id"] == row["id"])
             near = [(r["id"] == row["id"], r) for r in rows[max(0, at - around):at + around + 1]]
         cap = lambda mine, t: t[:max_chars] if mine else t[:800] + (" …" if len(t) > 800 else "")
-        marked = [dict(r) for _, r in near]
-        newer.mark(marked, conn)
-        return "\n\n".join(f"{'>>> ' if mine else ''}{head(r)}\n{cap(mine, r['text'])}{since(r)}" for (mine, _), r in zip(near, marked))
+        return "\n\n".join(f"{'>>> ' if mine else ''}{head(r)}\n{cap(mine, r['text'])}" for mine, r in near)
     finally:
         conn.close()
-
-
-def since(r: dict) -> str:
-    """For an entry of a log that says what no longer stands: what stands now, on lines of its own."""
-    said = lambda ref, text: lasting.says(HOME, ref) if ref.startswith("itm_") else " ".join(text.split())[:240]           # whether a memory is from outside stands in its file
-    return "".join(f"\n  Since then, on {day}: {ref} {said(ref, text)}" + (f" (and this was let go on {gone})" if gone else "") for day, ref, text, gone in r.get("since") or [])
 
 
 def _record_entry(conn, row, head, max_chars: int) -> str:

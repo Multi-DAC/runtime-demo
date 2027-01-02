@@ -9,7 +9,7 @@ import logging
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import checks, lasting, outcomes, overlooked, projects, standing
+from . import checks, lasting, outcomes, projects, standing
 
 log = logging.getLogger("body.bearings")
 LATELY = timedelta(days=14)
@@ -142,7 +142,6 @@ def gather(home: Path, state: Path, now: datetime, about: str = "") -> dict[str,
         if ref in live and (until := str(r.get("holds_until") or "")) and until < today.isoformat() and fits(str(r.get("content")), r):
             unsure.append(f"{ref} \"{says(ref)}\" was held to be so until {until}")
     unsure += [f"{r['id']} \"{lasting.words_of(r, 160)}\" no longer holds: {saw}" for r, saw in checks.failing(home, state) if fits(str(r.get("content")), r)]
-    unsure += [f"Said, and perhaps not on record: {overlooked.line_of(r)}" for r in overlooked.waiting(home, today) if fits(r["words"])]
 
     owes += [outcomes.line_of(r, outcomes.PROMISED, today, WORDS) for r in owing if fits(r["what"], r)]
     expects += [outcomes.line_of(r, outcomes.EXPECTED, today, WORDS) for r in hoping if fits(r["what"], r)]

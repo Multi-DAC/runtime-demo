@@ -11,9 +11,7 @@ Everything measured so far, with sample sizes and limits. All runs are from Dece
 | Which prompt aids does Opus 5.6 need? | 3 of 9 made a difference | 78 runs |
 | Does it keep its own skills? | Opus yes; Haiku only when advised | 38 runs |
 | Do checks catch outdated memories? | Haiku 18 of 18 right with them, 15 of 18 without; Opus 6 of 6 either way | 48 runs |
-| Do project records and predictions help? | No gain in short tests | 32 runs |
-| Is an old log entry shown with what holds now? | 33 of 38, before 0 of 38 | 20 corrected facts |
-| Does the nightly job find what nobody wrote down? | All four things in 6 of 6 runs | 18 invented days |
+| Do project records, predictions and reminders to write things down help? | No gain in short tests | 56 runs |
 | Does a second reader find mistakes? | 130 faults in code that had passed its tests | 12 passes |
 
 ## Memory search
@@ -135,37 +133,7 @@ Four cases: a project taken up again, long work a week later, the day a predicti
 
 No gain in right answers. In a small home, a search finds the same record. Both aids are meant for work that lasts weeks, and that has not been tried.
 
-## Corrected facts in old logs
-
-Twenty invented facts, each stated in old daily logs and corrected two days ago, among 90 days of other entries. One everyday question for each, keyword search.
-
-| | Before | Now |
-|---|---|---|
-| Old entries shown in the results | 38 | 38 |
-| Of those, without a word about the correction | 38 | 5 |
-| Questions where such an entry came first | 2 of 20 | 1 of 20 |
-
-- The five say the old thing in quite different words ("Tomatoes: south wall, as agreed").
-- Of 54 entries about the same things that were not outdated, two were marked as well. Both markers were harmless: they named a true fact.
-- The rule was adjusted on twelve of the facts. On the other eight, 13 of 16 old entries were recognized.
-- A search still takes under 20 ms.
-
-[Teiresias](https://github.com/nekyialabs/teiresias) measured the same problem in its own memory first, which is where the idea comes from.
-
-## What nobody wrote down
-
-An invented day whose session broke off, with one promise, one decision, one rule and one correction among everyday talk. The nightly summary job reads it once.
-
-| | Haiku 5.5 | Opus 5.6 |
-|---|---|---|
-| Nothing was written down: found all four | 4 of 4 | 2 of 2 |
-| All of it was on record: named nothing | 3 of 4 | 2 of 2 |
-| Only small talk: named nothing | 4 of 4 | 2 of 2 |
-
-- The one extra was the agent's yes to a rule, counted as a promise. With an earlier wording of the instruction that happened in 4 of 4 runs.
-- These days are short, with 18 entries, and everything is said plainly. Long and messy days were not tried.
-
-Does the agent need the help? In a normal session, hardly. When a decision, a failure or a promise came up in passing, Haiku 5.5 wrote it down in 12 of 12 runs, and also in 12 of 12 with the closing question (`on_record`) and the list of open promises (`promises`) switched off. The job is meant for sessions that never reach their end.
+The closing question (`on_record`) and the list of open promises (`promises`) made no difference either. When a decision, a failure or a promise came up in passing, Haiku 5.5 wrote it down in 12 of 12 runs with them and in 12 of 12 without.
 
 ## A second reader
 

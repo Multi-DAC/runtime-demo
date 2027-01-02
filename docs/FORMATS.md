@@ -15,7 +15,6 @@ Times are local, text is UTF-8. Paths are relative to the agent home (`AGENT_HOM
 | `memory/projects/<name>.md` | [A project](#project). Closed ones go to `memory/projects/closed/` | Agent |
 | `memory/outcomes/<id>.json` | [What the agent expected](#outcome), and what happened | Agent |
 | `memory/promises/<id>.json` | [What the agent promised](#promise), until it is kept or withdrawn | Agent |
-| `memory/overlooked.json` | [What was said and may not be on record](#overlooked) | Runtime |
 | `identity/voice.md`, `identity/letters/` | [Voice samples](#voice-samples-identityvoicemd) and [letters](#letters-identityletters) | Outgoing model |
 | `.claude/skills/<name>/` or `.agents/skills/<name>/` | [A skill](#skill) | Agent |
 | `drives.json` | [Scheduled tasks](#scheduled-task) | Agent |
@@ -99,8 +98,6 @@ Append-only. An entry starts with `**HH:MM:SS** — speaker: text`, and lines wi
 
 A correction doesn't touch other files. Memories that were `derived_from` the old one are marked until the agent has looked at each. A second correction of the same memory is refused unless it replaces the first or is marked as contradicting it, and a dispute stays open when only one side is corrected.
 
-Logs, chats and summaries stay as they were written. When a search shows an older entry that says what was corrected later, a line below it says what holds now: `Since then, on 2026-12-20: itm_2506a6 The harbor office closes at four on Fridays.` The match goes by words, so an entry that says the old thing in quite different words is not noticed.
-
 Only you can erase words, with `scripts/erase.py` or on the page. `memory/item-questions/<id>.json` may hold questions the memory answers; they are searched but never shown.
 
 ### Checks
@@ -160,15 +157,6 @@ Entries you add by hand need only the `- `. One without an id is called by a che
 `look_on` is the day it is due, if there is one, and never changes: a promise that was put off (`look_again`) is still late. `came` is `kept`, `withdrawn` or `broken`. Until then every session opens with it, whatever the handoff says.
 
 Memories, outcomes and promises that are `derived_from` something which has changed since are marked. `reviewed` takes the mark off: somebody looked, and it still stands.
-
-## Overlooked
-
-```json
-[{"id": "ovl_7a11c4", "day": "2026-12-14", "time": "18:21:07", "who": "Agent", "kind": "promise",
-  "words": "I'll send the plan to the carpenter by Friday.", "found": "2026-12-15T23:21"}]
-```
-
-A session that breaks off can't write down what was settled in it. The background job that sums up a day therefore also names promises, decisions, rules, corrections and failures that stand only in the log. The runtime keeps one only if the words are in that entry, and yours only if you wrote them yourself. It keeps the whole sentence, so that "don't delete the backups" can't come back as "delete the backups". The agent sees it for two weeks, writes the record itself, and answers with `settle`: `recorded` or `not needed`. An answered one never comes back.
 
 ## Rules
 

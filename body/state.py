@@ -98,17 +98,15 @@ class State:
             self.conn.execute("INSERT INTO said(at, channel, text, file) VALUES (?,?,?,?)",
                               (datetime.now().isoformat(timespec="milliseconds"), channel, text, file))      # an answer can come within the second
 
-    def wrote(self, words: str, of: str = "") -> dict | None:
+    def wrote(self, words: str) -> dict | None:
         """The last message in which Operator wrote these very words themselves, with the sentence they stand in: not what they forwarded, nor what
         came with the key for programs. Line breaks and capitals don't matter. Parts of words don't count, nor does a word or two out of a
-        longer message: "ok" stands in many, and means something else in each. `of`: a message as the log has it; then no other one counts."""
+        longer message: "ok" stands in many, and means something else in each."""
         flat = lambda t: " ".join(str(t or "").split())
         if not (want := straight(flat(words))):
             return None
         there = re.compile(rf"(?<!\w){re.escape(want)}(?!\w)", re.I)
-        for r in self.conn.execute("SELECT id, received, channel, text, meta FROM inbox ORDER BY id DESC"):
-            if of and straight(flat(r["text"]))[:200] != straight(flat(of))[:200]:
-                continue
+        for r in self.conn.execute("SELECT id, received, channel, meta FROM inbox ORDER BY id DESC"):
             try:
                 own = json.loads(r["meta"] or "{}").get("own") or ""
             except ValueError:
