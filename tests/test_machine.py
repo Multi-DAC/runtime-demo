@@ -228,7 +228,7 @@ def test_the_pilot_light_lets_a_body_be_that_has_slept_with_the_computer():
     def beats(s):                                                      # what the body does in the time that it is given
         assert s > 2 * 30                                              # it beats every 30 s (Body._heartbeat_loop)
         os.utime(beat)
-    with mock.patch.object(pilot_light.time, "sleep", beats):
+    with mock.patch.object(pilot_light, "time", mock.Mock(wraps=time, sleep=beats)):       # its own only: on a Mac, Python sleeps too while it waits for ps
         assert pilot_light.look(d, print, service=_Service("running"), end=ended.append) == "" and ended == []
 
 
