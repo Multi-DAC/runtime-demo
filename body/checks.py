@@ -27,7 +27,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import paths, store
+from . import lasting, paths, store
 from .protect import elsewhere, names, private
 
 FORMS = "exists PATH · gone PATH · has PATH :: TEXT · lacks PATH :: TEXT · same PATH · newer PATH :: 2d · run SCRIPT.py"
@@ -312,8 +312,7 @@ def failing(home: Path, state: Path) -> list[tuple[dict, str]]:
 
 
 def _quoted(row: dict) -> str:
-    """A memory's words in short, unless a stranger may have put them there: those don't come unasked."""
-    return "from outside, so its words stand only in itself (open_memory)." if row.get("outside") else f"\"{' '.join(str(row.get('content')).split())[:240]}\""
+    return lasting.words_of(row) if row.get("outside") else f"\"{lasting.words_of(row)}\""
 
 
 def orientation(home: Path, state: Path) -> list[str]:

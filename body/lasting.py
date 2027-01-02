@@ -7,6 +7,8 @@ Every field beyond the first version's can be missing, and a reader makes do wit
 older runtime reads a newer home (docs/FORMATS.md, Versions)."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -26,6 +28,43 @@ def signed() -> dict:
     from . import parts
     mind = paths.get("AGENT_MIND") or parts.mind()
     return {"format": VERSION, **({"mind": mind} if mind else {})}
+
+
+def name(sign: str, seed: str, taken) -> str:
+    """A name that no record has yet. Six digits make sixteen million, so among some thousand records two would come out alike before long, and the later one would
+    be written over the earlier."""
+    n = int(hashlib.sha1(seed.encode("utf-8", "replace")).hexdigest()[:6], 16)
+    while taken(f"{sign}_{n:06x}"):
+        n = (n + 1) % 0x1000000
+    return f"{sign}_{n:06x}"
+
+
+def read(path: Path) -> dict:
+    """A record as its file has it; {} when it can't be read. Somebody may be mending it by hand, so it isn't moved aside, as it is where the body reads its own."""
+    try:
+        found = json.loads(path.read_text(encoding="utf-8-sig"))
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def words_of(row: dict, most: int = 240) -> str:
+    """What a memory says, in short, where nobody has asked for that one. What a stranger may have written doesn't come unasked."""
+    if row.get("outside"):
+        return "(from outside, so its words stand only in itself: open_memory)"
+    text = " ".join(str(row.get("content")).split())
+    return text[:most] + (" …" if len(text) > most else "")
+
+
+def says(home: Path, ref: str, most: int = 240) -> str:
+    """The same of a record of any kind, by its name; "" when there is none."""
+    folder = {"itm": "items", "out": "outcomes", "prm": "promises"}.get(ref[:3])
+    if folder:
+        row = read(home / "memory" / folder / f"{ref}.json")
+        return words_of(row if folder == "items" else {"content": row.get("what")}, most) if row else ""
+    from . import projects
+    found = projects.find(home, ref)
+    return words_of({"content": found[1]["text"]}, most) if found else ""
 
 
 def there(home: Path, ref: str) -> bool:

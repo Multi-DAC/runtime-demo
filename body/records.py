@@ -139,7 +139,7 @@ def _messages(home: Path, state: Path, now: datetime, was: dict, new: dict) -> l
 
 def _days(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:
     days = missed_days(home, now)
-    return [(f"days {days[0]}", f"the session record of {len(days)} day(s) is missing, the first of {days[0]}")] if days else []
+    return [(f"days {days[-1]}", f"the session record of {len(days)} day(s) is missing, the first of {days[0]}")] if days else []
 
 
 def missed_days(home: Path, now: datetime) -> list[date]:
@@ -149,35 +149,47 @@ def missed_days(home: Path, now: datetime) -> list[date]:
 
 
 def _memory(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:
-    """What the home's repository had at the last look and the disk has no more. A memory is replaced or let fade, and a daily log only grows."""
+    """What the home's repository had at the last look, or has had since, and the disk has no more. A memory is replaced or let fade, and a daily log only grows."""
     if not (home / ".git").exists():
         return []
     code, head = sync._git(home, "rev-parse", "HEAD")
     if code:
         return []
-    new["commit"], since = head, was.get("commit") or head
+    since = was.get("commit") or head
     if sync._git(home, "cat-file", "-e", f"{since}^{{commit}}")[0]:             # words were erased, and the history with them written anew
         since = head
-    code, out = sync._git(home, "-c", "core.quotepath=false", "diff", "--numstat", "--no-renames", since, "--", "memory")
-    if code:
-        raise OSError(out[-150:])
-    found = []
-    for added, gone, name in (ln.split("\t", 2) for ln in out.splitlines() if ln.count("\t") >= 2):
-        if KEPT.fullmatch(name) and (wrong := _wrong_with(home / name, added, gone)):
-            found.append((name, wrong))
+    found: dict[str, tuple[str, str]] = {}                                      # {file: (what is wrong with it, the commit that has it as it was)}
+    for base in dict.fromkeys((since, head)):                                   # against the newest too: what was written since the last look can have gone as well
+        code, out = sync._git(home, "-c", "core.quotepath=false", "diff", "--numstat", "--no-renames", base, "--", "memory")
+        if code:
+            raise OSError(out[-150:])
+        for added, gone, name in (ln.split("\t", 2) for ln in out.split("\n") if ln.count("\t") >= 2):
+            if KEPT.fullmatch(name) and name not in found and (wrong := _wrong_with(home / name, added, gone)):
+                found[name] = wrong, base[:10]
+    if since != head:                                                           # and what came and went in between
+        code, out = sync._git(home, "-c", "core.quotepath=false", "log", "--format=:%H", "--name-only", "--diff-filter=D", "--no-renames", f"{since}..{head}", "--", "memory")
+        if code:
+            raise OSError(out[-150:])
+        at = ""
+        for ln in filter(None, out.split("\n")):
+            if ln.startswith(":"):
+                at = f"{ln[1:11]}^"
+            elif KEPT.fullmatch(ln) and ln not in found and _wrong_with(home / ln, "", "") == "gone":
+                found[ln] = "gone", at
+    new["commit"] = head                                                        # not before: what couldn't be looked through now is looked through tomorrow
     if not found:
         return []
-    first = ", ".join(f"{n} ({w})" for n, w in found[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
-    return [(f"memory {len(found)} {found[0][0]}", f"{len(found)} file(s) of its memory have lost something since the last look: {first}. "
-                                                   f"As they were: git -C \"{home}\" show {since[:10]}:{found[0][0]}")]
+    name, (_, at) = next(iter(found.items()))
+    first = ", ".join(f"{n} ({w})" for n, (w, _) in list(found.items())[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+    return [(f"memory {len(found)} {name}", f"{len(found)} file(s) of its memory have lost something since the last look: {first}. As it was: git -C \"{home}\" show {at}:{name}")]
 
 
 def _wrong_with(f: Path, added: str, gone: str) -> str:
     try:
-        text = f.read_text(encoding="utf-8", errors="replace")
+        text = f.read_text(encoding="utf-8-sig", errors="replace")
     except FileNotFoundError:
         other = {"projects": f.parent / projects.CLOSED.name, "closed": f.parent.parent}.get(f.parent.name)          # closed since, or taken up again
-        return "" if other and any(other.glob(f"{f.stem}*.md")) else "gone"
+        return "" if other and any(re.fullmatch(rf"{re.escape(f.stem)}(-\d{{8}}-\d{{6}})?", p.stem) for p in other.glob("*.md")) else "gone"
     if not text.strip():
         return "empty"
     if f.suffix == ".json":

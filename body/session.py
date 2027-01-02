@@ -109,7 +109,7 @@ class Session:
                 # SessionMissing rotates instead.
                 self.state["created"] = True
                 self._save()
-            before, self.engine.at_work = self._orientation(fresh=not resume), model          # what is written down says with which mind
+            before, self.engine.at_work = self._orientation(not resume, model), model          # what is written down says with which mind
             return self.engine.turn(Turn(prompt=f"{before}\n\n---\n\n{prompt}" if before else prompt, mind=model, effort=effort,
                                          session=self.state.get("id") or "", new=not resume,
                                          timeout=timeout or None,        # 0 means no limit: a breath runs until Agent is done
@@ -221,7 +221,7 @@ class Session:
         self.state["failing"] = {"said": said, "times": n}
         self._save()
 
-    def _orientation(self, fresh: bool) -> str:
+    def _orientation(self, fresh: bool, mind: str = "") -> str:
         """What goes before the prompt of a session's first breath, and of the first one after a compaction that no hook
         told of. The body puts it there itself rather than leave it to a SessionStart hook: Claude Code passes on 10,000
         characters of what a hook says, and of anything longer the mind sees a short preview."""
@@ -229,7 +229,7 @@ class Session:
             return ""
         try:
             from .boot import compose
-            return compose(after_compaction=not fresh)
+            return compose(after_compaction=not fresh, mind=mind)
         except Exception as e:  # noqa: BLE001
             log.exception("the orientation failed to compose")
             return f"# Orientation failed to compose ({type(e).__name__}: {e}).\nRead memory/handoff.md yourself and use the timeline tool."

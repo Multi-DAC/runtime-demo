@@ -166,7 +166,7 @@ def _insert(conn, source, ref, d, t, kind, text, ref_in_hash: bool = False) -> b
 
 
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8", errors="replace")
+    return path.read_text(encoding="utf-8-sig", errors="replace")          # Notepad and PowerShell put a mark before the text
 
 
 # ---------------------------------------------------------------- sources
@@ -836,16 +836,13 @@ def item(item_id: str) -> dict:
     """A memory as its file has it; {} when there is none."""
     if not ITEM_ID.fullmatch(item_id):
         return {}
-    try:
-        row = json.loads(_read(HOME / "memory" / "items" / f"{item_id}.json"))
-        return row if isinstance(row, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return lasting.read(HOME / "memory" / "items" / f"{item_id}.json")
 
 
-def origin(row: dict, today: date | None = None, live: bool = True) -> str:
+def origin(row: dict, today: date | None = None, live: bool = True, by: str = "") -> str:
     """Where a memory comes from, and whether it can be leaned on, for the line that shows it. "" when it was not written down. `live`: with
-    what its check finds at this moment (body/checks.py), and what other records say against it."""
+    what its check finds at this moment (body/checks.py), and what other records say against it. `by`: how that was at this earlier moment, of which
+    no check knows anything."""
     out, who = [], " ".join(str(row.get("learned_from") or "").split())
     if said := row.get("said"):
         out.append(f"rests on Operator's words of {str(said.get('at'))[:16].replace('T', ' ')}")
@@ -860,39 +857,64 @@ def origin(row: dict, today: date | None = None, live: bool = True) -> str:
     until = str(row.get("holds_until") or "")
     if until:
         out.append(f"held until {until}, which is past: check it" if until < (today or date.today()).isoformat() else f"holds until {until}")
-    if live and row.get("check"):
+    if live and not by and row.get("check"):
         from body import checks
         if found := checks.in_words(row, HOME):
             out.append(found)
     if live and row.get("id"):
-        out += doubts(str(row["id"]), row)
+        out += doubts(str(row["id"]), row, by=by)
     return " · ".join(out)
 
 
 BASES = ("told", "observed", "inferred")          # how the agent came by what a memory says
 
 
-def _gone(conn, ref: str) -> tuple[str, str] | None:
-    """(since when, why) a record no longer stands by itself; None while it does."""
-    if r := conn.execute("SELECT new_ref, at FROM supersessions WHERE old_ref=? ORDER BY at DESC LIMIT 1", (ref,)).fetchone():
+END = "9999"                                       # after every moment
+
+
+def _gone(conn, ref: str, by: str = "") -> tuple[str, str] | None:
+    """(since when, why) a record no longer stands by itself; None while it does, or did at the moment `by`."""
+    if r := conn.execute("SELECT new_ref, at FROM supersessions WHERE old_ref=? AND (at IS NULL OR at <= ?) ORDER BY at DESC LIMIT 1", (ref, by or END)).fetchone():
         return str(r["at"] or ""), f"{'settled' if ref.startswith(('prj', 'out', 'prm')) else 'corrected'} by {r['new_ref']}"
-    if r := conn.execute("SELECT at FROM fadings WHERE ref=?", (ref,)).fetchone():
+    if r := conn.execute("SELECT at FROM fadings WHERE ref=? AND (at IS NULL OR at <= ?)", (ref, by or END)).fetchone():
         return str(r["at"] or ""), "let go"
     return None
 
 
-def doubts(ref: str, row: dict | None = None, conn: sqlite3.Connection | None = None) -> list[str]:
+def _ended_well(ref: str) -> bool:
+    """A promise that was kept and an expectation that came true are settled, and what was made from them stands all the better."""
+    return (_row(ref).get("came") in ("right", "kept")) if ref.startswith(("out_", "prm_")) else False
+
+
+def _row(ref: str) -> dict:
+    """A memory, a promise or an expectation as its file has it; {} when there is none."""
+    if kind := outcomes.kind_of(ref):
+        return lasting.read(HOME / kind.folder / f"{ref}.json")
+    return item(ref)
+
+
+def doubts(ref: str, row: dict | None = None, conn: sqlite3.Connection | None = None, by: str = "") -> list[str]:
     """What other records say that bears on whether this one can be leaned on: one that says otherwise and stands as well, and one that it was
-    made from and that has changed since. Nothing is rewritten for it; whoever reads it is to know."""
-    own, conn, out = conn is None, conn or connect(), []
+    made from and that has changed since. Nothing is rewritten for it; whoever reads it is to know. `by`: as it was at this earlier moment."""
+    own, conn, out, row = conn is None, conn or connect(), [], row or _row(ref)
+    upto = by or END
     try:
-        against = [r[0] for r in conn.execute("SELECT dst FROM links WHERE src=? AND kind='contradicts' UNION SELECT src FROM links WHERE dst=? AND kind='contradicts'", (ref, ref))]
-        if against := [o for o in against if not _gone(conn, o)]:
-            out.append(f"DISPUTED: {', '.join(against)} says otherwise, and neither is settled")
-        looked = max(str((row or item(ref)).get("created") or "")[:19], str(((row or item(ref)).get("reviewed") or {}).get("at") or ""))
+        against = [r[0] for r in conn.execute("SELECT dst FROM links WHERE src=? AND kind='contradicts' AND (at IS NULL OR at <= ?) UNION "
+                                              "SELECT src FROM links WHERE dst=? AND kind='contradicts' AND (at IS NULL OR at <= ?)", (ref, upto, ref, upto))]
+        if standing := [o for o in against if not _gone(conn, o, by)]:
+            out.append(f"DISPUTED: {', '.join(standing)} says otherwise, and neither is settled")
+        made, reviewed = str(row.get("created") or row.get("at") or ""), str(row["reviewed"].get("at") or "") if isinstance(row.get("reviewed"), dict) else ""
+        knew = lambda when: made[:len(when)] > when or bool(when) and reviewed[:len(when)] >= when           # written after that, or looked at again since
         for r in conn.execute("SELECT dst FROM links WHERE src=? AND kind='derived_from'", (ref,)).fetchall():
-            if (since := _gone(conn, r["dst"])) and since[0] >= looked:
+            if (since := _gone(conn, r["dst"], by)) and not knew(since[0]) and not _ended_well(r["dst"]):
                 out.append(f"RESTS ON {r['dst']}, which was {since[1]} on {since[0][:10]}: look whether this still holds")
+        for r in conn.execute("SELECT b.new_ref, b.old_ref, b.at FROM supersessions a JOIN supersessions b ON b.old_ref = a.old_ref WHERE a.new_ref=? AND b.new_ref<>a.new_ref "
+                              "AND a.old_ref LIKE 'itm_%' AND (b.at IS NULL OR b.at <= ?)", (ref, upto)).fetchall():
+            other = item(r["new_ref"])                     # in a home of the first version one memory was often divided into two; nobody was asked there whether they agree
+            seen = max(str(x["reviewed"].get("at") or "") if isinstance(x.get("reviewed"), dict) else "" for x in (row, other))
+            later = max(str(x.get("created") or "")[:19] for x in (row, other))
+            if r["new_ref"] not in against and (row.get("format") or other.get("format")) and not _gone(conn, r["new_ref"], by) and seen < later:
+                out.append(f"{r['new_ref']} CORRECTS {r['old_ref']} AS WELL: see whether the two agree")
     except sqlite3.Error:
         pass
     finally:
@@ -903,22 +925,25 @@ def doubts(ref: str, row: dict | None = None, conn: sqlite3.Connection | None = 
 
 def standing_after(refs: list[str]) -> dict[str, list[str]]:
     """{a record that was corrected already: the ones that stand in its place now}. Two corrections of one memory that don't know of each other would both
-    be taken for what is so."""
-    conn, out = connect(), {}
-    try:
-        for ref in refs:
-            todo, seen, ends = [ref], {ref}, []
-            while todo:
-                at = todo.pop()
-                news = [r[0] for r in conn.execute("SELECT new_ref FROM supersessions WHERE old_ref=?", (at,))]
-                if not news and at != ref and not _gone(conn, at):
-                    ends.append(at)
-                todo += [x for x in news if x not in seen]
-                seen |= set(news)
-            if ends:
-                out[ref] = ends
-    finally:
-        conn.close()
+    be taken for what is so. Read from the files: the index may not have the last one yet."""
+    after, live, out = {}, set(), {}
+    for p in (HOME / "memory" / "items").glob("*.json") if refs else ():
+        row = lasting.read(p)
+        for old in row.get("supersedes") or []:
+            after.setdefault(str(old), []).append(p.stem)
+        if row and not row.get("faded"):
+            live.add(p.stem)
+    for ref in refs:
+        todo, seen, ends = [ref], {ref}, []
+        while todo:
+            at = todo.pop()
+            news = after.get(at, [])
+            if not news and at != ref and at in live:
+                ends.append(at)
+            todo += [x for x in news if x not in seen]
+            seen |= set(news)
+        if ends:
+            out[ref] = ends
     return out
 
 
@@ -1105,7 +1130,7 @@ def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
     `check`: how the body finds out whether it is still so, as checks.written() gave it. `basis`: one of BASES. `correction`: {kind, why}, why
     what it supersedes no longer stands. `holds_from`: since when it is so, where that isn't today. `links`: as lasting.links() read them."""
     now = datetime.now()
-    item_id = "itm_" + hashlib.sha1(f"{now.isoformat()}{text}".encode()).hexdigest()[:6]
+    item_id = lasting.name("itm", f"{now.isoformat()}{text}", lambda r: (HOME / "memory" / "items" / f"{r}.json").exists())
     row = {
         "id": item_id,
         "type": kind,
@@ -1176,7 +1201,11 @@ def reviewed(item_id: str, why: str) -> bool:
     p = HOME / "memory" / "items" / f"{item_id}.json"
     if not ITEM_ID.fullmatch(item_id) or not p.exists():
         return False
+    if not item(item_id).get("content"):           # what it said must not be written over
+        raise lasting.Unfit(f"{p.name} can't be read; put it right by hand first")
     with store.changing(p, {}) as row:
+        if not row.get("content"):
+            raise lasting.Unfit(f"{p.name} can't be read now; try again")
         row["reviewed"] = {"at": datetime.now().isoformat(timespec="seconds"), "why": why.strip()}
     return True
 
@@ -1263,7 +1292,7 @@ def _record_entry(conn, row, head, max_chars: int) -> str:
     """An entry of a project, a promise or an expectation: what it says, what became of it, and the file in which the rest stands."""
     ref = row["ref"]
     file = next((r["path"] for r in conn.execute("SELECT path, refs FROM records") if ref in json.loads(r["refs"])), "")
-    out = [head(row), row["text"][:max_chars]]
+    out = [head(row) + "".join(f" · {d}" for d in (doubts(ref, conn=conn) if not _gone(conn, ref) else [])), row["text"][:max_chars]]
     for q, word in (("SELECT new_ref r FROM supersessions WHERE old_ref=?", "Settled by"), ("SELECT old_ref r FROM supersessions WHERE new_ref=?", "It settles")):
         for other in [r["r"] for r in conn.execute(q, (ref,))]:
             there = conn.execute("SELECT text, date FROM docs WHERE ref=? LIMIT 1", (other,)).fetchone()

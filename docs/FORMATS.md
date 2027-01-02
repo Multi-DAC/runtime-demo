@@ -120,6 +120,7 @@ A check proves only what it looks for. "We don't buy spelt any more" still passe
 # The kiln
 Goal: Bowls come out without cracks.
 Next: Press the foot of each bowl, then fire eight.
+Begun: 2026-12-02 09:55
 Last written: 2026-12-20 09:12
 
 ## Decided
@@ -134,7 +135,7 @@ Entries are added and never removed. The sections are `Decided`, `Tried, and did
 
 An entry ends an earlier one with `settles`: a decision that is taken back, a question that is answered. What nothing has settled still stands. A session opens with every standing decision and open question of each project written in during the last 30 days, however old they are, and the newest failures. The dates inside the file count, not the file's own, so a restored home looks the same as before.
 
-Entries you add by hand need only the `- `. One without an id is called by a checksum of its text until something settles it.
+Entries you add by hand need only the `- `. One without an id is called by a checksum of its text until something settles it; then the id is written into its line.
 
 ## Outcome
 
@@ -144,7 +145,7 @@ Entries you add by hand need only the `- `. One without an id is called by a che
  "came": "wrong", "happened": "Water came in by the chimney", "settled": "2027-03-01T09:10"}
 ```
 
-`sure` is a percentage from 50 to 100. `came` is `right`, `partly`, `wrong` or `never known`, and missing until then. If the agent changes its verdict or reopens the question, the earlier one stays under `before`.
+`sure` is a percentage from 50 to 100. `look_on` never changes; if the agent puts the question off, `look_again` has the next day. `came` is `right`, `partly`, `wrong` or `never known`, and missing until then. If the agent changes its verdict or reopens the question, the earlier one stays under `before`.
 
 ## Promise
 
@@ -153,7 +154,9 @@ Entries you add by hand need only the `- `. One without an id is called by a che
  "came": "kept", "happened": "Sent on the 17th", "settled": "2026-12-17T11:02", "format": 2, "mind": "claude-opus-5-6"}
 ```
 
-`look_on` is the day it is due, if there is one. `came` is `kept`, `withdrawn` or `broken`. Until then every session opens with it, whatever the handoff says.
+`look_on` is the day it is due, if there is one, and never changes: a promise that was put off (`look_again`) is still late. `came` is `kept`, `withdrawn` or `broken`. Until then every session opens with it, whatever the handoff says.
+
+Memories, outcomes and promises that are `derived_from` something which has changed since are marked. `reviewed` takes the mark off: somebody looked, and it still stands.
 
 ## Rules
 

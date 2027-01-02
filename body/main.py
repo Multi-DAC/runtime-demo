@@ -291,7 +291,7 @@ class Body:
             prompt, self.stopped_note = f"({self.stopped_note})\n\n{prompt}", ""
         if not mind:
             with may_fail("where things stand, for another mind"):
-                prompt = self.taken_over(prompt)
+                prompt = self.taken_over(prompt, model)
         try:
             try:
                 res = self.session.breathe(prompt, kind=kind, label=label, effort=effort, model=model, **kw)
@@ -311,7 +311,7 @@ class Body:
             self.last_good = stamp(datetime.now())
             if not mind:
                 with may_fail("noting which mind was chosen"), State(self.cfg.state_dir) as db:
-                    db.set("chosen_mind", parts.mind())
+                    db.set("chosen_mind", boot.as_chosen(model))            # not the one that is chosen by now: that one hasn't been here yet
             self.tools_were_there(began, label)
             with may_fail("the look at the guard"):
                 self.guard_was_there(began, label)
@@ -436,10 +436,16 @@ class Body:
         if here:
             self.session.rotate(f"the mind changes from {was} to {new}")          # the next one begins with the handoff, the letter and the exchanges
 
-    def taken_over(self, prompt: str) -> str:
+    def hand_over_first(self) -> None:
+        """Before anything that another mind would be the first to do: a run in this same pass may have chosen it."""
+        if not self.asleep() and not self.holds():
+            with may_fail("the last breath of the mind that goes"):
+                self.maybe_hand_over(datetime.now())
+
+    def taken_over(self, prompt: str, mind: str) -> str:
         """In the middle of a session, a mind that has been here before takes over without a handoff. What it knew is as old as its last day, so it is shown what is
         on record; a new session's orientation has that by itself (body/boot.py)."""
-        if not self.session.state.get("breaths") or not (was := boot.changed_from(self.cfg.state_dir)):
+        if not self.session.state.get("breaths") or not (was := boot.changed_from(self.cfg.state_dir, mind)):
             return prompt
         return f"{boot.NEW_MIND.format(was=was)}\n\n{bearings.view(self.cfg.home, self.cfg.state_dir)}\n\n---\n\n{prompt}"
 
@@ -482,6 +488,7 @@ class Body:
             if not model or was == model:
                 return
             db.set("mind", model)
+            db.set("handed_over", "")                            # the change has happened; the next one is another matter, also one to the same mind
             known = {*json.loads(db.get("minds") or "[]"), was}
             db.set("minds", json.dumps(sorted(filter(None, {*known, model}))))
         if was:
@@ -809,6 +816,7 @@ class Body:
                 break
             time.sleep(0.5)
             pending = self._ready() or pending
+        self.hand_over_first()
         now = datetime.now()
         prompt, label = compose_inbox_prompt(pending, now)
         ids = [m["id"] for m in pending]
@@ -1394,13 +1402,11 @@ class Body:
         with may_fail("the look at the side jobs"):
             side.settle(self.cfg.home, self.cfg.state_dir)
         held = self.holds()
+        self.hand_over_first()                                   # before yesterday's session is closed: its handoff is for the one who was in it
         if not self.asleep() and not held:
             self.maybe_rotate_for_new_day(now)
         with may_fail("sending what is unsent"):
             self.flush_unsent()
-        if not self.asleep() and not self.holds():
-            with may_fail("the last breath of the mind that goes"):
-                self.maybe_hand_over(now)
         with may_fail("the look at the sign-in"):
             self.watch_signin(now)
         self.answer_inbox()
@@ -1424,6 +1430,8 @@ class Body:
                 if todo[0].needs_model and (self.asleep() or self.holds()):      # an earlier one in this pass met a cap, an outage or the limit
                     self.scheduler.restore([todo.pop(0)], self.holds() or "the mind can't be reached")
                     continue
+                if todo[0].needs_model:
+                    self.hand_over_first()
                 self.run_drive(todo.pop(0))      # from here on it is run_drive's to put back
                 ran += 1
                 if self.stop.is_set():

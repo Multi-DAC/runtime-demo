@@ -24,7 +24,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RUNTIME))
 
 from body import lasting, paths, sync  # noqa: E402
-from body.secrets import classify, without_secrets  # noqa: E402
+from body.secrets import MAX_BYTES, classify, without_secrets  # noqa: E402
 from body.state import State  # noqa: E402
 
 SKIP = {".git", "index", "node_modules", "__pycache__", ".venv", "venv"}
@@ -44,13 +44,26 @@ To go on with it in this runtime: put `home/` where the agent home is to be, and
 
 
 def files(home: Path, private: bool) -> Iterator[tuple[str, Path]]:
-    """What belongs to the home: what its git knows or would take in; without git, all but what can be made again."""
+    """What belongs to the home: what its git knows or would take in; without git, all but what can be made again. A link comes too, and a folder that is a
+    repository of its own, of which git says no more than the name."""
     code, out = sync._git(home, "-c", "core.quotepath=false", "ls-files", "-z", "-co", "--exclude-standard") if (home / ".git").exists() else (1, "")
     names = set(filter(None, out.split("\0"))) if code == 0 else {p.relative_to(home).as_posix() for p in home.rglob("*") if not SKIP & set(p.relative_to(home).parts)}
     for n in sorted(names):
         p = home / n
-        if p.is_file() and not p.is_symlink() and n.split("/")[0] not in SKIP and (private or not n.startswith("private/")):
+        if (p.is_file() or p.is_symlink() or code == 0 and p.is_dir()) and n.split("/")[0] not in SKIP and (private or not n.startswith("private/")):
             yield n, p
+
+
+def _by_pieces(blob: bytes, size: int = 1_000_000) -> tuple[bytes, str]:
+    """without_secrets for a file that is too large to be looked through at once, cut where lines end."""
+    out, kinds, a = [], [], 0
+    while a < len(blob):
+        b = len(blob) if len(blob) - a <= size else blob.rfind(b"\n", a, a + size) + 1 or a + size
+        piece, kind = without_secrets(blob[a:b])
+        out.append(piece)
+        kinds += filter(None, kind.split(", "))
+        a = b
+    return b"".join(out), ", ".join(dict.fromkeys(kinds))
 
 
 def messages(state: Path) -> Iterator[dict]:
@@ -87,6 +100,9 @@ def write(to: Path, home: Path, state: Path, private: bool = False) -> dict:
             for name, p in files(home, private):
                 if p.resolve() in (to.resolve(), part.resolve()):
                     continue
+                if p.is_symlink() or p.is_dir():
+                    left.append(f"home/{name}: left out, it is {'a link' if p.is_symlink() else 'a repository of its own'}")
+                    continue
                 try:
                     blob = p.read_bytes()
                 except OSError as e:
@@ -98,11 +114,15 @@ def write(to: Path, home: Path, state: Path, private: bool = False) -> dict:
                     continue
                 if what:
                     left.append(f"home/{name}: {f'{kind}, blacked out' if what == 'redact' else f'it may hold a {kind}; look before you pass this on'}")
+                if not what and len(blob) > MAX_BYTES and b"\0" not in blob[:8000]:
+                    blob, found = _by_pieces(blob)
+                    if found:
+                        left.append(f"home/{name}: {found}, blacked out")
                 put(f"home/{name}", without_secrets(blob)[0] if what == "redact" else blob)
             n["files"] = len(sums)
             for name, rows in ((MESSAGES, messages(state)), (RUNS, runs(state))):
                 lines = [json.dumps(r, ensure_ascii=False) for r in rows]
-                blob, found = without_secrets(("\n".join(lines) + "\n").encode("utf-8") if lines else b"")
+                blob, found = _by_pieces(("\n".join(lines) + "\n").encode("utf-8", "replace") if lines else b"")
                 if found:
                     left.append(f"{name}: {found}, blacked out")
                 put(name, blob)
@@ -123,6 +143,7 @@ def write(to: Path, home: Path, state: Path, private: bool = False) -> dict:
 def check(at: Path) -> list[str]:
     """What is wrong with one, and what it can't bear out."""
     wrong, plain = [], lambda t: " ".join(str(t).replace("’", "'").split()).lower()
+    words = lambda said: re.sub(r"^… | …$", "", plain(said.get("words")))                  # of a very long sentence only a part was kept (body/state.py)
     with zipfile.ZipFile(at) as z:
         names = set(z.namelist())
         sums = json.loads(z.read(MANIFEST))["sha256"]
@@ -131,18 +152,18 @@ def check(at: Path) -> list[str]:
                 wrong.append(f"{name} is missing")
             elif hashlib.sha256(z.read(name)).hexdigest() != want:
                 wrong.append(f"{name} has been changed")
-        theirs = [json.loads(ln) for ln in z.read(MESSAGES).decode("utf-8").splitlines() if ln.strip()]
+        theirs = [json.loads(ln) for ln in z.read(MESSAGES).decode("utf-8").split("\n") if ln.strip()]          # some signs that a message may hold end a line for splitlines()
         by = {}
         for m in theirs:
             if m["to"] == "agent":
                 by.setdefault(str(m["at"])[:19], []).append(plain(m.get("own") or m.get("text") or ""))
         for name in sorted(n for n in names if re.fullmatch(r"home/memory/items/[^/]+\.json", n)):
             try:
-                said = json.loads(z.read(name)).get("said")
+                said = json.loads(z.read(name).decode("utf-8-sig")).get("said")
             except (ValueError, AttributeError):
                 wrong.append(f"{name} can't be read")
                 continue
-            if isinstance(said, dict) and not any(plain(said.get("words")) in t for t in by.get(str(said.get("at"))[:19], [])):
+            if isinstance(said, dict) and not any(words(said) in t for t in by.get(str(said.get("at"))[:19], [])):
                 wrong.append(f"{name} quotes Operator, and the message of {said.get('at')} is not in the file")
     return wrong
 
@@ -167,13 +188,14 @@ def main() -> int:
             print(f"{a.file} is there already; choose another name.")
             return 2
         got = write(a.file, paths.home(), paths.state(), a.private)
+        wrong = check(a.file)
     except (OSError, ValueError, KeyError, sqlite3.Error, zipfile.BadZipFile) as e:
         print(f"It didn't work: {e}")
         return 1
     print(f"{a.file}: {got['files']} files of the home, {got['messages']} messages, {got['runs']} runs. It is not locked: whoever has it can read all of it.")
     if got["left"]:
         print("Left out, or to be looked at:\n" + "\n".join(f"- {x}" for x in got["left"]))
-    if wrong := check(a.file):
+    if wrong:
         print("And this is wrong with it:\n" + "\n".join(f"- {x}" for x in wrong))
         return 1
     return 0

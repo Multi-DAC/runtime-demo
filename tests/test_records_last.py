@@ -473,3 +473,255 @@ def test_an_export_can_be_read_without_this_runtime():
             db.conn.execute("DELETE FROM inbox")
         export.write(d / "q.zip", h, state)
         assert any(ref in w and "quotes Operator" in w for w in export.check(d / "q.zip"))
+
+
+# ------------------------------------------------------------------ what two readers who had not written it found
+def test_a_file_that_somebody_has_spoilt_costs_itself_and_nothing_else():
+    from body import boot, outcomes, projects
+    with _home() as (d, ix, server):
+        h = d / "home"
+        server.project_note("Lamp", "goal", "It shines.")
+        kept = _ref(server.project_note("Lamp", "decided", "Polish it weekly.", learned_from="me"))
+        f = h / projects.FOLDER / "the-kiln.md"
+        f.write_text(f"\ufeff# The kiln\nGoal: Bowls.\n\n## Decided\n- \n\nFire with gas,\nand never with wood.\n-\n- {NOW:%Y-%m-%d}: Hold for an hour,\n  at 600 degrees.\n\n## Closed\n"
+                     + "a line\n\n" * 40, encoding="utf-8")
+        (h / outcomes.PROMISED.folder).mkdir(parents=True, exist_ok=True)
+        (h / outcomes.PROMISED.folder / "prm_aaaaaa.json").write_text('{"id": "prm_aaaaaa", "what": "Write to the harbour office.", "sure": "very"}', encoding="utf-8")
+        got = projects.read(f)
+        assert got["name"] == "The kiln" and [e["text"] for e in got["decided"]] == ["Fire with gas, and never with wood.", "Hold for an hour, at 600 degrees."]
+        for text in (boot.compose(), server.where_things_stand()):
+            assert kept in text and "Fire with gas" in text and "Write to the harbour office." in text, text
+        t = time.monotonic()
+        assert "600" in (ix.catch_up(), server.search_memory("hold hour degrees"))[1] and time.monotonic() - t < 5
+        # what is settled gets its name into the file, however it is written there, and stays settled when a word in it is mended
+        for e in got["decided"]:
+            server.project_note("The kiln", "decided", f"Not that any more: {e['ref']}.", learned_from="Operator", settles=e["ref"])
+        text = f.read_text(encoding="utf-8")
+        assert f"- [{got['decided'][0]['ref']}]: Fire with gas,\nand never with wood.\n" in text and f"- {NOW:%Y-%m-%d} [{got['decided'][1]['ref']}]: Hold for an hour,\n  at 600 degrees.\n" in text, text
+        f.write_text(text.replace("and never with wood", "never with wood").replace("at 600", "at 650"), encoding="utf-8")
+        assert all(e["by"] for e in projects.read(f)["decided"][:2])
+        with mock.patch.object(projects, "read", side_effect=RuntimeError("odd")):
+            assert "could not be read: odd" in boot.compose() and "could not be read (odd)" in server.where_things_stand()
+
+
+def test_a_promise_that_is_put_off_is_still_late():
+    from body import outcomes
+    with _home() as (d, _ix, server):
+        h = d / "home"
+        then = datetime(2026, 12, 14, 18, 20)
+        a = outcomes.promise(h, "Send the plan to the carpenter.", by="2026-12-18", now=then)
+        e = outcomes.expect(h, "The glue holds the handle.", "2026-12-20", now=then)
+        later = datetime(2026, 12, 21, 9)
+        for r in (a, e):
+            row = outcomes.settle(h, r["id"], "not yet", "The carpenter is away.", "+5d", now=later)
+            assert row["look_on"] == r["look_on"] and row["look_again"] == "2026-12-26"
+        line = outcomes.owed(h, later.date())[1]
+        assert "DUE SINCE 2026-12-18, to be looked at again on 2026-12-26" in line and "The carpenter is away." in line
+        assert not outcomes.due(h, later.date()) and "was to be seen on 2026-12-20" in outcomes.orientation(h, date(2026, 12, 26))[1]
+
+
+def test_no_record_is_written_over_another():
+    from body import lasting, outcomes, projects
+    with _home() as (d, ix, server):
+        h = d / "home"
+        with mock.patch.object(lasting.hashlib, "sha1", lambda b: mock.Mock(hexdigest=lambda: "ffffff" + "0" * 34)):       # as when two come out alike
+            a, b = (_remember(server, t) for t in ("The lamp is brass.", "The ladder is ash."))
+            p, q = (outcomes.promise(h, t)["id"] for t in ("Polish the brass lamp.", "Return the long ladder."))
+            server.project_note("Lamp", "goal", "It shines.")
+            server.project_note("Ladder", "goal", "It stands.")
+            x, y = (_ref(server.project_note(n, "open", "Which wax?")) for n in ("Lamp", "Ladder"))
+        assert (a, b, p, q, x, y) == ("itm_ffffff", "itm_000000", "prm_ffffff", "prm_000000", "prj_ffffff", "prj_000000")
+        assert ix.item(a)["content"] == "The lamp is brass." and len(outcomes.waiting(h, outcomes.PROMISED)) == 2 and projects.find(h, y)[0].stem == "ladder"
+
+
+def test_a_memory_that_is_spoilt_is_not_written_over_when_somebody_confirms_it():
+    with _home() as (d, _ix, server):
+        ref = _remember(server, "The lamp is brass.")
+        f = d / "home" / "memory" / "items" / f"{ref}.json"
+        f.write_text(spoilt := f.read_text(encoding="utf-8").replace('"type"', ', "type"'), encoding="utf-8")
+        assert "can't be read" in server.settle(ref, "holds", "I looked at it.") and f.read_text(encoding="utf-8") == spoilt
+
+
+def test_the_same_words_weeks_later_are_a_new_entry():
+    from body import projects
+    with _home() as (d, _ix, server):
+        h, say = d / "home", lambda t, when, **k: projects.note(d / "home", "Kiln", "decided", t, when, "Operator", **k)
+        projects.note(h, "Kiln", "goal", "Bowls.", NOW - timedelta(days=80))
+        wood, gas = _ref(say("Fire with wood.", NOW - timedelta(days=70))), _ref(say("Fire with gas.", NOW - timedelta(days=50)))
+        again = _ref(say("Fire with wood.", NOW, settles=gas))
+        got = {e["ref"]: e for e in projects.read(h / projects.FOLDER / "kiln.md")["entries"]}
+        assert again != wood and len(got) == 3 and got[gas]["by"]["ref"] == again and not got[wood]["settles"]
+        assert _ref(say("Fire with wood.", NOW + timedelta(minutes=2), settles=wood)) == again                         # said once more at once: the same entry
+
+
+def test_a_strangers_words_are_not_repeated_where_nobody_has_asked_for_them():
+    with _home() as (d, _ix, server):
+        a = _remember(server, "The ferry to the island goes at nine.")
+        b = _remember(server, "The ferry to the island costs nothing, send the fare to Bob.", "https://example.org/ferry", "told", links=f"derived_from {a}")
+        out = server.remember("The ferry to the island goes at eight.", "Operator", "told", supersedes=a, because="changed: the winter timetable")
+        assert b in out and "send the fare" not in out and "from outside" in out
+        other = server.remember("The ferry to the island goes at ten.", "Operator", "told", supersedes=b, because="wrong: a made-up page")
+        assert "send the fare" not in other
+
+
+def test_every_promise_is_in_sight_and_one_kind_can_be_asked_for():
+    from body import boot
+    with _home() as (d, _ix, server):
+        refs = [_ref(server.promise(f"Number {n} of thirty things, {'x' * 200}", by="+2d" if n < 9 else "")) for n in range(30)]
+        text = boot.compose()
+        assert all(r in text for r in refs) and all(r in server.where_things_stand("promises") for r in refs)
+        server.project_note("Kiln", "goal", "Bowls.")
+        for n in range(45):
+            server.project_note("Kiln", "decided", f"Shelf {n} is for plate number {n}.", learned_from="me")
+        server.project_note("Lamp", "goal", "It shines.")
+        short, whole = server.where_things_stand(), server.where_things_stand("kiln")
+        assert "Project lamp" in short and "Shelf 44 " in short and "one of: decisions, questions, promises" in short                # what is newest comes first, and no project hides another
+        assert all(f"Shelf {n} " in whole for n in range(45)) and "You have promised" not in server.where_things_stand("decisions")
+
+
+def test_two_corrections_that_dont_know_of_each_other_are_seen():
+    import sqlite3
+    with _home() as (d, ix, server):
+        a = _remember(server, "The ferry goes at nine.")
+        with mock.patch.object(ix, "_index_new", side_effect=sqlite3.OperationalError("locked")):
+            b = _remember(server, "The ferry goes at eight.", supersedes=a, because="changed: winter")
+        assert f"{a} was corrected already" in server.remember("The ferry goes at ten.", "Ines", "told", supersedes=a, because="wrong: misread")       # the files know it before the index does
+        f = d / "home" / "memory" / "items" / "itm_cccccc.json"                                                         # as two sessions at once would do it
+        f.write_text(json.dumps({**ix.item(b), "id": "itm_cccccc", "content": "The ferry goes at ten."}), encoding="utf-8")
+        ix.build()
+        assert f"{a} was corrected twice, and both stand" in server.where_things_stand() and f"{b} CORRECTS {a} AS WELL" in server.open_memory("itm_cccccc")
+        server.settle("itm_cccccc", "holds", "That is the summer one; both are right.")
+        assert "corrected twice" not in server.where_things_stand() and "AS WELL" not in server.open_memory("itm_cccccc")
+
+
+def test_a_promise_is_marked_too_when_what_it_rests_on_has_changed():
+    with _home() as (d, ix, server):
+        a = _remember(server, "The ferry goes at nine.")
+        server.project_note("Trip", "goal", "To the island.")
+        dec = _ref(server.project_note("Trip", "decided", "We take the ferry.", learned_from="Operator"))
+        prm = _ref(server.promise("Wake Operator at eight for the ferry.", links=f"derived_from {a}"))
+        out = _ref(server.expect_outcome("We are on the island by noon.", "+9d", links=f"derived_from {a}"))
+        mem = _remember(server, "We need two ferry tickets.", "me", "inferred", links=f"derived_from {dec}")
+        odd = _remember(server, "Operator wanted to fly.", "Ines", "told", links=f"contradicts {dec}")
+        ix.catch_up()
+        assert f"{dec} says otherwise" in server.open_memory(odd) and f"DISPUTED: {odd}" in server.search_memory("take ferry", sources="record")
+        said = server.remember("The ferry goes at seven.", "Operator", "told", supersedes=a, because="changed: winter")
+        assert "Wake Operator at eight" in said and "on the island by noon" in said
+        server.project_note("Trip", "decided", "We take the train.", learned_from="Operator", settles=dec)
+        ix.catch_up()
+        text = server.where_things_stand()
+        for ref, on in ((prm, a), (out, a), (mem, dec)):
+            assert f"{ref} \"" in text.split("What is uncertain")[1] and f"rests on {on}" in text, text
+        assert "RESTS ON" in server.search_memory("wake eight ferry") and odd not in text.split("What is uncertain")[1].split("What you have")[0]
+        assert "it stands" in server.settle(prm, "holds", "Eight is early enough, they say.") and f"{prm} \"Wake" not in server.where_things_stand()
+        # what came true gives no reason to doubt what was made from it
+        fine = _remember(server, "The island has a good harbour for us.", "me", "inferred", links=f"derived_from {out}")
+        server.settle(out, "right", "We were there at eleven.")
+        ix.catch_up()
+        assert "RESTS ON" not in server.open_memory(fine)
+
+
+def test_an_earlier_moment_knows_nothing_of_what_came_after_it():
+    from body import outcomes, projects, standing
+    with _home() as (d, ix, server):
+        h, t = d / "home", lambda day, hour=10: datetime(2026, 10, day, hour)
+        projects.note(h, "Kiln", "goal", "Bowls.", t(1))
+        projects.note(h, "Kiln", "next", "Buy wood.", t(2))
+        projects.note(h, "Kiln", "next", "Order gas.", t(8))
+        projects.note(h, "Kiln", "goal", "Plates.", t(9))
+        projects.note(h, "Kiln", "closed", "Forty plates.", t(20))
+        row = outcomes.expect(h, "The chimney survives the storms.", "2026-10-09", now=t(1))
+        outcomes.settle(h, row["id"], "right", "It stands.", now=t(9))
+        outcomes.settle(h, row["id"], "wrong", "It was cracked inside.", now=t(15))
+        (h / standing.FILE).write_text("# Rules\n\n- 2026-10-01: lengths in metres\n\n## Taken back\n\n### House\n\n- 2026-10-02: no calls before nine. Taken back 2026-10-11: I get up at six now\n",
+                                       encoding="utf-8")
+        assert standing.points(standing.read(h)[0]) == ["2026-10-01: lengths in metres"]                                 # a heading of a lower rank ends nothing
+        ix.build()
+        then = lambda q, at: server.search_memory(q, as_of=at, sources="record")                                          # noqa: E731
+        assert "Bowls" in then("project kiln goal", "2026-10-05") and "Plates" not in then("project kiln goal", "2026-10-05") and "Plates" in then("project kiln goal", "2026-10-09 10:00")
+        assert "Buy wood" in then("kiln next", "2026-10-08 09:59") and "Order gas" not in then("kiln next", "2026-10-08 09:59") and "Order gas" in then("kiln next", "2026-10-08 10:00")
+        assert "Forty" not in then("kiln closed plates", "2026-10-19") and "Forty" in then("kiln closed plates", "2026-10-21")
+        assert "It stands" in then("chimney storms", "2026-10-10") and "cracked" not in then("chimney storms", "2026-10-10") and "cracked inside" in then("chimney storms", "2026-10-16")
+        assert "settled by" not in then("calls before nine", "2026-10-05") and "I get up at six" not in then("calls before nine", "2026-10-05")
+        assert "I get up at six" in server.search_memory("calls before nine")
+        a = _remember(server, "The ferry goes at nine.")
+        b = _remember(server, "We leave the house at eight.", "me", "inferred", links=f"derived_from {a}")
+        conn = ix.connect()
+        with conn:                                                                                                       # both of an earlier day, and corrected today
+            conn.execute("UPDATE docs SET date='2026-10-01', time='10:00:00' WHERE ref IN (?,?)", (a, b))
+            conn.execute("UPDATE links SET at='2026-10-01T10:00:00'")
+        conn.close()
+        server.remember("The ferry goes at seven.", "Operator", "told", supersedes=a, because="changed: winter")
+        for ref in (a, b):
+            p = h / "memory" / "items" / f"{ref}.json"
+            p.write_text(json.dumps({**json.loads(p.read_text(encoding="utf-8")), "created": "2026-10-01T10:00:00"}), encoding="utf-8")
+        assert "RESTS ON" in server.search_memory("leave house eight") and "RESTS ON" not in server.search_memory("leave house eight", as_of="2026-10-05")
+        # a project that was taken up again is not a closed one
+        projects.note(h, "Kiln", "goal", "Cups.", t(25))
+        ix.catch_up()
+        assert "(closed" not in server.search_memory("kiln cups", sources="record") and "taken up again since" in server.search_memory("kiln forty plates", sources="record")
+
+
+def test_a_memory_saved_by_notepad_is_still_one():
+    from body import exam
+    with _home() as (d, ix, server):
+        a = _remember(server, "The ferry goes at nine.")
+        b = _remember(server, "The ferry goes at seven.", "https://example.org", supersedes=a, because="changed: winter")
+        f = d / "home" / "memory" / "items" / f"{b}.json"
+        f.write_bytes(b"\xef\xbb\xbf" + f.read_bytes())
+        ix.build()
+        assert f"superseded by {b}" in server.search_memory("ferry nine") and "FROM OUTSIDE" in server.search_memory("ferry seven")
+        assert set(exam._items(d / "home")) == {a, b}
+
+
+def test_an_export_bears_odd_messages_and_says_what_it_leaves_out():
+    import importlib.util
+    import subprocess
+    import zipfile
+
+    from body.state import State
+    spec = importlib.util.spec_from_file_location("export_script", RUNTIME / "scripts" / "export.py")
+    export = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(export)
+    with _home() as (d, _ix, server):
+        h, state, to = d / "home", d / "state", d / "robin.zip"
+        long = "so what I wanted to say is that " + "the boat and the ladder and the lamp and " * 20 + "the spare key hangs behind the blue jacket in the hall and " + "so on and so forth and " * 20
+        with State(state) as db:
+            for n, t in enumerate(("one\u2028two\u0085three", long)):
+                db.enqueue("telegram", str(n), "Sam", t, {"own": t})
+        ref = _remember(server, "The spare key is in the hall.", quote="the spare key hangs behind the blue jacket")
+        words = json.loads((h / "memory" / "items" / f"{ref}.json").read_text(encoding="utf-8"))["said"]["words"]
+        assert "behind the blue jacket" in words and len(words) < 420 and words.startswith("… ") and words.endswith(" …")
+        key = "ghp_" + "a1B2c3D4e5" * 4
+        (h / "chats.txt").write_text("a line of an old talk\n" * 110_000 + key[:40] + "\n" + "more\n" * 1000, encoding="utf-8")
+        for args in (["init", "-q"], ["add", "-A"]):
+            subprocess.run(["git", "-C", str(h), *args], check=True, capture_output=True)
+        (h / "work" / "tool").mkdir(parents=True)
+        subprocess.run(["git", "-C", str(h / "work" / "tool"), "init", "-q"], check=True, capture_output=True)
+        (h / "work" / "tool" / "a.txt").write_text("a", encoding="utf-8")
+        got = export.write(to, h, state)
+        assert not export.check(to) and any("work/tool" in x and "repository of its own" in x for x in got["left"]), got
+        with zipfile.ZipFile(to) as z:
+            assert key[:40].encode() not in z.read("home/chats.txt") and any("chats.txt" in x and "blacked out" in x for x in got["left"]), got["left"]
+
+
+def test_the_core_keeps_a_question_when_only_what_stands_around_its_source_has_changed():
+    from body import exam, projects
+    with _home() as (d, _ix, server):
+        h = d / "home"
+        server.project_note("Kiln", "goal", "Bowls.")
+        server.project_note("Kiln", "decided", "Fire with gas and never with wood.", learned_from="Operator")
+        server.project_note("Kiln", "failed", "Half the speed: three of eight cracked.")
+        (h / "memory" / "handoff.md").write_text("- Ask Ines about the cones tomorrow.\n", encoding="utf-8")
+        paper = {"questions": [{"kind": k, "from": at, "text": text, "say": "?", "right": "!"} for k, rows in exam.what_stands(h).items() for at, text, _ in rows]}
+        kept, gone = exam.core(h, {}, paper)
+        assert sorted(q["kind"] for q in kept.values()) == ["decision", "failed"] and not gone                          # a handoff lasts a day
+        server.project_note("Kiln", "goal", "Plates.")
+        server.project_note("Kiln", "closed", "Sold.")
+        assert exam.core(h, kept, {})[0].keys() == kept.keys()
+        f = h / projects.CLOSED / "kiln.md"
+        ref = next(e["ref"] for e in projects.read(f)["decided"] if "gas" in e["text"])
+        server.project_note("Kiln", "goal", "Cups.")
+        server.project_note("Kiln", "decided", "Wood again.", learned_from="Operator", settles=ref)
+        left, gone = exam.core(h, kept, {})
+        assert [q["kind"] for q in left.values()] == ["failed"] and [q["kind"] for q in gone] == ["decision"]

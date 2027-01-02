@@ -279,6 +279,39 @@ def test_a_project_that_is_closed_is_no_loss_and_one_that_is_gone_is():
         assert "cellar.md" in words and "lines fewer" in words and f"{ref}.json (gone)" in words and "roof" not in words
 
 
+def test_what_came_and_went_between_two_looks_is_missed_too():
+    from body import outcomes, projects
+    with _life() as (d, _):
+        home = d / "home"
+        projects.note(home, "Kiln", "goal", "Bowls.")
+        projects.note(home, "Kiln two", "goal", "Plates.")
+        projects.note(home, "Kiln two", "closed", "Sold.")
+        _commit(home)
+        assert _told(d) == []
+        a, b = (outcomes.promise(home, w)["id"] for w in ("Bring the ladder back.", "Send the plan to Ines."))
+        _commit(home, "at ten")
+        (home / outcomes.PROMISED.folder / f"{a}.json").unlink()
+        _commit(home, "at three")
+        (home / outcomes.PROMISED.folder / f"{b}.json").unlink()                        # and this one has not been committed away yet
+        (home / projects.FOLDER / "kiln.md").unlink()                                   # another closed one whose name begins the same is not it
+        with mock.patch.object(records, "_wrong_with", side_effect=OSError("in use")):
+            assert "could not be looked through" in _told(d)[0]
+        [words] = [w for w in _told(d) if "memory" in w]                                # what could not be looked through is not given up for it
+        assert f"{a}.json (gone)" in words and f"{b}.json (gone)" in words and "kiln.md (gone)" in words, words
+        sync._git(home, "checkout", "--", "memory")
+        (home / outcomes.PROMISED.folder / f"{a}.json").unlink(missing_ok=True)
+        assert not [w for w in _told(d) if "memory" in w]
+
+
+def test_a_further_day_without_a_record_is_told_of_as_well():
+    days = [date(2026, 12, 1)]
+    with _home() as (d, _ix, _s), mock.patch.object(records, "missed_days", lambda h, now: days):
+        assert "1 day(s) is missing" in "".join(_told(d))
+        assert not [w for w in _told(d) if "day(s)" in w]
+        days.append(date(2026, 12, 3))
+        assert "2 day(s) is missing" in "".join(_told(d))
+
+
 def test_erased_words_are_not_missed():
     with _life() as (d, _):
         home = d / "home"

@@ -75,7 +75,7 @@ def _lines(text: str) -> list[str]:
 
 def _text(p: Path) -> str:
     try:
-        return p.read_text(encoding="utf-8", errors="replace")
+        return p.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return ""
 
@@ -100,9 +100,9 @@ def _items(home: Path) -> dict[str, dict]:
     return out
 
 
-def what_stands(home: Path, today: date | None = None) -> dict[str, list[tuple[str, str, str]]]:
+def what_stands(home: Path, today: date | None = None, closed: bool = False) -> dict[str, list[tuple[str, str, str]]]:
     """{kind: (where it is from, what it says, what was held before)}: all that this agent knows and another wouldn't. What came from a stranger's page or
-    mail is left out: it would speak to the clerk."""
+    mail is left out: it would speak to the clerk. `closed`: with what was decided and tried in projects that have come to an end."""
     rows = {k: [] for k in KINDS if k != "unknown"}
     rows["rule"] = [("memory/standing.md", s, "") for s in _lines(standing.read(home)[0])] + [("its boot file", s, "") for s in _own_boot_lines(home)]
     items, now = _items(home), (today or date.today()).isoformat()
@@ -110,7 +110,7 @@ def what_stands(home: Path, today: date | None = None) -> dict[str, list[tuple[s
     live = {ref: r for ref, r in items.items() if not (ref in old or r.get("faded") or r.get("outside") or (r.get("holds_until") or "9") < now)}
     against = {tuple(sorted((ref, o))) for ref, r in live.items() for o in lasting.links_of(r).get("contradicts", []) if o in live}
     for ref, r in live.items():
-        was = next((items[str(o)]["content"] for o in r.get("supersedes") or [] if str(o) in items), "")
+        was = next((items[str(o)]["content"] for o in r.get("supersedes") or [] if str(o) in items and not items[str(o)].get("outside")), "")
         if any(ref in two for two in against):
             continue
         rows["mistake" if r.get("type") == MISTAKE else "correction" if was else "memory"].append((f"memory {ref}", r["content"], "" if r.get("type") == MISTAKE else was))
@@ -123,8 +123,11 @@ def what_stands(home: Path, today: date | None = None) -> dict[str, list[tuple[s
     rows["promise"] = [(f"promise {r['id']}", f"Promised to {r.get('to') or 'Operator'} on {str(r.get('at'))[:10]}: {r['what']}" + (f" By {r['look_on']}." if r.get("look_on") else ""), "")
                        for r in outcomes.waiting(home, outcomes.PROMISED)]
     rows["promise"] += [(f, s, "") for f in ("memory/handoff.md", "memory/goals.md") for s in _lines(_text(home / f))]
-    for p in projects.open_ones(home):
-        got = projects.read(p)
+    for p in [*projects.open_ones(home), *(sorted((home / projects.CLOSED).glob("*.md")) if closed else [])]:
+        try:
+            got = projects.read(p)
+        except OSError:
+            continue
         for kind, what in (("decision", "decided"), ("failed", "failed")):
             for e in got[what]:
                 if not e["by"] and not e["text"].startswith(projects.GOAL_WAS):
@@ -258,14 +261,19 @@ def fit(got: dict, have: dict[str, dict], want: dict[str, int], home: Path) -> t
     return out, no
 
 
+PASSING = ("memory/handoff.md",)            # it is written anew each night: no question for years can be made from it
+
+
 def _key(kind: str, at: str, text: str) -> str:
-    return f"{kind} {hashlib.sha1(f'{at} {text[:400]}'.encode()).hexdigest()[:10]}"
+    """What tells a source from others for good: its name on record, where it has one. What stands around it (the aim of its project) may change."""
+    named = re.findall(r"\b(?:itm|prj|out|prm)_[0-9a-z]+", at)
+    return f"{kind} {' '.join(named)}" if named else f"{kind} {hashlib.sha1(f'{at} {text[:400]}'.encode()).hexdigest()[:10]}"
 
 
 def core(home: Path, kept: dict[str, dict], paper: dict, today: date | None = None) -> tuple[dict[str, dict], list[dict]]:
     """(the questions that go on from mind to mind, those of them whose source no longer stands). They are taken from a paper: there they have been tried on a
     stranger, and twice on the one who knew. A new one comes in only where there is room, so that what was asked years ago is asked still."""
-    there = {_key(kind, at, text) for kind, rows in what_stands(home, today).items() for at, text, _ in rows}
+    there = {_key(kind, at, text) for kind, rows in what_stands(home, today, closed=True).items() for at, text, _ in rows if at not in PASSING}
     out, gone = {k: q for k, q in kept.items() if k in there}, [q for k, q in kept.items() if k not in there]
     new = [(k, q) for q in paper.get("questions") or [] if (k := _key(q["kind"], q["from"], q["text"])) in there and k not in out]
     while new and len(out) < CORE:

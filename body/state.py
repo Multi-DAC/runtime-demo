@@ -12,11 +12,16 @@ SHORT_QUOTE, LONG_SENTENCE = 10, 400
 
 
 def _sentence(text: str, a: int, b: int) -> str:
-    """What stands between `a` and `b`, with the whole sentence around it: without it, "delete the backups" can come from "don't delete the backups"."""
-    a = max((m.end() for m in re.finditer(r"[.!?…]\s+", text[:a])), default=0)
-    end = re.search(r"[.!?…](?=\s|$)", text[b - 1:])
-    b = b - 1 + end.end() if end else len(text)
-    return text[a:b] if b - a <= LONG_SENTENCE else text[a:b][:LONG_SENTENCE] + " …"
+    """What stands between `a` and `b`, with the whole sentence around it: without it, "delete the backups" can come from "don't delete the backups". Of a very long
+    one, as somebody dictates it, as much as there is room for, and in any case what was quoted."""
+    begin = max((m.end() for m in re.finditer(r"[.!?…]\s+", text[:a])), default=0)
+    found = re.search(r"[.!?…](?=\s|$)", text[b - 1:])
+    end = b - 1 + found.end() if found else len(text)
+    if end - begin <= LONG_SENTENCE:
+        return text[begin:end]
+    lo = begin if b - begin <= LONG_SENTENCE else max(begin, a - max(LONG_SENTENCE - (b - a), 0) // 2)
+    hi = min(end, max(b, lo + LONG_SENTENCE))
+    return ("… " if lo > begin else "") + text[lo:hi] + (" …" if hi < end else "")
 
 
 class State:

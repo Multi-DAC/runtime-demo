@@ -11,6 +11,7 @@ It is an ordinary file. The agent, or Operator, may write in it by hand; lines u
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -18,6 +19,7 @@ from pathlib import Path
 from . import lasting, store
 from .lasting import Unfit  # noqa: F401 — what note() raises
 
+log = logging.getLogger("body.projects")
 FOLDER = Path("memory") / "projects"
 CLOSED = FOLDER / "closed"
 HEAD = {"goal": "Goal", "next": "Next"}                            # one line each, the newest stands
@@ -25,12 +27,14 @@ LISTS = {"decided": "Decided", "failed": "Tried, and did not work", "open": "Ope
 STANDS = ("decided", "open")                                       # of these a session sees every one that nothing has settled
 SHOWN = {"failed": 8, "done": 3}                                   # and of these the newest
 BEFORE = "What was next before"                                    # where a Next line goes when another takes its place
+NOTHING = "(nothing was set down)"                                 # what stands there for the time before the first one
 GOAL_WAS = "The goal changed. It was:"
-STAMP = "Last written"                                             # in the head. The file's own date is that of the last copy, and not of the last word
+BEGUN, STAMP = "Begun", "Last written"                             # in the head. The file's own date is that of the last copy, and not of the last word
 LINES, WHOLE, MOST = (320, 200, 120), 3000, 7000                   # characters of an entry (fewer where there are many), of a project, and of all of them
 ASLEEP = timedelta(days=30)                                        # a project in which nobody has written for so long is only named
+AGAIN = timedelta(hours=1)                                         # the same words within so long are the same entry, said once more with what it settles
 DAY = re.compile(r"\b(\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?")
-ENTRY = re.compile(r"\s*[-*]\s+(?:(\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?(?: \[(prj_[0-9a-f]{6})\])?: )?(.*)", re.S)
+ENTRY = re.compile(r"\s*[-*]\s+(?:(\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?(?: \[(prj_[0-9a-f]{6})\])?: |\[(prj_[0-9a-f]{6})\]:? )?(.*)", re.S)
 TAIL = re.compile(r"\s\[((?:from|settles|by) [^\[\]]+)\]$")          # [from Operator, 14 Dec · settles prj_1a2b3c · by claude-opus-5-6]
 
 
@@ -39,9 +43,15 @@ def slug(name: str) -> str:
 
 
 # ------------------------------------------------------------------ what a file says
-def _entry(what: str, line: str) -> dict:
-    day, time, ref, text = ENTRY.match(line).groups()
-    out = {"what": what, "day": day or "", "time": time or "", "from": "", "settles": [], "mind": "", "line": line}
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8-sig", errors="replace")
+
+
+def _entry(what: str, line: str, rows: tuple[int, int]) -> dict:
+    """`rows`: where in the file it stands, from this line to before that one."""
+    day, time, ref, alone, text = ENTRY.match(line).groups()
+    ref = ref or alone
+    out = {"what": what, "day": day or "", "time": time or "", "from": "", "settles": [], "mind": "", "rows": rows}
     if m := TAIL.search(text):
         said = dict((p.split(" ", 1) + [""])[:2] for p in m[1].split(" · "))
         if set(said) <= {"from", "settles", "by"}:
@@ -54,19 +64,26 @@ def _entry(what: str, line: str) -> dict:
 def read(path: Path) -> dict:
     """{name, goal, next, entries, decided, failed, open, done}. An entry is {ref, what, day, time, text, from, settles, mind, by}: `by` is the later one that
     has settled it, or None. The lists hold the entries of their kind, oldest first."""
-    text = path.read_text(encoding="utf-8", errors="replace")
-    out = {"name": next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), path.stem), **dict.fromkeys(HEAD, "")}
-    lines, now_in, top = [], "", True
-    for ln in text.splitlines():
+    text = _text(path)
+    out = {"name": next((ln[2:].strip() for ln in text.split("\n") if ln.startswith("# ")), path.stem), **dict.fromkeys(HEAD, "")}
+    lines, now_in, top, fresh = [], "", True, True
+    for n, ln in enumerate(text.split("\n")):
         if ln.startswith("## "):
-            top, now_in = False, next((k for k, v in LISTS.items() if v.lower() == ln[3:].strip().lower()), "")
+            top, now_in, fresh = False, next((k for k, v in LISTS.items() if v.lower() == ln[3:].strip().lower()), ""), True
         elif top and (m := re.match(r"(Goal|Next): (.+)", ln)):
             out[m[1].lower()] = m[2].strip()
-        elif now_in and re.match(r"\s*[-*] ", ln):
-            lines.append([now_in, ln.rstrip()])
-        elif now_in and ln.strip() and lines and lines[-1][0] == now_in:
-            lines[-1][1] += " " + ln.strip()
-    entries = [_entry(what, ln) for what, ln in lines]
+        elif now_in and re.match(r"\s*[-*]\s+\S", ln):
+            lines.append([now_in, ln.rstrip(), n, n + 1])
+            fresh = False
+        elif now_in and re.match(r"\s*[-*]\s*$", ln):              # a point without words: what comes below it is not the end of the one above
+            fresh = True
+        elif now_in and ln.strip():
+            if fresh:
+                lines.append([now_in, f"- {ln.strip()}", n, n + 1])
+                fresh = False
+            else:
+                lines[-1][1], lines[-1][3] = f"{lines[-1][1]} {ln.strip()}", n + 1
+    entries = [_entry(what, ln, (a, b)) for what, ln, a, b in lines]
     by = {ref: e for e in entries for ref in e["settles"] if ref != e["ref"]}
     for e in entries:
         e["by"] = by.get(e["ref"])
@@ -84,24 +101,25 @@ def find(home: Path, ref: str) -> tuple[Path, dict] | None:
     return None
 
 
+def _stamp(day: str, time: str = "") -> datetime | None:
+    try:
+        return datetime.strptime(f"{day} {time or '00:00'}", "%Y-%m-%d %H:%M")
+    except ValueError:
+        return None
+
+
 def written(path: Path) -> datetime | None:
     """When somebody last wrote in it, by what stands in it. A home that is copied or restored has new files and old words. Only one without any date goes by the file's."""
     try:
-        said = [f"{d} {t or '00:00'}" for d, t in DAY.findall("\n".join(_dated(path.read_text(encoding="utf-8", errors="replace"))))]
-        stamps = []
-        for s in said:
-            try:
-                stamps.append(datetime.strptime(s, "%Y-%m-%d %H:%M"))
-            except ValueError:
-                continue
-        return max(stamps) if stamps else datetime.fromtimestamp(path.stat().st_mtime)
+        return max(_stamps(_text(path)), default=None) or datetime.fromtimestamp(path.stat().st_mtime)
     except OSError:
         return None
 
 
-def _dated(text: str) -> list[str]:
-    """The beginnings of the lines that carry the day on which they were written, and no day of which they only speak."""
-    return [m[1] for ln in text.splitlines() if (m := re.match(rf"((?:{STAMP}: |\s*[-*] (?:until )?)\d{{4}}-\d\d-\d\d(?: \d\d:\d\d)?|\d{{4}}-\d\d-\d\d(?=: ))", ln))]
+def _stamps(text: str) -> list[datetime]:
+    """The days that stand at the beginning of a line, where they say when it was written; not those of which a line only speaks."""
+    begins = [m[1] for ln in text.split("\n") if (m := re.match(rf"((?:(?:{BEGUN}|{STAMP}): |\s*[-*] (?:until )?)\d{{4}}-\d\d-\d\d(?: \d\d:\d\d)?|\d{{4}}-\d\d-\d\d(?: \d\d:\d\d)?(?=: ))", ln))]
+    return [at for d, t in DAY.findall("\n".join(begins)) if (at := _stamp(d, t))]
 
 
 # ------------------------------------------------------------------ writing in it
@@ -112,7 +130,8 @@ def _head(text: str, name: str, line: str) -> str:
     if at is not None:
         rows[at] = f"{name}: {line}"
     else:
-        after = [n for n, r in enumerate(rows[:top]) if re.match("# |Goal: |Next: " if name == STAMP else "# |Goal: ", r)]
+        above = ("# ", "Goal: ", "Next: ", f"{BEGUN}: ")
+        after = [n for n, r in enumerate(rows[:top]) if r.startswith(above if name == STAMP else above[:3] if name == BEGUN else above[:2])]
         rows.insert(max(after, default=-1) + 1, f"{name}: {line}")
     return "\n".join(rows) + "\n"
 
@@ -126,6 +145,12 @@ def _add(text: str, title: str, line: str) -> str:
         end -= 1
     rows.insert(end, line)
     return "\n".join(rows) + "\n"
+
+
+def _put(text: str, e: dict, *lines: str) -> str:
+    """The text with these lines where the entry stood."""
+    rows, (a, b) = text.split("\n"), e["rows"]
+    return "\n".join([*rows[:a], *lines, *rows[b:]])
 
 
 def _line(now: datetime, ref: str, text: str, source: str, settles: list[str], mind: str) -> str:
@@ -177,31 +202,37 @@ def note(home: Path, name: str, what: str, text: str, now: datetime | None = Non
         if new and old.exists():                        # taken up again: with all that is known of it
             old.replace(f)
             new = False
-        body, done, beside = f"# {name.strip()}\n" if new else f.read_text(encoding="utf-8"), "", []
+        body, done, beside = f"# {name.strip()}\n" if new else _text(f), "", []
         mind = str(lasting.signed().get("mind") or "")
         got = read(f) if not new else {"entries": [], "goal": "", "next": ""}
-        ref = _free("prj_" + hashlib.sha1(f"{now.isoformat()}{said}".encode()).hexdigest()[:6], got)
+        ref = lasting.name("prj", f"{now.isoformat()}{said}", lambda r: find(home, r))
         if what in HEAD:
             if (was := got[what]) and was != said:
                 earlier = [e["ref"] for e in got["decided"] if e["text"].startswith(GOAL_WAS) and not e["by"] and e["named"]]
                 body = _add(body, LISTS["decided"], _line(now, ref, f"{GOAL_WAS} {was}", learned_from, earlier, mind)) if what == "goal" else \
                     _add(body, BEFORE, f"- until {now:%Y-%m-%d %H:%M}: {was}")
+            elif not was and what == "next":                # so that it can be told later since when there was one
+                body = _add(body, BEFORE, f"- until {now:%Y-%m-%d %H:%M}: {NOTHING}")
             body = _head(body, HEAD[what], said)
+            body = _head(body, BEGUN, f"{now:%Y-%m-%d %H:%M}") if new else body
         elif what in LISTS:
             gone = _settled(got, settles)
             for e in gone:
                 if not e["named"]:                          # from now on it is called that, also when somebody mends a word in it
-                    body = body.replace(e["line"], _named(e), 1)
-            same = next((e for e in got[what] if e["text"] == said and not e["by"] and e["named"]), None) if got["entries"] else None
+                    a, b = e["rows"]
+                    rows_ = body.split("\n")[a:b]
+                    body = _put(body, e, _named(e, rows_[0]), *rows_[1:])
+            just = lambda e: (at := _stamp(e["day"], e["time"])) and e["time"] and abs(now - at) <= AGAIN
+            same = next((e for e in got[what] if e["text"] == said and not e["by"] and e["named"] and just(e)), None) if got["entries"] else None
             if same and gone and same not in gone:          # the same words again, now with what they settle: the entry is the same
                 ref = same["ref"]
-                body = body.replace(same["line"], _line(_when(same, now), ref, said, learned_from or same["from"], [*same["settles"], *(e["ref"] for e in gone)], same["mind"] or mind), 1)
+                body = _put(body, same, _line(_stamp(same["day"], same["time"]), ref, said, learned_from or same["from"], [*same["settles"], *(e["ref"] for e in gone)], same["mind"] or mind))
             else:
                 body = _add(body, LISTS[what], _line(now, ref, said, learned_from, [e["ref"] for e in gone], mind))
             done = f" as {ref}" + "".join(f". It settles {e['ref']}: \"{e['text'][:160]}\"" for e in gone)
             beside = _alike(said, [e for e in got["decided"] if not e["by"] and e not in gone and e["ref"] != ref]) if what == "decided" else []
         else:
-            body = f"{body.rstrip()}\n\n## Closed\n\n{now:%Y-%m-%d}: {said}\n"
+            body = f"{body.rstrip()}\n\n## Closed\n\n{now:%Y-%m-%d %H:%M}: {said}\n"
         store.put(f, _head(body, STAMP, f"{now:%Y-%m-%d %H:%M}"))
         if what == "closed":
             old.parent.mkdir(parents=True, exist_ok=True)
@@ -216,21 +247,12 @@ def note(home: Path, name: str, what: str, text: str, now: datetime | None = Non
                + "\n".join(f"- {e['ref']} ({e['day']}): {e['text'][:200]}" for e in beside) if beside else ""))
 
 
-def _free(ref: str, got: dict) -> str:
-    have = {e["ref"] for e in got["entries"]}
-    while ref in have:
-        ref = f"prj_{(int(ref[4:], 16) + 1) % 0x1000000:06x}"
-    return ref
-
-
-def _when(e: dict, now: datetime) -> datetime:
-    return datetime.strptime(f"{e['day']} {e['time']}", "%Y-%m-%d %H:%M") if e["day"] and e["time"] else now
-
-
-def _named(e: dict) -> str:
-    """The line of an entry from before there were names, with the one by which it goes."""
-    m = re.match(r"(\s*[-*]\s+\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)(: .*)", e["line"], re.S)
-    return f"{m[1]} [{e['ref']}]{m[2]}" if m else e["line"]
+def _named(e: dict, line: str) -> str:
+    """The first line of an entry from before there were names, or by hand, with the one by which it goes."""
+    if m := re.match(r"(\s*[-*]\s+\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)(: .*)", line):
+        return f"{m[1]} [{e['ref']}]{m[2]}"
+    m = re.match(r"(\s*[-*]\s+)?(.*)", line)
+    return f"{m[1] or '- '}[{e['ref']}]: {m[2].strip()}"
 
 
 # ------------------------------------------------------------------ what is shown of it
@@ -280,29 +302,73 @@ def orientation(home: Path, now: datetime) -> list[str]:
     here = [(p, now - w) for p in open_ones(home) if (w := written(p))]
     awake = sum(ago <= ASLEEP for _, ago in here)
     for p, ago in here:
-        if ago > ASLEEP:
-            idle.append(f"{p.stem} ({ago.days} d)")
-            continue
         try:
+            if ago > ASLEEP:
+                n = sum(not e["by"] for k in STANDS for e in read(p)[k])
+                idle.append(f"{p.stem} ({ago.days} d{f', {n} decision(s) and question(s) stand' if n else ''})")
+                continue
             text = in_short(p, min(WHOLE, MOST // max(awake, 1)))          # with many, little more than the aim and the next step of each
-        except OSError:
-            continue
+        except Exception as e:  # noqa: BLE001 — somebody may have written anything into it; that must not cost the others
+            log.warning("%s could not be read: %r", p.name, e)
+            text = f"(could not be read: {e}; look into the file)"
         out += [f"### {p.stem} ({FOLDER.as_posix()}/{p.name}, last written {'today' if ago.days < 1 else f'{ago.days} d ago'})", text]
     if not out and not idle:
         return []
-    return ["## Your open projects", *out, *([f"Not shown, with the days since they were written in: {', '.join(idle)}."] if idle else []),
+    return ["## Your open projects", *out, *([f"Not shown, with the days since they were written in: {', '.join(idle)}. where_things_stand shows one by its name."] if idle else []),
             "Add to a record as things happen, with project_note: above all what was decided, and what was tried and did not work. What no longer stands, settle with the next entry."]
 
 
 # ------------------------------------------------------------------ for the index
+def _endings(text: str) -> list[tuple[str, str, str]]:
+    """(day, time, how it ended) for each time at which it was closed; one that was taken up again has several."""
+    out, now_in = [], False
+    for ln in text.split("\n"):
+        if ln.startswith("## "):
+            now_in, fresh = ln[3:].strip().lower() == "closed", True
+        elif now_in and (m := re.match(r"(\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?: (.+)", ln)):
+            out.append((m[1], m[2] or "", m[3].strip()))
+            fresh = False
+        elif now_in and ln.strip():
+            if fresh:
+                out.append(("", "", ln.strip()))
+                fresh = False
+            else:
+                out[-1] = (*out[-1][:2], f"{out[-1][2]} {ln.strip()}")
+    return out
+
+
+def _nexts(text: str) -> list[tuple[str, str, str]]:
+    """(until which day, and what time, what was next) as they stand in the file."""
+    below = re.split(rf"^## {re.escape(BEFORE)}\s*$", text, maxsplit=1, flags=re.M)[1:]
+    part = re.split(r"^## ", below[0], maxsplit=1, flags=re.M)[0] if below else ""
+    return [m.groups(default="") for m in re.finditer(r"^\s*[-*] until (\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?: (.+)$", part, re.M)]
+
+
 def rows(path: Path) -> list[dict]:
-    """Each thing that the file says, by itself and with its own day, so that a search finds the one decision and not a page that holds it."""
-    got, w = read(path), written(path)
+    """Each thing that the file says, by itself and with its own day, so that a search finds the one decision and not a page that holds it, and a look at an
+    earlier day finds the aim and the next step of that day."""
+    got, text, w = read(path), _text(path), written(path)
+    base, ends = f"{FOLDER.as_posix()}/{'closed/' if path.parent.name == CLOSED.name else ''}{path.name}", _endings(text)
     closed = path.parent.name == CLOSED.name
-    name = f"Project {got['name']}{' (closed)' if closed else ''}"
-    m = re.search(r"^## Closed\n+(?:.*\n+)*?(\d{4}-\d\d-\d\d): (.+)$", path.read_text(encoding="utf-8", errors="replace"), re.M)
-    head = {"ref": f"{FOLDER.as_posix()}/{'closed/' if closed else ''}{path.name}", "day": f"{w:%Y-%m-%d}" if w else "", "time": "", "kind": "project",
-            "text": f"{name}. Goal: {got['goal']}" + (f" Next: {got['next']}" if got["next"] else "") + (f" Closed {m[1]}: {m[2]}" if m else ""), "settles": []}
+    name = f"Project {got['name']}" + (f" (closed{' on ' + ends[-1][0] if ends and ends[-1][0] else ''})" if closed else "")
+    last, first = ((f"{t:%Y-%m-%d}", f"{t:%H:%M}") if t else ("", "") for t in (w, min(_stamps(text), default=w)))
+    row = lambda ref, at, kind, said, settles=(): {"ref": ref, "day": at[0], "time": f"{at[1]}:00" if at[1] else "", "kind": kind, "text": f"{name}{said}", "settles": list(settles)}
+    out, since, before = [], first, []
+    for n, e in enumerate(e for e in got["decided"] if e["text"].startswith(GOAL_WAS)):
+        out.append(row(f"{base}#goal.{n}", since, "project goal", f". Its goal then: {e['text'][len(GOAL_WAS):].strip()}", before))
+        since, before = (e["day"], e["time"]), [out[-1]["ref"]]
+    out.append(row(base, since, "project", f". Goal: {got['goal']}", before))
+    since, before = None, []
+    for n, (day, time, said) in enumerate(_nexts(text)):
+        if said != NOTHING:
+            out.append(row(f"{base}#next.{n}", since or (day, time), "project next", f", what was next then: {said}", before))
+            before = [out[-1]["ref"]]
+        since = (day, time)
+    if got["next"]:                                                          # without a line that says since when, it is as old as the last word at most
+        out.append(row(f"{base}#next", since or last, "project next", f", {'what was next at the end' if closed else 'next'}: {got['next']}", before))
+    for n, (day, time, said) in enumerate(ends):
+        again = "" if closed and n == len(ends) - 1 else ", and taken up again since"
+        out.append(row(f"{base}#closed.{n}", (day, time) if day else last, "project closed", f" was closed{again}: {said}"))
     words = {"decided": "decided", "failed": "tried, and did not work", "open": "open question", "done": "done"}
-    return [head, *({"ref": e["ref"], "day": e["day"], "time": f"{e['time']}:00" if e["time"] else "", "kind": f"project {e['what']}", "settles": e["settles"],
-                     "text": f"{name}, {words[e['what']]}: {e['text']}" + (f" (from {e['from']})" if e["from"] else "")} for e in got["entries"])]
+    return out + [row(e["ref"], (e["day"], e["time"]), f"project {e['what']}", f", {words[e['what']]}: {e['text']}" + (f" (from {e['from']})" if e["from"] else ""), e["settles"])
+                  for e in got["entries"]]

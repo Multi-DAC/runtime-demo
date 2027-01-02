@@ -97,7 +97,7 @@ def _lasting(state: Path, now: datetime) -> dict:
         got = projects.read(p)
         open_.append([got["name"], got["next"] or got["goal"]])
     return {"projects": open_, "side": side.in_words(state, now), "owes": [[r.get("look_on") or "no day", r["what"]] for r in outcomes.waiting(home, outcomes.PROMISED)],
-            "expects": [[r["look_on"], r["what"]] for r in outcomes.waiting(home)], "record": outcomes.record(home), "unsure": bearings.gather(home, state, now)["What is uncertain"]}
+            "expects": [[outcomes.look(r), r["what"]] for r in outcomes.waiting(home)], "record": outcomes.record(home), "unsure": bearings.gather(home, state, now)["What is uncertain"]}
 
 
 def _body(state: Path, now: datetime) -> dict:

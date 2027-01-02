@@ -13,7 +13,7 @@ import re
 import sys
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parent.parent
@@ -78,10 +78,11 @@ def search_memory(query: str, k: int = 10, since: str = "", until: str = "", sou
     if not rows and not tier:
         return f"No matches for {query!r}{note}. Try fewer or different words, or recall_day/timeline."
     out = [f"{len(rows)} results for {query!r}" + (f" as of {as_of}" if as_of else "") + note + ":"]
-    out += [_result_line(r) for r in rows]
+    then = "T".join(index.bound(as_of.strip())) if as_of else ""
+    out += [_result_line(r, then) for r in rows]
     if tier:
         out.append(f"Memories and records for {query!r}, searched on their own ({len(tier)} not above):")
-        out += [_result_line(r) for r in tier]
+        out += [_result_line(r, then) for r in tier]
     return "\n".join(out)
 
 
@@ -98,7 +99,8 @@ def _catch_up() -> None:
 ITEM_TIER = 5
 
 
-def _result_line(r: dict) -> str:
+def _result_line(r: dict, then: str = "") -> str:
+    """`then`: the earlier moment that was asked about. What came to be known after it is left out."""
     when = f"{r['date'] or '????-??-??'} {r['time'] or ''}".strip()
     tag = ""
     if r.get("superseded_by"):
@@ -107,7 +109,11 @@ def _result_line(r: dict) -> str:
     if r.get("faded_since"):
         tag += f" (let go since, on {str(r['faded_since'])[:10]})"
     via = " (via its questions)" if r.get("via_questions") else ""
-    who = index.origin(index.item(r["ref"]), live=not r.get("superseded_by")) if r["source"] == "item" else ""
+    who, live = "", not r.get("superseded_by")
+    if r["source"] == "item":
+        who = index.origin(index.item(r["ref"]), today=date.fromisoformat(then[:10]) if then else None, live=live, by=then)
+    elif r["source"] == "record" and live:
+        who = " · ".join(index.doubts(r["ref"], by=then))
     who = f" · {who}" if who else ""
     return f"- {when} [{r['source']}/{r['kind']}] {r['ref']}{who}{via}{tag}\n  {r['snip']}"
 
@@ -174,7 +180,7 @@ def remember(text: str, learned_from: str, basis: str, kind: str = "note", keywo
         return f"Nothing was written: {e}."
     for old, news in index.standing_after(olds).items():
         if left := [n for n in news if n not in olds and n not in ties.get("contradicts", [])]:
-            rows = "; ".join(f"{n}: \"{' '.join(str(index.item(n).get('content')).split())[:200]}\"" for n in left)
+            rows = "; ".join(f"{n}: \"{lasting.says(home, n, 200)}\"" for n in left)
             return (f"Nothing was written: {old} was corrected already, and this stands in its place: {rows}. If yours is the better one, supersede that too. If the two disagree and you "
                     f"can't tell which is right, add links='contradicts {', '.join(left)}'. If it says the same, there is nothing to write.")
     said = None
@@ -237,11 +243,14 @@ def _correction(olds: list[str], because: str) -> dict | None:
 def _still_true(text: str, item_id: str, olds: list[str]) -> str:
     """A correction seldom reaches only the item it names: others were written from the old fact. Those that say so are marked from now on. The nearest
     ones come with them, so that whoever makes the correction, and knows why, can look at them now rather than meet them as true later."""
+    from body import lasting
     out = ""
     try:
         if resting := index.resting_on(olds):
-            out = ("\nThese were made from what you just corrected, and are marked until somebody has looked. Supersede or forget what no longer holds; where it still does, say so with "
-                   "settle(ref, 'holds', why):\n" + "\n".join(f"- {r}: {' '.join(str(index.item(r).get('content') or '').split())[:240]}" for r in resting[:NEAR * 2]))
+            out = ("\nThese were made from what you just corrected, and are marked until somebody has looked. Supersede or forget a memory that no longer holds, and settle a promise or an "
+                   "expectation that has come to nothing; where it still stands, say so with settle(ref, 'holds', why):\n"
+                   + "\n".join(f"- {r}: {lasting.says(paths.home(), r)}" for r in resting[:NEAR * 2])
+                   + (f"\n- and {len(resting) - NEAR * 2} more; where_things_stand('questions') lists them" if len(resting) > NEAR * 2 else ""))
         rows = [r for r in index.search(text, k=12, sources=["item", "record"])
                 if r["ref"] not in (item_id, *olds, *resting) and not r.get("superseded_by")][:NEAR] if parts.on("nearest") else []
     except Exception:  # noqa: BLE001 — the memory is written; this is a courtesy
@@ -249,7 +258,7 @@ def _still_true(text: str, item_id: str, olds: list[str]) -> str:
     if not rows:
         return out
     return out + ("\nThe memories and records nearest to it, which may rest on what you just corrected. Read them; supersede or forget those that no "
-                  "longer hold:\n" + "\n".join(f"- {r['ref']} ({r['date']}): {' '.join(r['snip'].split())[:240]}" for r in rows))
+                  "longer hold:\n" + "\n".join(f"- {r['ref']} ({r['date']}): {lasting.says(paths.home(), r['ref']) if r.get('source') == 'item' else ' '.join(r['snip'].split())[:240]}" for r in rows))
 
 
 @mcp.tool()
@@ -322,23 +331,28 @@ def promise(what: str, to: str = "Operator", by: str = "", links: str = "") -> s
 @mcp.tool()
 def settle(ref: str, came: str, what_happened: str = "", look_again: str = "") -> str:
     """Say what became of something that was open. `came`, for what you expected (out_…): right, partly, wrong, never known; for a promise (prm_…): kept, withdrawn (who took it back,
-    and why), broken; for both: not yet (`look_again`: when to look next). For a memory (itm_…) that is marked, or whose check fails though it is right: holds. `what_happened`: what is so
-    now and how you know it, looked up or told and not recalled."""
-    from body import outcomes
+    and why), broken; for both: not yet (`look_again`: when to look next). holds: for a memory (itm_…), or any of these, that is marked because something it rests on has changed, and that is
+    right all the same. `what_happened`: what is so now and how you know it, looked up or told and not recalled."""
+    from body import lasting, outcomes
     if ref.strip().startswith("itm_"):
         if came.strip().lower() != "holds" or not what_happened.strip():
             return "Nothing was written: of a memory, `came` can only be `holds`, with how you know in `what_happened`. One that doesn't hold is superseded with remember, or let go with forget."
-        return f"Written down: you looked at {ref.strip()} again, and it holds." if index.reviewed(ref.strip(), what_happened) else f"There is no memory {ref!r}."
+        try:
+            return f"Written down: you looked at {ref.strip()} again, and it holds." if index.reviewed(ref.strip(), what_happened) else f"There is no memory {ref!r}."
+        except lasting.Unfit as e:
+            return f"Nothing was written: {e}."
     if ref.strip().startswith("prj_"):
         return "Nothing was written: an entry of a project is settled by a later one, project_note(…, settles=…)."
     try:
         row = outcomes.settle(paths.home(), ref, came, what_happened, look_again)
     except outcomes.Unfit as e:
         return f"Nothing was written: {e}."
+    if came.strip().lower() == "holds":
+        return f"Written down: you looked at {row['id']} again, and it stands."
     if row["id"].startswith("prm_"):
-        return f"{row['id']}: {row['came']}." if row.get("came") else f"{row['id']} stays open, to be looked at on {row['look_on']}."
+        return f"{row['id']}: {row['came']}." if row.get("came") else f"{row['id']} stays open, to be looked at again on {row['look_again']}."
     if not row.get("came"):
-        return f"{row['id']} comes back on {row['look_on']}."
+        return f"{row['id']} comes back on {row['look_again']}."
     out = [f"{row['id']} came out {row['came']}." if row["came"] != "never known" else f"{row['id']} is closed, and not counted.",
            f"Before, it stood as {row['before'][-1]['came']}; that stays written in it." if row.get("before") else "", outcomes.record(paths.home())]
     if row["came"] in ("partly", "wrong"):
@@ -350,7 +364,8 @@ def settle(ref: str, came: str, what_happened: str = "", look_again: str = "") -
 @mcp.tool()
 def where_things_stand(about: str = "") -> str:
     """What holds now, worked out from your records at this moment: rules, decisions that nothing has taken back, open questions, what is disputed or has to be looked at again, what you
-    have promised, what you expect, and what has changed in the last two weeks. `about`: a project, or a word, for only what concerns it, and then all of it."""
+    have promised, what you expect, and what has changed in the last two weeks. `about`: a project, or a word, for only what concerns it, and then all of it; or all of one kind: decisions,
+    questions, promises, expectations, changes."""
     from body import bearings
     return bearings.view(paths.home(), paths.state(), about=about)
 

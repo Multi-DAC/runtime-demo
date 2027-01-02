@@ -54,8 +54,8 @@ SINCE_MAX_HOURS = 36           # a handoff older than this: show the last 24 hou
 LOG_ENTRY = re.compile(r"^\*\*(\d{2}:\d{2}:\d{2})\*\* — (.+?): ?(.*)$")
 
 
-def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
-    """The orientation. After a compaction the handoff is not repeated (the compaction summary is newer
+def compose(now: datetime | None = None, after_compaction: bool = False, mind: str = "") -> str:
+    """The orientation, for the one that is asked now (`mind`; else the one that is chosen). After a compaction the handoff is not repeated (the compaction summary is newer
     than it) and the wake-time sections (resurfacing, timeline, index) are left out."""
     now = now or datetime.now()
     home, state, engine = paths.home(), paths.state(), engines.active()
@@ -153,7 +153,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
 
     # what is on record, for a mind that wasn't here yesterday: whether it is new, or comes back to what it left some weeks ago
     try:
-        if was := changed_from(state):
+        if was := changed_from(state, mind):
             lines += ["", NEW_MIND.format(was=was), "", bearings.view(home, state, now)]
     except Exception as e:  # noqa: BLE001
         lines.append(f"(where things stand could not be worked out: {e}; where_things_stand may do it)")
@@ -163,7 +163,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
         try:
             if about := outcomes.owed(home, now.date()):
                 lines += ["", *about]
-        except OSError as e:
+        except Exception as e:  # noqa: BLE001 — one file that somebody has spoilt must not cost the rest of this
             lines.append(f"(your promises, {outcomes.PROMISED.folder.as_posix()}/, could not be read: {e})")
 
     # the long work, after a compaction too: the handoff is of one day, and a summary forgets first what did not work
@@ -171,7 +171,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
         try:
             if about := projects.orientation(home, now):
                 lines += ["", *about]
-        except OSError as e:
+        except Exception as e:  # noqa: BLE001
             lines.append(f"(your projects, {projects.FOLDER.as_posix()}/, could not be read: {e})")
 
     # what Operator wants kept to: after a compaction too, for a summary seldom keeps the words
@@ -185,7 +185,7 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
                   f"(A rule that Operator takes back is not deleted: it goes below `## {standing.BACK}` in that file, with the day and why.{' Some are there.' if back else ''})"]
 
     if parts.on("manner"):
-        lines += manner.section(home, parts.mind())
+        lines += manner.section(home, mind or parts.mind())
 
     # the daily log since the handoff was written
     try:
@@ -292,13 +292,22 @@ def last_words(prompt: str) -> str:
     return "\n\n".join([prompt, *([ON_RECORD] if parts.on("on_record") else []), *([EASIER_NOW] if parts.on("make_easier") else [])])
 
 
-def changed_from(state: Path) -> str:
-    """The mind that was chosen before the one that is chosen now; "" when it is the same, or nobody knows."""
+def as_chosen(mind: str) -> str:
+    """How it is noted which mind was asked for: with its program, since with some of them it is the program that chooses, and then there is no name."""
+    return f"{engines.active().name}:{manner.plain(mind)}"
+
+
+def changed_from(state: Path, mind: str = "") -> str:
+    """The one that was asked for last time, in words; "" when it is the same as now (`mind`, or the one that is chosen), or nobody knows."""
     from body.state import State
     with State(state) as db:
-        was = db.get("chosen_mind") or ""
-    now_ = parts.mind()
-    return was if was and now_ and manner.plain(was) != manner.plain(now_) else ""
+        noted = db.get("chosen_mind") or ""
+    now_, (engine, _, was) = as_chosen(mind or parts.mind()), noted.partition(":")
+    if engine not in engines.NAMES:                          # a name alone
+        engine, was = engines.active().name, noted
+    if not noted or f"{engine}:{manner.plain(was)}" == now_:
+        return ""
+    return was or f"the one that {engines.find(engine).cli} chose"
 
 
 def resurfacing_line(r: dict) -> str:

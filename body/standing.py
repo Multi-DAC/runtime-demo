@@ -12,7 +12,8 @@ from . import daylog, store
 
 FILE = Path("memory") / "standing.md"
 BACK = "Taken back"
-_BACK = re.compile(rf"^#+\s*{BACK}\b.*$", re.I | re.M)
+_BACK = re.compile(rf"^(#+)\s*{BACK}\b.*$", re.I | re.M)
+_WHEN = re.compile(r"[\s.;,(]*\btaken back\b\D{0,12}(\d{4}-\d\d-\d\d)?", re.I)
 
 
 def split(text: str) -> tuple[str, str]:
@@ -20,9 +21,10 @@ def split(text: str) -> tuple[str, str]:
     m = _BACK.search(text)
     if not m:
         return text.strip(), ""
-    after = re.search(r"^#+\s", text[m.end():], re.M)              # another heading below it: what stands there holds
+    after = re.search(rf"^#{{1,{len(m[1])}}}\s", text[m.end():], re.M)       # the next heading of its rank: what stands there holds. One of a lower rank belongs to it
     end = m.end() + after.start() if after else len(text)
-    return (text[:m.start()] + text[end:]).strip(), text[m.end():end].strip()
+    held, more = split(text[:m.start()] + text[end:])
+    return held, "\n".join(filter(None, (text[m.end():end].strip(), more)))
 
 
 def read(home: Path) -> tuple[str, str]:
@@ -63,11 +65,20 @@ def watch(home: Path, state: Path) -> list[str]:
 
 
 def rows(path: Path) -> list[dict]:
-    """For the index: each rule by itself."""
+    """For the index: each rule by itself. One that was taken back stands there twice, as it was given and as it was taken back, each on its day: whoever looks
+    at a day between the two finds that it held."""
     held, back = split(path.read_text(encoding="utf-8-sig", errors="replace"))
-    out = []
-    for kind, text, word in (("rule", held, "Rule of Operator's"), ("rule taken back", back, "Rule of Operator's that was taken back")):
-        for r in points(text):
-            days = re.findall(r"\b\d{4}-\d\d-\d\d\b", r)
-            out.append({"ref": f"{FILE.as_posix()}#{len(out)}", "day": days[0] if days else "", "time": "", "kind": kind, "text": f"{word}: {r}", "settles": []})
+    out, days = [], lambda t: re.findall(r"\b\d{4}-\d\d-\d\d\b", t)
+
+    def add(kind: str, text: str, day: str, settles: list[str]) -> str:
+        out.append({"ref": f"{FILE.as_posix()}#{len(out)}", "day": day, "time": "", "kind": kind, "text": text, "settles": settles})
+        return out[-1]["ref"]
+    for r in points(held):
+        add("rule", f"Rule of Operator's: {r}", (days(r) or [""])[0], [])
+    for r in points(back):
+        m = _WHEN.search(r)
+        was = r[:m.start()] if m and m.start() else r
+        given = (days(was) or [""])[0]
+        ended = m[1] if m and m[1] else next((d for d in reversed(days(r)) if d != given), "")
+        add("rule taken back", f"Rule of Operator's that was taken back: {r}", ended or given, [add("rule", f"Rule of Operator's: {was}", given, [])] if ended and was != r else [])
     return out

@@ -147,6 +147,73 @@ def test_the_mind_that_goes_chooses_what_it_sounds_like_and_leaves_a_letter():
     assert not manner.section(b.cfg.home, "rule")
 
 
+def test_a_mind_that_is_chosen_in_the_middle_of_a_run_is_shown_where_things_stand():
+    from body import boot
+    from body.engines.base import Result
+    from body.state import State
+    b, asked = _leaving()
+    choose = lambda m: (b.cfg.state_dir / "model.json").write_text(json.dumps({"model": m, "engine": b.session.engine.name}), encoding="utf-8")
+    say = lambda: b._breathe("good evening", kind="conversation", label="message")
+    with mock.patch.dict(os.environ, {"AGENT_HOME": str(b.cfg.home), "AGENT_STATE_DIR": str(b.cfg.state_dir)}), mock.patch.object(b, "outbox"):
+        with State(b.cfg.state_dir) as db:
+            db.set("minds", '["rule", "other"]')                                       # both have been here, and lately
+        choose("rule")
+        say()
+        b.session.engine.turn = lambda t: (choose("other"), Result(text="done", ok=True, session_id="s", model=t.mind))[1]
+        say()
+        b.session.engine.turn = lambda t: asked.append((t.mind, t.prompt)) or Result(text="hello", ok=True, session_id="s", model=t.mind)
+        say()
+        assert asked[-1][0] == "other" and "Another mind has taken over from rule" in asked[-1][1]
+        say()
+        assert "has taken over" not in asked[-1][1]
+        # where the program chooses, there is no name, and it is another all the same
+        with mock.patch.object(boot.engines, "active", lambda: boot.engines.find("codex")):
+            assert boot.changed_from(b.cfg.state_dir, "") == "other"
+            with State(b.cfg.state_dir) as db:
+                db.set("chosen_mind", boot.as_chosen(""))
+            assert boot.changed_from(b.cfg.state_dir, "") == ""
+        assert "chose" in boot.changed_from(b.cfg.state_dir, "other")
+
+
+def test_a_mind_that_was_away_for_long_gets_a_letter_each_time():
+    from body.state import State
+    b, asked = _leaving()
+    with mock.patch.dict(os.environ, {"AGENT_HOME": str(b.cfg.home), "AGENT_STATE_DIR": str(b.cfg.state_dir)}), mock.patch.object(b, "outbox"):
+        b.hand_over_first()
+        b._breathe("good evening", kind="conversation", label="message")
+        assert [m for m, _ in asked] == ["rule", "other"]
+        with State(b.cfg.state_dir) as db:                                             # back with the first one for a long time
+            db.set("mind", "rule")
+            db.conn.execute("UPDATE breaths SET model='other', ended='2026-01-01T10:00:00' WHERE id=1")
+            db.conn.commit()
+            db.set("handed_over", "")
+            db.set("minds", '["other", "rule"]')
+        b.hand_over_first()
+        assert [m for m, _ in asked] == ["rule", "other", "rule"]
+
+
+def test_the_letter_comes_before_yesterdays_session_is_closed_and_before_a_message_in_the_same_pass():
+    b, asked = _leaving()
+    did = []
+    with mock.patch.dict(os.environ, {"AGENT_HOME": str(b.cfg.home), "AGENT_STATE_DIR": str(b.cfg.state_dir)}), mock.patch.object(b, "maybe_hand_over", lambda now: did.append("letter")), \
+            mock.patch.object(b, "maybe_rotate_for_new_day", lambda now: did.append("new day")), mock.patch.object(b, "_breathe", side_effect=lambda *a, **k: did.append("run") or 1 / 0), \
+            mock.patch.object(b, "on_failed_reply"), mock.patch.object(b, "whose_fault", lambda *a: "own"), \
+            mock.patch.object(b, "_ready", lambda: [{"id": 1, "text": "hello", "received": "2026-01-01T10:00:00", "channel": "x", "sender": "Sam", "meta": "{}"}]):
+        b.tick(datetime.now())
+    assert did[:2] == ["letter", "new day"] and did[did.index("run") - 1] == "letter", did
+
+
+def test_the_mind_that_is_asked_for_a_letter_is_not_told_that_it_has_gone():
+    from body import boot
+    from body.state import State
+    b, asked = _leaving()
+    with mock.patch.dict(os.environ, {"AGENT_HOME": str(b.cfg.home), "AGENT_STATE_DIR": str(b.cfg.state_dir)}):
+        with State(b.cfg.state_dir) as db:
+            db.set("chosen_mind", boot.as_chosen("rule"))
+        b.hand_over_first()
+    assert asked[0][0] == "rule" and "has taken over" not in asked[0][1]
+
+
 def test_a_mind_that_cant_be_asked_before_it_goes_holds_nothing_up():
     from body import manner
     from body.session import CapError
