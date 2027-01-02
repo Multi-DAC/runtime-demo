@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" role="img" aria-label="runtime-demo. One agent. Any model. Every day." font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+<rect x="1" y="1" width="1278" height="318" rx="20" fill="#fbfaf7" stroke="#dfdbd1" stroke-width="2"/>
+<rect x="80" y="62" width="84" height="84" rx="21" fill="#2f6b4f"/><circle cx="122" cy="104" r="16" fill="#fbfaf7"/>
+<text x="192" y="128" fill="#1f2328" font-size="72" font-weight="700" text-anchor="start" letter-spacing="-1.5">runtime-demo</text>
+<text x="82" y="196" fill="#59636e" font-size="30" font-weight="400" text-anchor="start">One agent. Any model. Every day.</text>
+<path d="M1 250H1279" stroke="#2f6b4f" stroke-width="4"/>
+<circle cx="180" cy="250" r="11" fill="#fbfaf7" stroke="#2f6b4f" stroke-width="4"/>
+<circle cx="410" cy="250" r="16" fill="#fbfaf7" stroke="#2f6b4f" stroke-width="4"/>
+<circle cx="640" cy="250" r="13" fill="#fbfaf7" stroke="#2f6b4f" stroke-width="4"/>
+<circle cx="870" cy="250" r="19" fill="#fbfaf7" stroke="#2f6b4f" stroke-width="4"/>
+<circle cx="1100" cy="250" r="24" fill="#fbfaf7" stroke="#2f6b4f" stroke-width="4"/>
+<circle cx="1100" cy="250" r="11" fill="#2f6b4f"/>
+</svg>

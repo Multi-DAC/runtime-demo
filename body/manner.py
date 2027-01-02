@@ -1,7 +1,7 @@
 """How the agent talks, kept in its own words, for a mind that didn't write them.
 
 What the agent knows is in its files, and another mind that reads them knows it too. How it talks was nowhere: it came from the mind, and it went
-with it (docs/EXAM.md has the figures). So when the mind changes, some of the agent's own exchanges from before go into identity/voice.md, and the
+with it (docs/BENCHMARKS.md has the figures). So when the mind changes, some of the agent's own exchanges from before go into identity/voice.md, and the
 orientation shows them to any mind but the one that wrote them. The file is the agent's; what it takes out or puts in stays so.
 
 The mind that goes knows best which those are, and what it knows and never wrote down. So it gets a last breath (Body.maybe_hand_over): it chooses

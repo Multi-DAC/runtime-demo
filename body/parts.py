@@ -46,7 +46,7 @@ PARTS = [
          OPUS + "3 of 3 runs right with it, none of 3 without"),
     Part("manner", "before another mind takes over, the old one picks exchanges that sound like the agent (identity/voice.md) and writes a letter; the orientation quotes both",
          "what the agent knew went over to another mind whole, and how it talked did not",
-         "a smaller mind then sounds more like it, though not the same; one near the old mind gains less (docs/EXAM.md)"),
+         "a smaller mind then sounds more like it, though not the same; one near the old mind gains less (docs/BENCHMARKS.md)"),
     Part("timeline", "the orientation has one line for each of the last seven days", "questions about last week were answered without a look at the log",
          OPUS + "right in 3 of 3 runs either way; it then looks the week up by itself, for 1,100 tokens more"),
     Part("resurfacing", "the orientation brings back one memory each from a week, a month and a year ago",
