@@ -334,6 +334,8 @@ def run_apart(job: dict, env: dict[str, str], cwd: Path, started: Callable[[int 
             procs.end_tree(p.pid)                            # with the mind that it has started
             raise
         finally:
+            if left := procs.noted(Path(env["AGENT_STATE_DIR"])):          # it was ended from outside, and its mind has nobody now who waits for it
+                procs.end_tree(left)
             started(None)
     return p.returncode, out, err
 

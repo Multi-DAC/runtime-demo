@@ -52,9 +52,17 @@ PROFILE = """(version 1)
 """
 
 
+def _program(name: str, folder: Path) -> str:
+    """Where it is. One that lies where the command can write is none: it would be started outside of the sandbox."""
+    at = which(name)
+    if at and Path(at).resolve().is_relative_to(folder.parent.resolve()):
+        raise OSError(f"{at} is no {name} to trust: what runs in the sandbox could have put it there")
+    return at or name
+
+
 def _bwrap(folder: str, command: str, ahead: list[str]) -> list[str]:
-    here = not ahead
-    out = [*ahead, BWRAP, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr"]
+    here = len(ahead) == 1
+    out = [*ahead, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr"]
     for d in ("/bin", "/sbin", "/lib", "/lib64"):
         if here and not os.path.islink(d) and os.path.isdir(d):
             out += ["--ro-bind", d, d]
@@ -128,13 +136,13 @@ def _temp(folder: Path) -> Path:
 def line(kind: str, folder: Path, command: str, name: str = "") -> list[str]:
     """The command line that runs `command` in `folder` and keeps it there."""
     if kind == "bubblewrap":
-        return _bwrap(str(folder), command, [])
+        return _bwrap(str(folder), command, [_program(BWRAP, folder)])
     if kind == "wsl":
-        return _bwrap(_in_wsl(folder), command, [which("wsl.exe") or "wsl.exe", "--exec"])
+        return _bwrap(_in_wsl(folder), command, [_program("wsl.exe", folder), "--exec", BWRAP])
     if kind == "sandbox-exec":
         return ["/usr/bin/sandbox-exec", "-D", f"ROOM={os.path.realpath(folder)}", "-D", f"TEMP={os.path.realpath(_temp(folder))}", "-p", PROFILE, "/bin/sh", "-c", command]
     who = ["--user", f"{os.getuid()}:{os.getgid()}"] if not WINDOWS and kind == "docker" else []
-    return [which(kind) or kind, "run", "--rm", "--pull", "never", "--name", name or f"room-{uuid.uuid4().hex[:12]}", "--label", _mark(folder), "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+    return [_program(kind, folder), "run", "--rm", "--pull", "never", "--name", name or f"room-{uuid.uuid4().hex[:12]}", "--label", _mark(folder), "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--read-only", "--tmpfs", "/tmp", "--memory", "4g", "--pids-limit", "512", *who, "-e", "HOME=/tmp", "-v", f"{folder}:/work", "-w", "/work",
             paths.ruled("AGENT_SANDBOX_IMAGE") or IMAGE, "/bin/sh", "-c", command]
 
@@ -177,7 +185,10 @@ def run(folder: Path, command: str, timeout: int, kind: str = "") -> tuple[int, 
         _temp(folder).mkdir(exist_ok=True)
         at = os.path.realpath(_temp(folder))
         env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": at, "TMPDIR": at, "LANG": "en_US.UTF-8"}
-    p = subprocess.Popen(line(kind, folder, command, name), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(folder), start_new_session=grouped, env=env, **QUIET)
+    args = line(kind, folder, command, name)
+    if not os.path.isabs(args[0]):                        # the system would look for it on its own, in the current folder too
+        raise FileNotFoundError(f"{args[0]} is not here")
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(folder), start_new_session=grouped, env=env, **QUIET)
     listening, said = _listen(p.stdout)
     born, note = procs.created(p.pid) or 0, folder.parent / f"{p.pid}.group"
     if grouped:
@@ -187,7 +198,7 @@ def run(folder: Path, command: str, timeout: int, kind: str = "") -> tuple[int, 
     except subprocess.TimeoutExpired:
         procs.end_tree(p.pid)
         if kind in ("docker", "podman"):                  # what runs there is no child of ours
-            subprocess.run([which(kind) or kind, "kill", name], capture_output=True, stdin=subprocess.DEVNULL, timeout=TRY_S, **QUIET)
+            subprocess.run([args[0], "kill", name], capture_output=True, stdin=subprocess.DEVNULL, timeout=TRY_S, **QUIET)
         p.wait(timeout=TRY_S)
         code, late = 124, f"\n(ended after {timeout} s)"
     finally:

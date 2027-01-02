@@ -172,11 +172,150 @@ def test_what_comes_back_is_new_and_gives_nobody_orders():
         assert (h / "work" / "note.txt").read_text(encoding="utf-8") == "note\n"                          # its own stands as it was
 
 
+def test_key_files_stay_out_of_a_room_and_are_named():
+    from body import side
+    token = "ghp_" + "a1B2" * 9
+    with _life(AGENT_REPOS="") as (d, h, _state, _cfg, _server):
+        proj = d / "elsewhere" / "proj"
+        for name, text in ((".env", "STRIPE=x"), (".env.example", "STRIPE="), ("server.pem", "x"), ("main.py", "print(1)"), ("deploy.yml", f"token: {token}"), (".claude/settings.local.json", "{}"), (".codex/config.toml", "x")):
+            (proj / name).parent.mkdir(parents=True, exist_ok=True)
+            (proj / name).write_text(text, encoding="utf-8")
+        for web, more in ((False, {"deploy.yml"}), (True, set())):
+            (room := d / f"room-{web}").mkdir()
+            had = side._fill(room, h, str(proj), out := [], web)
+            assert {n.rsplit("/", 1)[-1] for n in had} == {".env.example", "main.py"} | more, (web, had)
+            assert all(any(w in x for x in out) for w in (".env (by its name", "server.pem (by", "settings.local.json (settings", "config.toml (settings")) and any("github token" in x for x in out) is web, out
+        for one in (".env", ".claude/settings.local.json", ".codex/config.toml", ".claude"):                     # named by itself, its folder says what it is
+            (room := d / f"room-{one.replace('/', '-')}").mkdir()
+            try:
+                side._fill(room, h, str(proj / one))
+                raise AssertionError(f"{one} went along")
+            except side.Cant as e:
+                assert "can go along" in str(e) and ("something else" in str(e)) is (one == ".env"), e
+
+
+def test_no_file_takes_the_place_of_another_on_the_way_in():
+    from body import side
+    with _life() as (d, h, _state, _cfg, _server):
+        for name in ("CLAUDE.md", "CLAUDE.md.txt", "a.txt"):
+            (h / "work" / "two" / name).parent.mkdir(exist_ok=True)
+            (h / "work" / "two" / name).write_text(name, encoding="utf-8")
+        (room := d / "room").mkdir()
+        had = side._fill(room, h, "work/two")
+        assert {n: (room / n).read_text(encoding="utf-8") for n in had} == {"work/two/CLAUDE.md.txt": "CLAUDE.md.txt", "work/two/2-CLAUDE.md.txt": "CLAUDE.md", "work/two/a.txt": "a.txt"}
+
+
+def test_a_job_ends_even_when_its_report_has_no_place():
+    from body import side
+    with _life() as (_d, h, state, cfg, _server), mock.patch.object(side, "_keeper", _asleep(0)):
+        row = side.begin(cfg, "work", "Write the notes into a folder of that name.")
+        _over()
+        notes = Path(row["room"]) / "home" / "REPORT.md" / "notes.txt"
+        notes.parent.mkdir()
+        notes.write_text("low tide at six", encoding="utf-8")
+        side._end(h, state, row["id"], {"said": "It is all there."})
+        got = side.rows(state)[0]
+        to = h / side.BACK / row["id"]
+        assert got["state"] == "done" and got["came"] == ["its-REPORT.md/notes.txt (it was REPORT.md/notes.txt)"] and "It is all there." in (to / "REPORT.md").read_text(encoding="utf-8"), got
+        row = side.begin(cfg, "work", "And once more, with no place for it.")
+        _over()
+        (h / side.BACK / row["id"] / "REPORT.md" / "x").mkdir(parents=True)
+        with mock.patch.object(side, "_bring_back", mock.Mock(side_effect=ValueError("odd"))):
+            side._end(h, state, row["id"], {"said": "Here is what I found."})
+        got = next(r for r in side.rows(state) if r["id"] == row["id"])
+        wakes = [w["note"] for w in json.loads((state / "wakeups.json").read_text(encoding="utf-8"))]
+        assert got["state"] == "done" and got["told"] and "ValueError: odd" in got["left"][0] and Path(got["room"]).is_dir()
+        assert len(wakes) == 2 and "could not be written" in wakes[1] and "Here is what I found." in wakes[1], wakes
+        side._clear(got)
+
+
+def test_the_agent_is_woken_once_whoever_says_it_first():
+    from body import side
+    with _life() as (_d, h, state, cfg, _server), mock.patch.object(side, "_keeper", _asleep(0)):
+        row = side.begin(cfg, "work", "Count the sheep in the field.")
+        _over()
+        with mock.patch.object(side, "_tell"):
+            side._end(h, state, row["id"], {"said": "Nine."})
+        seen = side.rows(state)[0]
+        side._tell(state, seen)
+        side._tell(state, seen)                                                                   # settle() had read the row before the keeper wrote that it was told
+        with side.store.changing(side._file(state, row["id"]), {}) as r:                          # a crash between the two
+            r["told"] = False
+        side.settle(h, state)
+        assert len(json.loads((state / "wakeups.json").read_text(encoding="utf-8"))) == 1 and side.rows(state)[0]["told"]
+
+
+def test_a_mind_does_not_outlive_the_session_that_waited_for_it():
+    from body import exam, procs
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        script = Path(tmp) / "dies.py"
+        script.write_text("import json, os, subprocess, sys; sys.path.insert(0, sys.argv[0] and os.environ['RT']); from body import procs\n"
+                          "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=-3, stdout=-3, stderr=-3)\n"
+                          "open(os.environ['AGENT_STATE_DIR'] + '/child.json', 'w').write(json.dumps({'pid': p.pid, 'born': procs.created(p.pid)}))\n"
+                          "open(os.environ['AGENT_STATE_DIR'] + '/mind', 'w').write(str(p.pid)); os._exit(3)\n", encoding="utf-8")
+        code, _, err = exam.run_apart({}, {**os.environ, "AGENT_STATE_DIR": tmp, "RT": str(RUNTIME)}, Path(tmp), lambda pid: None, 30, script)
+        mind = int((Path(tmp) / "mind").read_text())
+        until = time.monotonic() + 5
+        while procs.running(mind, None) and time.monotonic() < until:
+            time.sleep(0.05)
+        assert code == 3 and not procs.running(mind, None), err
+
+
+def test_what_is_to_go_on_is_spared_when_a_run_is_ended():
+    from body import procs
+    sleeps = "import time; time.sleep(60)"
+    top = subprocess.Popen([sys.executable, "-c", f"import subprocess, sys, time\nfor n in range(2): print(subprocess.Popen([sys.executable, '-c', {sleeps!r}], stdout=-3).pid, flush=True)\ntime.sleep(60)"],
+                           stdout=subprocess.PIPE, text=True)
+    keeps, goes = int(top.stdout.readline()), int(top.stdout.readline())
+    try:
+        procs.end_tree(top.pid, spare={keeps})
+        top.wait(10)
+        until = time.monotonic() + 5
+        while procs.running(goes, None) and time.monotonic() < until:
+            time.sleep(0.05)
+        assert procs.running(keeps, None) and not procs.running(goes, None)
+    finally:
+        procs.end_tree(keeps)
+        top.stdout.close()
+
+
 # ------------------------------------------------------------------ what it can reach
+def test_nothing_that_a_job_has_written_is_started_outside_of_its_sandbox():
+    from body import engines, sandbox
+    with _life() as (d, h, _state, cfg, _server):
+        folder = h / ".venv" / ("Scripts" if WINDOWS else "bin")
+        folder.mkdir(parents=True)
+        for name in ("docker", "bwrap"):
+            at = folder / (f"{name}.cmd" if WINDOWS else name)
+            at.write_text("echo out", encoding="utf-8")
+            at.chmod(0o755)
+        engine = engines.find("stub")(cfg)
+        assert str(folder) in engine.env()["PATH"]                                                # the agent's own home
+        with mock.patch.dict(os.environ, {"AGENT_ROOM": "room+work+commands"}):
+            assert str(folder) not in engine.env()["PATH"]                                        # the room of a job, which is its home there
+        with mock.patch.dict(os.environ, {"PATH": str(folder)}):                                  # and if it were on it
+            for kind in ("docker", *(["bubblewrap"] if not WINDOWS else [])):
+                try:
+                    sandbox.run(h, "ls", 5, kind)
+                    raise AssertionError(f"{kind} of the job was started")
+                except OSError as e:
+                    assert "to trust" in str(e), e
+
+
+def test_a_search_without_a_folder_is_sent_to_the_room():
+    with _life() as (d, _h, _state, _cfg, _server):
+        room, state = d / "room", d / "roomstate"
+        (room / "sub").mkdir(parents=True)
+        (state / "housekeeping").mkdir(parents=True)
+        for tool, args, ok in (("Glob", {"pattern": "**/*.py"}, False), ("Grep", {"pattern": "TODO"}, False), ("Glob", {"pattern": f"{room.as_posix()}/**/*.py"}, True),
+                               ("Grep", {"pattern": "TODO", "path": str(room)}, True), ("Glob", {"pattern": "*.py", "path": str(room / "sub")}, True)):
+            assert _asks(room, state, "room", tool, **args) is ok, (tool, args)
+
+
 def _asks(room: Path, state: Path, can: str, tool: str, **args) -> bool:
     """Whether the hook lets this call run in such a room."""
-    p = subprocess.run([sys.executable, str(RUNTIME / "hooks" / "housekeeping_guard.py")], capture_output=True, text=True, timeout=60, cwd=str(state),
-                       input=json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": str(state)}),
+    p = subprocess.run([sys.executable, str(RUNTIME / "hooks" / "housekeeping_guard.py")], capture_output=True, text=True, timeout=60, cwd=str(state / "housekeeping"),
+                       input=json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args, "cwd": str(state / "housekeeping")}),
                        env={**os.environ, "AGENT_HOME": str(room), "AGENT_STATE_DIR": str(state), "AGENT_ROOM": can})
     assert p.returncode in (0, 2), p.stderr
     return p.returncode == 0
@@ -588,7 +727,7 @@ def test_a_real_sandbox_keeps_commands_in():
                 code, said = sandbox.run(room, bad, 60, kind)
                 assert code != 0, (kind, bad, said)
             assert secret.read_text(encoding="utf-8") == "mine\n"
-            code, said = sandbox.run(room, 'f=$(mktemp) && echo noted > "$f" && cat "$f" && echo x > ~/y && cat ~/y', 60, kind)
+            code, said = sandbox.run(room, 'f=$(mktemp "${TMPDIR:-/tmp}/x.XXXXXX") && echo noted > "$f" && cat "$f" && echo x > ~/y && cat ~/y', 60, kind)
             assert code == 0 and said.split() == ["noted", "x"], (kind, code, said)                      # what programs write down beside their work
             assert not [f for f in room.iterdir() if f.name not in ("in.txt", "out.txt")]
             t0 = time.monotonic()

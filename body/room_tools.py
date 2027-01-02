@@ -22,7 +22,7 @@ mcp = FastMCP("room")
 @mcp.tool()
 async def run(command: str, timeout_s: int = 300) -> str:
     """Run a command with sh. It starts in the room's folder, which it finds as the current one: use relative paths. It has no network, and sees nothing of this computer but that
-    folder and the system's own programs. Nothing carries over from one command to the next but the files."""
+    folder and the system's own programs. Nothing carries over from one command to the next but the files. For a temporary file name the place: mktemp "${TMPDIR:-/tmp}/x.XXXXXX"."""
     code, said = await asyncio.to_thread(sandbox.run, paths.home(), command, max(1, min(int(timeout_s), MOST_S)))
     return f"exit {code}\n{said}"
 

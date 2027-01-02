@@ -469,6 +469,8 @@ def wake_id(items: list[dict]) -> str:
 def set_wake(state: Path, entry: dict) -> str:
     """Put a wake-up on the list, from whichever process. Returns its id; raises OSError when the list can't be changed now."""
     with changing(state / "wakeups.json", []) as items:
+        if entry.get("of") and (same := next((w for w in items if w.get("of") == entry["of"]), None)):          # said already, before whoever said it could note that
+            return same["id"]
         wid = wake_id(items)
         items.append({"id": wid, **entry})
     return wid

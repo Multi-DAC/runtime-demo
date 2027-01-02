@@ -15,7 +15,7 @@ The agent starts them with its tools `side_job` and `second_look`. You only need
 
 ## What happens
 
-1. The runtime copies the named files into a new, empty folder. Key files, `private/`, the runtime's state folder and the whole home are refused. Links, `.git`, installed packages and a model program's settings stay out, and the agent is told which.
+1. The runtime copies the named files into a new, empty folder. Key files, `private/`, the runtime's state folder and the whole home are refused. Links, `.git`, installed packages and a model program's settings stay out, and so does any file named like one for keys (`.env`, `*.pem`, `credentials.json`). With web access, files in which a key is recognised stay out too. The agent is told which.
 2. A separate session works there, as its own process. The agent goes on with other things.
 3. New and changed files come back to `work/side/<id>/`, next to `REPORT.md`. Nothing that exists is overwritten. In both directions, a file that a model program would read as instructions gets another name: `CLAUDE.md` becomes `CLAUDE.md.txt`.
 4. The agent is woken, reads the report and checks it.

@@ -285,8 +285,10 @@ class Engine:
             env.pop(name, None)
         if paths.from_file().get("AGENT_KEYS_FILE") and paths.ENV_FILE.is_file():          # the same with where they lie: the guard and the tool server read it there
             env.pop("AGENT_KEYS_FILE", None)
-        # Agent's own python first (on Windows the Store's alias would otherwise shadow it), then git and gh
-        env["PATH"] = machine.search_path([str(machine.venv_python(self.cfg.home).parent)], env.get("PATH", ""))
+        # Agent's own python first (on Windows the Store's alias would otherwise shadow it), then git and gh. Not in the room of a side job: whatever it
+        # wrote there under the name of git or docker would be started in its place, outside of any sandbox.
+        first = [] if os.environ.get("AGENT_ROOM") else [str(machine.venv_python(self.cfg.home).parent)]
+        env["PATH"] = machine.search_path(first, env.get("PATH", ""))
         return env
 
     @property
@@ -442,7 +444,8 @@ def run_once(args: list[str], *, engine: Engine, prompt: str, cwd: Path, env: di
         code, err = talk.end()
     except BaseException:
         if pid := getattr(talk.proc, "pid", None):
-            procs.end_tree(pid)                   # a command that it had running would go on without it
+            from ..side import going              # a command that it had running would go on without it; a side job is meant to
+            procs.end_tree(pid, spare={int(r["pid"]) for r in going(engine.cfg.state_dir)})
         talk.kill()
         raise
     return subprocess.CompletedProcess(args, code, out, err.encode("utf-8"))

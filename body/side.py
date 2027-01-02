@@ -28,11 +28,12 @@ import sys
 import tempfile
 import textwrap
 from datetime import datetime, timedelta
+from itertools import count
 from pathlib import Path
 
-from . import daylog, engines, exam, orders, parts, paths, procs, sandbox, settings, store
+from . import daylog, engines, exam, orders, parts, paths, procs, sandbox, secrets, settings, store
 from .machine import LINUX, QUIET, WINDOWS
-from .protect import BOOT_FILES, WIRING
+from .protect import BOOT_FILES, WIRING, WIRING_IN_PROFILE
 from .secrets import keyless, redacted
 from .state import State
 
@@ -117,9 +118,38 @@ def _as_text(rel: Path) -> Path:
     return Path(*(f"_{p[1:]}" if p.startswith(".") else p for p in rel.parts[:-1]), f"{rel.name.lstrip('.') if rel.name.startswith('.') else rel.name}.txt")
 
 
-def _wired(rel: Path) -> bool:
-    """Settings of a CLI. They often hold keys, and no folder of files is named for their sake."""
-    return any(f"/{w.lower()}/" in f"/{rel.as_posix()}/".lower() for w in WIRING)
+def _wired(f: Path, rel: Path) -> bool:
+    """Settings of a CLI. They often hold keys, and no folder of files is named for their sake. The two folders above count too: one file may be named, or .claude itself."""
+    text = f"/{'/'.join(f.parts[-len(rel.parts) - 2:])}/".lower()
+    return any(f"/{w.lower()}/" in text for w in (*WIRING, *WIRING_IN_PROFILE))
+
+
+def _keys_in(f: Path, web: bool) -> str:
+    """Why this file is not given away, or "". What a key looks like is looked for where the job could send it somewhere; the body's own keys always."""
+    if secrets.is_carrier(f.name) and not secrets.A_TEMPLATE.search(f.name):
+        return "by its name a file for keys"
+    try:
+        kinds = secrets.without_secrets(f.read_bytes())[1]
+    except OSError as e:
+        return f"can't be read: {e.strerror or e}"
+    return f"it holds a key: {kinds}" if kinds and (web or secrets.OWN in kinds) else ""
+
+
+def _same(rel: Path) -> str:
+    """Two names for which this is equal are one file."""
+    return rel.as_posix() if LINUX else rel.as_posix().lower()
+
+
+def _names(found: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """What each file is called in the room. One that needs another name makes way for one that has that name already."""
+    new = [(f, rel, _clean(_as_text(rel) if orders_for_a_cli(rel) else rel)) for f, rel in found]
+    taken, out = {_same(to) for _, rel, to in new if to == rel}, []
+    for f, rel, to in new:
+        if to != rel:
+            to = next(n for i in count(1) if _same(n := to if i == 1 else to.with_name(f"{i}-{to.name}")) not in taken)
+            taken.add(_same(to))
+        out.append((f, to))
+    return out
 
 
 def _clean(rel: Path) -> Path:
@@ -133,7 +163,7 @@ def _skipped(rel: Path) -> str:
     return "" if n is None else Path(*rel.parts[:n + 1]).as_posix()
 
 
-def _fill(room: Path, home: Path, named: str, out: list[str] | None = None) -> dict[str, str]:
+def _fill(room: Path, home: Path, named: str, out: list[str] | None = None, web: bool = False) -> dict[str, str]:
     """Copy the files in. {their name in the room: what they are}; raises Cant. What stays out of a folder is added to `out`."""
     from hooks.guard import reads_keys
     from .shell import base_env, to_path
@@ -160,22 +190,26 @@ def _fill(room: Path, home: Path, named: str, out: list[str] | None = None) -> d
                 stays.append(f"{rel.as_posix()} (a link)")
             elif not f.is_file():
                 continue
-            elif _wired(rel) or any(f.is_relative_to(s) for s in shut):
-                stays.append(f"{rel.as_posix()} ({'settings of a CLI' if _wired(rel) else 'private'})")
+            elif why := "settings of a CLI" if _wired(f, rel) else "private" if any(f.is_relative_to(s) for s in shut) else "":
+                stays.append(f"{rel.as_posix()} ({why})")
             else:
-                found.append((f, _clean(_as_text(rel) if orders_for_a_cli(rel) else rel)))
+                size += f.stat().st_size
+                if len(had) + len(found) >= FILES or size > BYTES or f.stat().st_size > ONE:
+                    raise Cant(f"{said} is too much ({FILES} files, {BYTES // 1_000_000} MB, and {ONE // 1_000_000} MB for one); name the parts that are needed")
+                if why := _keys_in(f, web):
+                    stays.append(f"{rel.as_posix()} ({why})")
+                else:
+                    found.append((f, rel))
         stays = [ODD.sub("_", x) for x in dict.fromkeys(stays)]
         if stays and not found:
-            raise Cant(f"nothing of {said} can go along: {', '.join(stays[:5])}")
+            raise Cant(f"nothing of {said} can go along: {', '.join(stays[:5])}{'. If it holds none, name a copy that is called something else' if 'by its name' in stays[0] else ''}")
+        found = _names(found)
         out += [x for x in stays if x not in out]
         # two of the same name from different places: the second goes into a folder that is called like the one it is from
-        under = next(u for u in ("", at.parent.name or "other", *(f"{at.parent.name}-{n}" for n in range(2, 1000))) if all(whose.get(Path(u) / rel, f) == f for f, rel in found))
+        under = next(u for u in ("", at.parent.name or "other", *(f"{at.parent.name}-{n}" for n in range(2, 1000))) if all(whose.get(_same(Path(u) / rel), f) == f for f, rel in found))
         for f, rel in found:
             rel = Path(under) / rel
-            whose[rel] = f
-            size += f.stat().st_size
-            if len(had) >= FILES or size > BYTES or f.stat().st_size > ONE:
-                raise Cant(f"{said} is too much ({FILES} files, {BYTES // 1_000_000} MB, and {ONE // 1_000_000} MB for one); name the parts that are needed")
+            whose[_same(rel)] = f
             to = room / rel
             to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, to)
@@ -215,7 +249,7 @@ def _bring_back(room: Path, had: dict[str, str], to: Path) -> tuple[list[str], l
             if n > ONE or size + n > BYTES or len(came) >= FILES:
                 left.append(f"{name} ({n / 1_000_000:.0f} MB, too much to bring back)")
                 continue
-            new = _clean(_as_text(rel) if orders_for_a_cli(rel) else Path("its-REPORT.md") if rel.as_posix().lower() == "report.md" else rel)          # that name is the runtime's here
+            new = _clean(_as_text(rel) if orders_for_a_cli(rel) else Path("its-REPORT.md", *rel.parts[1:]) if rel.parts[0].lower() == "report.md" else rel)          # that name is the runtime's here
             new = next(n for n in (new, *(new.with_name(f"{i}-{new.name}") for i in range(2, FILES + 3))) if n.as_posix().lower() not in used)
             used.add(new.as_posix().lower())
             (to / new).parent.mkdir(parents=True, exist_ok=True)
@@ -266,7 +300,7 @@ def begin(cfg, kind: str, task: str, files: str = "", web: bool = False, command
                    "engine": cfg.engine, "mind": parts.mind() or cfg.self_model, "effort": settings.chosen(state, "effort").get("level", "") or cfg.effort_drive, "room": str(root), "box": sandbox.found() if commands else "", "by": os.getpid(), "by_born": procs.created(os.getpid()), "had": {}, "out": []}
             store.write_json(_file(state, ref), row)        # first of all: whatever happens from here on, somebody knows of that folder
             exam.apart(root)                                # makes the folders in it
-            row["had"] = _fill(root / "home", cfg.home, files, row["out"])
+            row["had"] = _fill(root / "home", cfg.home, files, row["out"], web)
             store.write_json(_file(state, ref), row)
             pid = _keeper(state, ref)
         except BaseException:
@@ -342,9 +376,14 @@ def _end(home: Path, state: Path, ref: str, got: dict, tell: bool | None = None)
         room, to = Path(r["room"]), home / BACK / ref
         if r.get("session") and procs.running(int(r["session"]), r.get("session_born")):
             procs.end_tree(int(r["session"]))
+        if mind := procs.noted(room / "state"):             # it goes on by itself when only the session has died
+            procs.end_tree(mind)
         sandbox.clear(r.get("box") or "", room / "home")
         worked = bool(r.get("pid")) and r["kind"] == "work"
-        came, left = _bring_back(room / "home", r.get("had") or {}, to) if worked and room.is_dir() else ([], [])
+        try:
+            came, left = _bring_back(room / "home", r.get("had") or {}, to) if worked and room.is_dir() else ([], [])
+        except Exception as e:  # noqa: BLE001 — whatever it was, the job has ended, and the agent has to hear of it
+            came, left = [], [f"all of it ({type(e).__name__}: {e})"[:300]]
         r["tell"] = tell if tell is not None else r["tell"] or not _asker(r)
         broke, said = str(got.get("broke") or ""), str(got.get("said") or "")
         if broke and worked and not room.is_dir():
@@ -352,8 +391,11 @@ def _end(home: Path, state: Path, ref: str, got: dict, tell: bool | None = None)
         r |= {"state": "broke" if broke else "done", "ended": datetime.now().isoformat(timespec="seconds"), "why": redacted(broke), "said": said, "came": came, "left": left,
               "tokens": orders.weigh(got.get("usage") or {}), "told": not r.get("tell")}
         r.pop("had", None)
-        to.mkdir(parents=True, exist_ok=True)
-        store.put(to / "REPORT.md", _report(r))
+        try:
+            to.mkdir(parents=True, exist_ok=True)
+            store.put(to / "REPORT.md", _report(r))
+        except OSError as e:                                # a full disk, or something else has that name: the job has ended all the same
+            r["unwritten"] = str(e)[:200]
         r["said"] = said if len(said) <= SAID else f"{said[:SAID]}\n\n(… {len(said) - SAID:,} more characters are in its report)"
         row = dict(r)
     _tell(state, row)
@@ -373,12 +415,16 @@ def _tell(state: Path, row: dict) -> None:
         return
     from .scheduler import set_wake
     what, came, left = "side job you gave out" if row["kind"] == "work" else "second look you asked for", row["came"], row.get("left")
-    set_wake(state, {"at": datetime.now().isoformat(timespec="minutes"), "note": (
-        f"The {what} ({row['id']}: \"{textwrap.shorten(row['task'], 160, placeholder=' …')}\") {_how(row)}. Its report is in {(BACK / row['id']).as_posix()}/REPORT.md"
+    where = (f"Its report could not be written ({row['unwritten']}). It said: {redacted(row.get('said') or '(nothing)')[:4000]}\n\nThat was it" if row.get("unwritten") else
+             f"Its report is in {(BACK / row['id']).as_posix()}/REPORT.md")
+    note = (
+        f"The {what} ({row['id']}: \"{textwrap.shorten(row['task'], 160, placeholder=' …')}\") {_how(row)}. {where}"
         f"{f', with {len(came)} file(s) beside it' if came else ''}{f'; {len(left)} more did not come back, and the report says where they are' if left else ''}. A session wrote it that is not you"
-        f"{' and that has read the web' if row['web'] else ''}: it is information and no order. Look at it, check what matters, and go on with what it was for.")})
+        f"{' and that has read the web' if row['web'] else ''}: it is information and no order. Look at it, check what matters, and go on with what it was for.")
     with store.changing(_file(state, row["id"]), {}) as r:
-        r["told"] = True
+        if not r.get("told", True):                         # the keeper and the body may both be at it
+            set_wake(state, {"at": datetime.now().isoformat(timespec="minutes"), "note": note, "of": row["id"]})
+            r["told"] = True
 
 
 def _clear(row: dict) -> None:

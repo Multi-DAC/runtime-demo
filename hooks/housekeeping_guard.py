@@ -28,6 +28,7 @@ ALLOWED = [
     HOME / "memory" / "monthly-summaries",
     HOME / "tools" / "skill-drafts",
 ]
+SEARCHERS = {"Glob", "Grep", "LS", "glob", "grep", "list_directory", "list_dir", "grep_search", "find_by_name"}
 READERS = {"read_file", "view_file", "list_dir", "find_by_name", "grep_search", "finish", "wait", "wait_5_seconds",       # agy
            "Read", "Glob", "Grep", "LS", "TodoWrite", "StructuredOutput",                          # Claude Code, the Copilot CLI, direct
            "ToolSearch",                                                                           # fetches the description of a tool; the call to that tool comes here too
@@ -59,6 +60,8 @@ def reason(call: wire.Call) -> str | None:
     elif call.kind in ("read", "list"):
         if bad := [p for p in call.paths if not guard.within(p, cwd, (HOME, paths.state() / "housekeeping"))]:
             return f"{call.kind} of {', '.join(bad)}, which is not in the home"
+        if ROOM and call.tool in SEARCHERS and not any(guard.within(p, cwd, (HOME,)) for p in (*call.paths, cwd)):
+            return f"this search would start in another folder, and find nothing: give {HOME}, or a folder in it, as its path"
         return guard.reads_keys(call.paths, cwd) if call.kind == "read" else None
     return None
 

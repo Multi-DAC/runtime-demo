@@ -165,6 +165,7 @@ def test_a_guard_that_breaks_refuses():
     from body.direct import loop
     b = object.__new__(loop.Breath)
     b.clerk, b.cwd, b.session, b.env = "", Path(tempfile.mkdtemp()), "s", dict(os.environ)
+    b.tools = mock.Mock(cwd=b.cwd)
     for how in (mock.Mock(returncode=1, stderr=b"Traceback", stdout=b""), mock.Mock(returncode=2, stderr=b"", stdout=b"")):
         with mock.patch.object(loop.subprocess, "run", return_value=how):
             try:
@@ -348,6 +349,19 @@ def test_a_clerk_has_neither_shell_nor_name():
         assert "MARIGOLD" not in _texts(s.fake.asked[0]) and "TANGERINE" not in _texts(s.fake.asked[0])
         assert {t["function"]["name"] for t in s.fake.asked[0]["tools"]} == {"Read", "Write", "Glob", "Grep"}
         assert not list((s.state_dir / "direct-sessions").glob("*")) if (s.state_dir / "direct-sessions").exists() else True
+
+
+def test_a_clerk_looks_in_the_home_when_it_names_no_folder():
+    with _body({"text": "x"}) as s:
+        (s.home / "work").mkdir(exist_ok=True)
+        (s.home / "work" / "tide.txt").write_text("low at six", encoding="utf-8")
+        for room in ("", "room"):
+            s.fake.todo[:] = [{"calls": [("Grep", {"pattern": "low at"}), ("Glob", {"pattern": "**/tide.txt"}), ("Read", {"file_path": "work/tide.txt"}), ("Read", {"file_path": "../.env"})]}, {"text": "done"}]
+            s.fake.asked.clear()
+            with mock.patch.dict(os.environ, {"AGENT_ROOM": room}):
+                s.engine.clerk("look", "You look.", mind="big", effort="low", tools="Read,Glob,Grep", max_turns=5, timeout=60)
+            said = _results(s.fake.asked[1])
+            assert "low at six" in said[0] and "tide.txt" in said[1] and "low at six" in said[2] and "BLOCKED" in said[3], said          # the hook and the tool mean the same place
 
 
 def test_a_session_in_a_room_has_the_one_tool_server_it_was_given():

@@ -69,7 +69,7 @@ class Breath:
         self.key = providers.key(self.p) if self.p else ""
         self.env = {k: v for k, v in os.environ.items() if k not in ("AGENT_API_KEY", self.p.key_env if self.p else "")}
         self.book = Book(None if self.clerk else self.state / "direct-sessions" / f"{self.session}.jsonl", self.session)
-        self.tools = Tools(self.home, self.cwd, self.env, () if self.clerk else (head.get("skills") or "",))
+        self.tools = Tools(self.home, self.home if self.clerk else self.cwd, self.env, () if self.clerk else (head.get("skills") or "",))
         self.servers = Servers()
         self.waiting: asyncio.Queue = asyncio.Queue()             # what comes in on stdin; None when it is closed
         self.over = False                                         # it is closed
@@ -360,7 +360,7 @@ class Breath:
 
     def judge(self, name: str, args: dict) -> None:
         """Ask the guard. Anything but a clear yes is a no."""
-        asked = {"hook_event_name": "PreToolUse", "tool_name": name, "tool_input": args, "cwd": str(self.cwd), "session_id": self.session}
+        asked = {"hook_event_name": "PreToolUse", "tool_name": name, "tool_input": args, "cwd": str(self.tools.cwd), "session_id": self.session}
         try:
             p = subprocess.run([sys.executable, str(RUNTIME / "hooks" / ("housekeeping_guard.py" if self.clerk else "guard.py"))],
                                input=json.dumps(asked).encode("utf-8"), capture_output=True, timeout=90, env=self.env, cwd=str(self.cwd))
