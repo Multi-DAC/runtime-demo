@@ -39,10 +39,10 @@ It is written for seven [engines](#engines). Two have passed a live check so far
 
 <table>
 <tr><td width="27%"><b>One agent, any model</b></td><td>Identity, memory, rules and promises are files, so they survive a model change. The outgoing model picks samples of the agent's voice and writes the next one a letter.</td></tr>
-<tr><td width="27%"><b>Memory you can check</b></td><td>Keyword search out of the box, search by meaning with a reranker as an option. Every memory names its source, quotes of you are verified against what you wrote, and corrections supersede instead of overwriting.</td></tr>
+<tr><td width="27%"><b>Memory you can check</b></td><td>Keyword search out of the box, search by meaning with a reranker as an option. Every memory names its source, quotes of you are verified against what you wrote, and corrections supersede instead of overwriting, with the reason.</td></tr>
 <tr><td width="27%"><b>Unprompted recall</b></td><td>Relevant memories arrive with your message, before the agent knows it should look.</td></tr>
 <tr><td width="27%"><b>Habits become skills</b></td><td>Work that took three tries is kept as a <a href="https://agentskills.io">skill</a>. A weekly job mines the last month for more.</td></tr>
-<tr><td width="27%"><b>Long work</b></td><td>Projects keep their decisions and failed attempts for weeks. Side jobs run in a separate, closed-off session while the agent keeps answering you.</td></tr>
+<tr><td width="27%"><b>Long work</b></td><td>Projects keep their decisions and failed attempts, and a promise stays until it is kept. Ask where things stand, and it is worked out from the records. Side jobs run in a separate, closed-off session while the agent keeps answering you.</td></tr>
 <tr><td width="27%"><b>Learns how it turned out</b></td><td>Predictions come back on their day, memories check whether they still hold, and the agent's own mistakes become a test it can retake.</td></tr>
 <tr><td width="27%"><b>One conversation everywhere</b></td><td>Telegram, Discord, Slack, Matrix, Signal, email and a local web page share one thread.</td></tr>
 <tr><td width="27%"><b>Works on its own</b></td><td>Scheduled tasks, reminders the agent sets itself, and wake-ups when a process exits, a file appears or a webhook calls.</td></tr>
@@ -95,6 +95,7 @@ python scripts/exam.py              # What would another model lose?
 python scripts/trial.py             # Which prompt aids does this model need?
 python scripts/side.py              # Side jobs: what runs, and how the last ones ended
 python scripts/backup.py            # Encrypted backup (--restore brings it back)
+python scripts/export.py FILE.zip   # Everything it knows, readable without this runtime
 python scripts/update.py            # See what is new (--yes installs it after testing)
 python scripts/import_memory.py     # Import from ChatGPT, Claude or a folder of notes
 python scripts/erase.py "words"     # Remove words for good (--history: from git too)

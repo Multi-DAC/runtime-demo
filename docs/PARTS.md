@@ -1,6 +1,6 @@
 # Prompt aids
 
-Reminders, overviews and summaries that help the model along. Stronger models tend to need fewer of them, so every aid has a name, a reason and an off switch. Permissions, keys, limits and records are not aids and can't be switched off.
+Reminders, overviews and summaries that help the model along. Stronger models tend to need fewer of them, so every aid has a name, a reason and an off switch. Permissions, keys, limits and records are not aids and can't be switched off. With every aid off, the agent still has the tools to write down a promise or a decision, and still sees a memory marked when its check fails.
 
 | Aid | What it does | Without it |
 |---|---|---|
@@ -20,8 +20,10 @@ Reminders, overviews and summaries that help the model along. Stronger models te
 | `make_easier` | Asks for a skill after repeated work | The same problem was solved again |
 | `skill_mining` | Drafts skills from a month of work | Nobody noticed the weekly routine |
 | `projects` | Shows each long job's goal, next step and failed attempts | A failed approach was tried again weeks later |
-| `self_check` | Checks each day whether a memory still holds | A memory of where something lies stayed wrong |
+| `self_check` | Opens a session with the memories that no longer hold | A memory of where something lies stayed wrong |
 | `outcomes` | Brings back a prediction on its day | The agent never learned how its advice turned out |
+| `promises` | Opens a session with every promise not yet kept | One forgetful handoff was the end of it |
+| `on_record` | Asks before a session closes what isn't on record yet | Records were only as complete as the habit of writing them |
 | `second_reader` | Has a fresh session read work before it counts as done | The author read over the mistake |
 
 ## Switch them

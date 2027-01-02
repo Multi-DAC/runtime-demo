@@ -7,13 +7,14 @@ Times are local, text is UTF-8. Paths are relative to the agent home (`AGENT_HOM
 | File | What it is | Written by |
 |---|---|---|
 | `AGENTS.md` | Who the agent is and where things are. Read at every session start | You |
-| `memory/standing.md` | Rules you gave, in your words, one per line with the date | Agent |
+| `memory/standing.md` | [Rules you gave](#rules), in your words, one per line with the date | Agent |
 | `memory/goals.md` | What it is working toward (optional) | Agent |
 | `memory/handoff.md` | Note to the next session. Old ones go to `memory/archive/` | Agent |
 | `memory/YYYY-MM-DD.md` | [Daily log](#daily-log) | Runtime |
 | `memory/items/<id>.json` | [A memory](#memory) | Agent |
 | `memory/projects/<name>.md` | [A project](#project). Closed ones go to `memory/projects/closed/` | Agent |
 | `memory/outcomes/<id>.json` | [What the agent expected](#outcome), and what happened | Agent |
+| `memory/promises/<id>.json` | [What the agent promised](#promise), until it is kept or withdrawn | Agent |
 | `identity/voice.md`, `identity/letters/` | [Voice samples](#voice-samples-identityvoicemd) and [letters](#letters-identityletters) | Outgoing model |
 | `.claude/skills/<name>/` or `.agents/skills/<name>/` | [A skill](#skill) | Agent |
 | `drives.json` | [Scheduled tasks](#scheduled-task) | Agent |
@@ -21,6 +22,27 @@ Times are local, text is UTF-8. Paths are relative to the agent home (`AGENT_HOM
 | `proposals/runtime/<id>.md` | [A proposed runtime change](#proposal) | Agent |
 
 If a program reads another boot file, that file points to `AGENTS.md`. For Claude Code, `CLAUDE.md` contains `@AGENTS.md`.
+
+## Versions
+
+Memories, outcomes and promises carry `"format": 2`. A file without the field is version 1, from before January 2027.
+
+- **Old homes need no conversion.** New fields are optional, and every reader works without them. A home written by version 1 is part of the tests.
+- **Nothing is rewritten.** A record changes only when something is added to it. That makes every step reversible: an older runtime ignores what it doesn't know.
+- **Newer records are reported.** If a home was last used with a later version, the morning check says so, and the records are read as far as they are understood.
+
+Every record shares a few fields:
+
+| Field | Meaning |
+|---|---|
+| `id` | `itm_` memory, `prj_` project entry, `out_` outcome, `prm_` promise. Never reused or changed |
+| `created` or `at` | When it was written down |
+| `mind` | The model that wrote it |
+| `links` | What it has to do with other records: see below |
+
+`links` maps a kind to ids: `derived_from` (it was concluded from these), `supports`, `contradicts` (both stand, and neither is settled) and `belongs_to` (a project's name). They are written once, by the record that names them. What points back is worked out by the index.
+
+`scripts/export.py FILE.zip` writes all of it into one open file, with the original messages behind the quotes, and `--check` verifies one.
 
 ## Daily log
 
@@ -45,25 +67,36 @@ Append-only. An entry starts with `**HH:MM:SS** — speaker: text`, and lines wi
   "content": "The harbor office closes at four on Fridays.",
   "keywords": ["harbor"],
   "learned_from": "Operator, Telegram 10-14 13:03",
+  "basis": "told",
   "said": {"words": "they close at four on fridays", "at": "2026-10-14T13:03:22"},
   "outside": true,
+  "holds_from": "2026-10-01",
   "holds_until": "2027-06-30",
   "check": "has work/harbor.md :: close at four",
   "created": "2026-10-14T13:05:10.120000",
   "supersedes": ["itm_0469ed"],
-  "feeling": null
+  "correction": {"kind": "changed", "why": "new hours since October"},
+  "links": {"belongs_to": ["the-harbor-book"]},
+  "feeling": null,
+  "format": 2,
+  "mind": "claude-opus-5-6"
 }
 ```
 
 | Field | Meaning |
 |---|---|
 | `learned_from` | Required. Who or what it came from |
+| `basis` | `told`, `observed` or `inferred`. Something you are said to have told, without `said`, is shown as "not in their words" |
 | `said` | Your exact sentence, added by the runtime after finding it in your messages |
 | `outside` | Came from somewhere a stranger could have written. Never recalled unprompted |
-| `holds_until` | Last day it is expected to be true |
+| `holds_from`, `holds_until` | Since when it is true, if that isn't the day it was written, and the last day it is expected to be |
 | `check` | How to see that it still holds: see [checks](#checks). `sum` is the checksum for `same` |
 | `supersedes` | Memories it corrects. They stay, labeled, and `as_of` searches still find them |
+| `correction` | Why. `wrong`: the old one never was true. `changed`: it was, until something happened |
+| `reviewed` | When somebody last confirmed it, and how |
 | `faded`, `faded_at`, `faded_reason` | Let go. Hidden from default search, not deleted |
+
+A correction doesn't touch other files. Memories that were `derived_from` the old one are marked until the agent has looked at each. A second correction of the same memory is refused unless it replaces the first or is marked as contradicting it.
 
 Only you can erase words, with `scripts/erase.py` or on the page. `memory/item-questions/<id>.json` may hold questions the memory answers; they are searched but never shown.
 
@@ -87,12 +120,21 @@ A check proves only what it looks for. "We don't buy spelt any more" still passe
 # The kiln
 Goal: Bowls come out without cracks.
 Next: Press the foot of each bowl, then fire eight.
+Last written: 2026-12-20 09:12
+
+## Decided
+- 2026-12-02 10:00 [prj_0c41aa]: Fire with wood. [from Operator · by claude-opus-5-6]
+- 2026-12-20 09:12 [prj_7be210]: Fire with gas. [from Operator, by mail · settles prj_0c41aa · by claude-opus-5-6]
 
 ## Tried, and did not work
-- 2026-12-14 18:20: Half the speed, 75 degrees an hour: three of eight cracked.
+- 2026-12-14 18:20 [prj_93d5f0]: Half the speed, 75 degrees an hour: three of eight cracked. [by claude-opus-5-6]
 ```
 
-Entries are added and never rewritten. The sections are `Decided`, `Tried, and did not work`, `Open questions` and `Done`. Earlier next steps move to `What was next before`, and a finished project ends with `Closed`. Your own sections are left alone. A session opens with the newest entries of each project touched in the last 30 days.
+Entries are added and never removed. The sections are `Decided`, `Tried, and did not work`, `Open questions` and `Done`. Earlier next steps move to `What was next before`, and a finished project ends with `Closed`. Your own sections are left alone.
+
+An entry ends an earlier one with `settles`: a decision that is taken back, a question that is answered. What nothing has settled still stands. A session opens with every standing decision and open question of each project written in during the last 30 days, however old they are, and the newest failures. The dates inside the file count, not the file's own, so a restored home looks the same as before.
+
+Entries you add by hand need only the `- `. One without an id is called by a checksum of its text until something settles it.
 
 ## Outcome
 
@@ -103,6 +145,27 @@ Entries are added and never rewritten. The sections are `Decided`, `Tried, and d
 ```
 
 `sure` is a percentage from 50 to 100. `came` is `right`, `partly`, `wrong` or `never known`, and missing until then. If the agent changes its verdict or reopens the question, the earlier one stays under `before`.
+
+## Promise
+
+```json
+{"id": "prm_41c9e2", "at": "2026-12-14T18:20", "what": "Send the plan to the carpenter.", "to": "Operator", "look_on": "2026-12-18",
+ "came": "kept", "happened": "Sent on the 17th", "settled": "2026-12-17T11:02", "format": 2, "mind": "claude-opus-5-6"}
+```
+
+`look_on` is the day it is due, if there is one. `came` is `kept`, `withdrawn` or `broken`. Until then every session opens with it, whatever the handoff says.
+
+## Rules
+
+```markdown
+- 2026-10-01: "lengths in meters, never in feet"
+
+## Taken back
+
+- 2026-10-02: "no calls before nine". Taken back 2026-11-05: I get up at six now
+```
+
+Only the rules above `Taken back` are put before the agent. The runtime compares the file after every run and writes each rule that came or went into the daily log, so a line that was simply deleted leaves a trace too.
 
 ## Voice samples: `identity/voice.md`
 
@@ -203,10 +266,10 @@ Approvals count in `state/approvals.json`, not in the proposal, which the agent 
 | `memory/imported/<name>/` | Notes and chats from other assistants, searchable but marked as imported |
 | `memory/auto-memory/` | A copy of the model program's own memory |
 | `state/body.db` | Every message in full, runs and usage |
-| `state/exams/` | The latest exam with every answer, and how each of the agent's own mistakes did over time |
+| `state/exams/` | The latest exam with every answer, and how the agent's own mistakes and the core questions did over time |
 | `state/side/` | [Side jobs and second looks](SIDE-WORK.md), running and ended |
 | `state/checks.json` | When each memory's check last held |
 | `state/records.json`, `state/sealed.json` | Progress of the morning check, and which session files are in which backup |
 | `index/` | The search index. Safe to delete |
 
-`state/` isn't in the home's git repository, but it is in the encrypted backups. Three things exist only there: the rest of messages over 6,000 characters, the originals that quotes are checked against, and the chat as the page shows it.
+`state/` isn't in the home's git repository, but it is in the encrypted backups, and its messages and runs are in the export. Three things exist only there: the rest of messages over 6,000 characters, the originals that quotes are checked against, and the chat as the page shows it.

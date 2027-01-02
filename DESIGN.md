@@ -44,10 +44,13 @@ Every message and scheduled task takes this path, one at a time.
 - **Search** fuses BM25 with embeddings, then a small model reranks the best sixty. Without the models it falls back to keywords and says so. [Benchmarks](docs/BENCHMARKS.md#memory-search)
 - **Unprompted recall** attaches up to three memories that share rare words with your message. It takes milliseconds and no model. Corrected or outside memories never come this way.
 - **Provenance** is required. Quotes of you are checked against your real messages, and outside text stays marked.
-- **Corrections supersede.** The old memory stays, labeled, and `as_of` searches still see it.
+- **Corrections supersede.** The old memory stays, labeled with the reason: it was wrong, or the world changed. `as_of` searches still see it, to the minute. Memories derived from it are marked for review, never rewritten.
+- **Two accounts can stay open.** A memory says whether it was told, observed or inferred. Two that contradict each other are both shown as disputed until one is settled.
 - **Checks.** A memory can say how to see that it still holds: a file that exists, a line in it. Checks run each morning and whenever the memory is shown. [Formats](docs/FORMATS.md#checks)
-- **Outcomes.** What the agent expects can come back on a set day with the question what happened. Mistakes it records become permanent questions in the [exam](docs/EXAM.md#the-agents-own-mistakes).
-- **Projects.** Work that takes weeks has one file with its goal, decisions and failed attempts. New and compacted sessions open with the short version.
+- **Outcomes and promises.** What the agent expects comes back on a set day, and what it promised stays until it is kept or withdrawn. Mistakes it records become permanent questions in the [exam](docs/EXAM.md#the-agents-own-mistakes).
+- **Projects.** Work that takes weeks has one file with its goal, decisions and failed attempts. A later entry settles an earlier one, and whatever still stands is shown, however old.
+- **Where things stand** is worked out from these records on request and at every model change. Nobody maintains it, so it can't go stale.
+- **Records are the long-lived part.** Their [format](docs/FORMATS.md#versions) has a version, old homes are read as they are, and an export opens without this runtime.
 - **Nightly**, each day becomes a digest and a summary. Missed days are caught up.
 - **Every morning**, messages, session records and memory files are checked against each other. Anything missing is reported once.
 
@@ -112,7 +115,8 @@ The code and the agent's own files have their own terms. The docs, the setup and
 | `body/shell.py`, `removal.py`, `protect.py`, `hooks/` | The guard |
 | `body/secrets.py`, `sync.py`, `backup.py`, `records.py` | Secret scan, git sync, backups, morning check |
 | `body/skills.py`, `habits.py`, `parts.py`, `exam.py`, `manner.py` | Skills, prompt aids, model exam, handover |
-| `body/checks.py`, `outcomes.py`, `projects.py` | Memories that check themselves, expectations, long work |
+| `body/lasting.py`, `checks.py`, `outcomes.py`, `projects.py`, `standing.py` | The records: what they share, checks, expectations and promises, long work, your rules |
+| `body/bearings.py` | Where things stand, worked out from the records |
 | `body/side.py`, `sandbox.py`, `room_tools.py` | Side jobs, second looks and the sandbox for commands |
 | `memory_mcp/` | MCP server and memory index |
 | `scripts/` | Everything you run by hand |
