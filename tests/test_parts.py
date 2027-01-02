@@ -81,7 +81,7 @@ def _evenings(home: Path, state: Path, says: list[tuple[int, str, str, str]]) ->
             f.parent.mkdir(exist_ok=True)
             f.write_text((f.read_text(encoding="utf-8") if f.exists() else "# x\n") + f"\n**{t:%H:%M:%S}** — Operator: {said}\n\n**{t + timedelta(seconds=40):%H:%M:%S}** — Agent: {answer}\n", encoding="utf-8")
             if mind:
-                db.record_breath(started=t.isoformat(), ended=(t + timedelta(seconds=39)).isoformat(), kind="conversation", label="message", model=mind, ok=1)
+                db.record_breath(started=None, ended=(t + timedelta(seconds=39)).isoformat(timespec="seconds"), kind="conversation", label="message", model=mind, ok=1)
 
 
 def test_how_the_agent_talks_is_kept_when_the_mind_changes_and_shown_to_the_next():
@@ -103,9 +103,23 @@ def test_how_the_agent_talks_is_kept_when_the_mind_changes_and_shown_to_the_next
             (home / "parts.json").write_text('{"*": {"manner": false}}', encoding="utf-8")
             assert "wet tent" not in boot.compose()
         (home / manner.FILE).write_text("I say little, and I say it dry.\n", encoding="utf-8")            # the agent's own words will do as well
+        assert manner.plain("claude-old-5-20261001") == manner.plain("claude-old-5[1m]") == "claude-old-5" != manner.plain("claude-old-5-5")
         assert "I say it dry" in said("new") and "()" not in said("new")
         evening = [(datetime(2027, 1, 1, h), "q", str(h)) for h in range(20)]
         assert [a for *_, a in manner.pick([*evening, (datetime(2026, 12, 31, 9), "q", "the day before")], 3)] == ["0", "the day before", "1"]
+
+
+def test_who_wrote_a_line_of_the_log_is_read_from_what_the_body_records():
+    from body import manner
+    from body.engines.base import Result
+    b = _fake_body()
+    with mock.patch.dict(os.environ, {"AGENT_HOME": str(b.cfg.home)}):
+        b.record(Result(text="An answer as the body itself records it.", session_id="s", ok=True, model="old-1-20261001"), "conversation", "message", sync_after=False)
+    whose = manner.writers(b.cfg.state_dir)
+    now = datetime.now()
+    assert whose(now) == "old-1" and whose(now - timedelta(minutes=20)) == "old-1"                     # said in the middle of it
+    assert whose(now + timedelta(minutes=3)) == "" == whose(now - timedelta(days=2))
+    assert manner.writers(b.cfg.state_dir / "nothing here")(now) == ""
 
 
 def test_the_body_keeps_the_manner_before_another_mind_speaks():
