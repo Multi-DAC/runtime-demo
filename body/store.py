@@ -1,7 +1,8 @@
 """Small JSON files that two processes share, or that must outlive a kill.
 
 A file that can't be read is not an empty file. Take `wakeups.json` for empty when one read fails, and the
-next write makes it so. And a file is replaced whole, so a kill in the middle of a write leaves the old one."""
+next write makes it so. And a file is replaced whole, so a kill in the middle of a write leaves the old one; what is new is
+on the disk before it takes the old one's place, so a power cut does too."""
 from __future__ import annotations
 
 import copy
@@ -10,7 +11,7 @@ import logging
 import os
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -45,18 +46,42 @@ def read_json(path: Path, default):
     return default
 
 
-def write_json(path: Path, data) -> None:
+def put(path: Path, text: str) -> None:
     """Replace the file in one step. Raises OSError when that can't be done now; the old file then stands."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    for n in range(TRIES):
-        try:
-            os.replace(tmp, path)
-            return
-        except OSError:
-            if n == TRIES - 1:
-                raise
-            time.sleep(PAUSE_S)
+    try:
+        with tmp.open("w", encoding="utf-8") as f:
+            f.write(text)
+            on_disk(f)
+        for n in range(TRIES):
+            try:
+                os.replace(tmp, path)
+                break
+            except OSError:
+                if n == TRIES - 1:
+                    raise
+                time.sleep(PAUSE_S)
+    except BaseException:
+        with suppress(OSError):
+            tmp.unlink()
+        raise
+    if os.name != "nt":                # there the new name is on the disk only when the folder is; Windows keeps a book of its own
+        with suppress(OSError):
+            folder = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
+
+
+def on_disk(f) -> None:
+    """Returns when what was written into this open file is on the disk, and not only in the system's memory."""
+    f.flush()
+    os.fsync(f.fileno())
+
+
+def write_json(path: Path, data) -> None:
+    put(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 _turns: dict[Path, threading.RLock] = {}

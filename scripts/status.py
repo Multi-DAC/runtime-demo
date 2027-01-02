@@ -5,6 +5,7 @@ import json
 import sqlite3
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parent.parent
@@ -47,6 +48,9 @@ def lines(state: Path) -> list[str]:
             c.close()
         except sqlite3.Error as e:
             out.append(f"  body.db can't be read: {e}")
+    from body.records import copies
+    got = copies(paths.home(), datetime.now())
+    out += ["== second copy", *(f"  {x}" for x in (got["there"], got["trouble"] and f"TROUBLE: {got['trouble']}") if x)]
     return out + ["== body.log", *("  " + x for x in _tail(state / "body.log", 12)), "== pilot light", *("  " + x for x in _tail(state / "pilot_light.log", 3))]
 
 

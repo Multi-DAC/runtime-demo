@@ -39,6 +39,14 @@
     "needs_model": false
   },
   {
+    "name": "records-check",
+    "at": "09:10",
+    "window_min": 860,
+    "kind": "housekeeping",
+    "task": "records_check",
+    "needs_model": false
+  },
+  {
     "name": "weekly-summary",
     "at": "00:30",
     "window_min": 600,

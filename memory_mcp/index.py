@@ -32,7 +32,7 @@ from pathlib import Path
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from body import paths  # noqa: E402
+from body import paths, store  # noqa: E402
 
 HOME = paths.home()
 REPOS = paths.repos()
@@ -239,9 +239,8 @@ def write_questions(item_id: str, questions: list[str], by: str) -> list[str]:
     qs = [" ".join(str(q).split()) for q in questions if str(q).strip()]
     if qs:
         QUESTIONS.mkdir(parents=True, exist_ok=True)
-        (QUESTIONS / f"{item_id}.json").write_text(json.dumps(
-            {"id": item_id, "questions": qs, "by": by, "written": datetime.now().isoformat(timespec="seconds")},
-            ensure_ascii=False, indent=2), encoding="utf-8")
+        store.write_json(QUESTIONS / f"{item_id}.json",
+                         {"id": item_id, "questions": qs, "by": by, "written": datetime.now().isoformat(timespec="seconds")})
     return qs
 
 
@@ -943,7 +942,7 @@ def remember(text: str, kind: str = "note", keywords: list[str] | None = None,
     }
     p = HOME / "memory" / "items" / f"{item_id}.json"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(row, ensure_ascii=False, indent=2), encoding="utf-8")
+    store.write_json(p, row)
     qs = write_questions(item_id, questions or [], "remember")
     try:
         _index_new(row, kind, qs, now)
@@ -976,7 +975,7 @@ def forget(item_id: str, reason: str = "") -> bool:
     row["faded"] = True
     row["faded_at"] = datetime.now().isoformat(timespec="minutes")
     row["faded_reason"] = reason.strip()[:300]
-    p.write_text(json.dumps(row, ensure_ascii=False, indent=2), encoding="utf-8")
+    store.write_json(p, row)
     conn = connect()
     try:
         with conn:

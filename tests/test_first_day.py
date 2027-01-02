@@ -25,13 +25,13 @@ S, _machine, _typing = test_setup.S, test_setup._machine, test_setup._typing
 def test_a_newcomer_is_asked_little_and_told_what_was_taken():
     asked = lambda said: {w.split("]")[0] for w in said.getvalue().split("[")[1:]}                     # noqa: E731
     with _machine() as (d, said), mock.patch.object(S.getpass, "getpass", lambda q: ""), mock.patch.object(S.subprocess, "call", lambda a, **k: 0), \
-            _typing("y", "stub", str(d / "home"), "Robin", "Sam", "", "", ""):
+            _typing("y", "stub", str(d / "home"), "Robin", "Sam", "", "", "", ""):
         ask = S.Asker(everything=False)
         assert S.steps(ask) == 0
-        assert asked(said) >= {"understood", "engine", "home", "agent", "operator", "channels", "autostart", "start"} and "programs" not in asked(said), asked(said)
+        assert asked(said) >= {"understood", "engine", "home", "agent", "operator", "channels", "backup", "autostart", "start"} and "programs" not in asked(said), asked(said)
         out = said.getvalue()
         assert paths.from_file()["AGENT_CHANNELS"] == "page" and out.count(ask.passphrase) == 2                 # when it is made, and at the end
-        for want in ("http://127.0.0.1:8377", "It has no mind yet", "channels=page,telegram", "import_memory.py", "Taken as usual", "--all"):
+        for want in ("http://127.0.0.1:8377", "It has no mind yet", "channels=page,telegram", "import_memory.py", "Taken as usual", "--all", "Only one copy", "--set backup=FOLDER"):
             assert want in out.split("Done.")[1], want
         with mock.patch.dict(os.environ, {"AGENT_ENGINE": "claude_code"}):
             assert "writes to you first" in "\n".join(S.what_next(ask, False)) and "writes to you first" not in out

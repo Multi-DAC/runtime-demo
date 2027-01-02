@@ -32,7 +32,7 @@ def name(home: Path) -> str:
 def look(state: Path, home: Path) -> dict:
     """Everything at once; each piece by itself, so that one that can't be read doesn't hide the others."""
     out, now = {"name": name(home), "home": str(home), "words": WORDS}, datetime.now()
-    for key, piece in (("mind", _mind), ("day", _day), ("channels", _channels), ("parts", _parts), ("lately", _lately), ("body", _body)):
+    for key, piece in (("mind", _mind), ("day", _day), ("channels", _channels), ("parts", _parts), ("lately", _lately), ("body", _body), ("copies", _copies)):
         try:
             out[key] = piece(state, now)
         except Exception as e:  # noqa: BLE001
@@ -81,6 +81,11 @@ def _lately(state: Path, now: datetime) -> list[str]:
         return []
     wrong = [ln for ln in lines if re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\S* (WARNING|ERROR|CRITICAL)\b", ln)]
     return [ln[:300] for ln in wrong if (now.date() - datetime.fromisoformat(ln[:10]).date()).days < 2][-LATELY:]
+
+
+def _copies(state: Path, now: datetime) -> dict:
+    from .records import copies
+    return copies(paths.home(), now)
 
 
 def _body(state: Path, now: datetime) -> dict:

@@ -290,7 +290,8 @@ async function settings(done = "") {
     }
     out.push(el("h2", "How it is"), facts([["Now", busy || "at rest, until a message or the next thing on its plan"], ["Held", d.held && `nothing starts by itself: ${d.held}`], ["Today", `${d.breaths} breaths, ${d.used.toLocaleString("en")} tokens`],
       ["Messages waiting", d.waiting || ""], ["Usage limit", m.capped && `reached; tried again at ${m.capped}`], ["Sign-in", m.signin],
-      ...(s.channels || []).map((c) => [c.label, c.trouble ? `nothing comes in: ${c.trouble}` : `works${c.approves ? "" : "; a yes to a proposal doesn't count there"}`]), ["Version", s.body && s.body.version], ["Its home", s.home]]), acts);
+      ...(s.channels || []).map((c) => [c.label, c.trouble ? `nothing comes in: ${c.trouble}` : `works${c.approves ? "" : "; a yes to a proposal doesn't count there"}`]), ["Second copy", s.copies && s.copies.there],
+      ["Version", s.body && s.body.version], ["Its home", s.home]]), ...(s.copies && s.copies.trouble ? [el("p", `${s.copies.trouble}.`, "note")] : []), acts);
     const minds = Object.entries(m.minds).map(([short, full]) => [full, `${short} (${full})`]);
     if (m.chosen && !minds.some(([full]) => full === m.chosen)) minds.push([m.chosen, m.chosen]);
     out.push(el("h2", "How it thinks"), el("p", `${m.engine}. These hold from its next breath on, and it can change them itself.`, "soft"),

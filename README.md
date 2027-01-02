@@ -8,7 +8,7 @@ The model behind the agent can be changed. The runtime drives the command-line p
 
 It comes from a private, working system built on Anthropic's Claude Code, and has since been carried over to other programs, Google's Gemini among them. Designed and operated by Clayton Schnell; implemented with AI coding tools under his design and review. The agent's own files (identity, memory, correspondence) live in a separate private repository and are not part of this one.
 
-About 22,000 lines of Python in 99 files, and 488 unit tests.
+About 23,000 lines of Python in 100 files, and 507 unit tests.
 
 ## Setting it up
 
@@ -21,7 +21,7 @@ setup.cmd          Windows (in PowerShell: .\setup.cmd)
 sh setup.sh        Linux and macOS
 ```
 
-It asks some ten questions, one at a time: which program or model is to run the mind, where the agent's folder should be, what the two of you are called, and where you want to talk. It finds out what is there already, and offers to install the program you chose and to start its sign-in. Nothing is installed, signed in to or started without a yes to that very thing. What few people want to change is taken as usual and named at the end; `--all` asks about that as well. At the end it can try the engine for real, have the system start the agent whenever you sign in, and open its page in your browser.
+It asks some ten questions, one at a time: which program or model is to run the mind, where the agent's folder should be, what the two of you are called, where you want to talk, and into which folder a locked copy of everything goes each night. It finds out what is there already, and offers to install the program you chose and to start its sign-in. Nothing is installed, signed in to or started without a yes to that very thing. What few people want to change is taken as usual and named at the end; `--all` asks about that as well. At the end it can try the engine for real, have the system start the agent whenever you sign in, and open its page in your browser.
 
 There the agent writes first: who it is, and what it would like to know of you. Tell it what you want off your hands and when it is not to write to you. The page also shows its plan, its memory, what it has learnt to do and how it is, and has the settings that you may want to change. For your phone, run the setup again and add Telegram or another channel.
 
@@ -44,7 +44,7 @@ Afterwards, `python` standing for `.venv\Scripts\python.exe` or `.venv/bin/pytho
 | `python scripts/status.py` | how it is |
 | `python scripts/talk.py` | a talk with it in a terminal |
 | `python scripts/trial.py` | what the runtime tells the model at each start, what that costs, and whether this model needs it |
-| `python scripts/backup.py` | everything in one locked file, and back again with `--restore` |
+| `python scripts/backup.py` | everything in one locked file, the full session records beside it, and back again with `--restore` |
 | `python scripts/update.py` | what is new; `--yes` takes it, after a test apart from the running copy |
 | `python scripts/import_memory.py` | brings in what another assistant knows of you: an export from ChatGPT or Claude, a folder of notes |
 | `python scripts/erase.py "words"` | takes words out of everything that is kept here, the history of the files included |
@@ -101,6 +101,7 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `body/skills.py`, `habits.py` | What the agent has learnt to do, and the month of work in brief from which a clerk drafts more |
 | `body/settings.py`, `overview.py` | What can be set while it runs, and how it is, for the page |
 | `body/backup.py` | The locked copy of everything |
+| `body/records.py` | Each morning: what is not on record, whether there is a second copy, and what the night could not do |
 | `body/orders.py` | `/stop`, `/pause`, `/go` and `/status`, and the limit for a day |
 | `body/proposals.py`, `approvals.py`, `apply.py`, `workshop.py` | Change control (below) |
 | `body/secrets.py` | Keeps credentials out of commits and pushes: looks through what is staged, and through every commit that is about to leave |
@@ -116,7 +117,7 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 | `scripts/pilot_light.py` | Watchdog, started by the system every five minutes: restarts a dead or hung process |
 | `scripts/configure.py`, `check_engine.py` | Says what a machine still needs; tries an engine for real |
 | `scripts/trial.py`, `config/trials.json` | Tries a model with and without what the runtime adds |
-| `tests/` | 488 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
+| `tests/` | 507 unit tests that need no model and no network; `benchmark_recall.py`, which needs both search models and two public sets of questions |
 
 ## Design points
 
@@ -131,6 +132,8 @@ The code uses its own terms throughout, and refers to the two parties as `Agent`
 **Memories come without being asked for.** An agent searches when a word reminds it of something, and gives plain wrong advice when none does. So each message brings along the few memories that share its rare words, and a new session begins with the reminder to look before advising. Six everyday requests were tried with a strong model, each of them going wrong unless it thinks of what it knows about you: 5 of 12 runs were right without these two, 24 of 24 with them in a small memory, and 28 of 36 in one of a thousand entries ([docs/PARTS.md](docs/PARTS.md)).
 
 **A memory says what it rests on.** Who or what it came from is required. When it rests on something the operator wrote, their own words are looked up in the messages that arrived and kept with it, the whole sentence; words that they never wrote are refused. What came from a stranger's page or mail carries that mark wherever it shows up. A correction replaces and never deletes, except when the operator has words erased for good.
+
+**A loss is noticed while something can be done about it.** No program can promise that nothing is ever lost, and one that is on a single disk least of all. So what comes in is on the disk before it counts as heard, and a file is replaced whole. The setup asks for a folder, and a locked copy of everything goes there each night, read back before it counts. The programs delete their full session records after a while (Claude Code after thirty days); each of them is sealed into that folder once, and stays. A day whose night was missed gets its record later. And each morning every message is looked up in the log, every day in the session records, and the memory is held against what its repository had the day before: what is missing is told once, with the way to get it back, and nothing is put back unasked.
 
 **What took three tries is not worked out again.** The last breath of a day is asked what could be easier next time, and once a week a clerk reads a month of work in brief and drafts what came back in it. The times that a draft names are looked up in the records before the agent sees it. Skills are counted when they are opened, changed where they were wrong, and can be tried with and without ([docs/SKILLS.md](docs/SKILLS.md)).
 
