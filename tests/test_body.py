@@ -2754,7 +2754,7 @@ def test_search_memory_shows_the_item_tier_beside_the_general_results():
 
     def fake(query, k, sources=None, **filt):
         calls.append((k, sources, filt))
-        if sources == ["item"]:
+        if sources == ["item", "record"]:
             return [row("itm_top", "item"), row("itm_buried", "item"), row("itm_other", "item")][:k]
         if sources:
             return [row("d1", sources[0])]
@@ -2765,16 +2765,16 @@ def test_search_memory_shows_the_item_tier_beside_the_general_results():
     try:
         server.index.search = fake
         out = server.search_memory("which city is home", k=3, since="2026-11-01", as_of="2026-11-20")
-        general, tier = out.split("Memory items for")
+        general, tier = out.split("Memories and records for")
         assert "itm_buried" not in general and "itm_buried" in tier and "itm_other" in tier, out
         assert "itm_top" in general and "itm_top" not in tier, out          # nothing shown twice
         assert "(2 not above)" in tier, out
-        assert calls[1] == (server.ITEM_TIER, ["item"], {"since": "2026-11-01", "until": None, "as_of": "2026-11-20",
+        assert calls[1] == (server.ITEM_TIER, ["item", "record"], {"since": "2026-11-01", "until": None, "as_of": "2026-11-20",
                                                          "include_faded": False, "also": []}), calls  # filters bind the tier
         calls.clear()
         out = server.search_memory("which city is home", sources="daily")    # an explicit source list is honoured
-        assert "Memory items for" not in out and len(calls) == 1, (out, calls)
-        server.index.search = lambda query, k, sources=None, **f: ([row("itm_x", "item")] if sources == ["item"] else [])
+        assert "Memories and records for" not in out and len(calls) == 1, (out, calls)
+        server.index.search = lambda query, k, sources=None, **f: ([row("itm_x", "item")] if sources == ["item", "record"] else [])
         out = server.search_memory("nothing general")                        # the tier alone is still an answer
         assert "itm_x" in out and not out.startswith("No matches"), out
         server.index.search = lambda query, k, sources=None, **f: []
@@ -2961,7 +2961,7 @@ def test_remember_takes_questions_beside_the_item():
         home, ix, counts = _questions_home({})
         assert server.index is ix                                           # reload keeps the module object
         out = server.remember("The ferry schedule changed for winter", learned_from="the harbour office", kind="fact",
-                              questions="When do the boats run in the cold months?\n\n  Which crossing timetable moved?  ")
+                              questions="When do the boats run in the cold months?\n\n  Which crossing timetable moved?  ", basis="told")
         assert out.endswith("with 2 questions."), out
         iid = out.split()[2]
         item = json.loads((home / "memory" / "items" / f"{iid}.json").read_text(encoding="utf-8"))
@@ -2988,15 +2988,15 @@ def test_a_memory_says_who_it_came_from():
         home, ix, counts = _questions_home({})
         items = home / "memory" / "items"
         tool = next(t for t in asyncio.run(server.mcp.list_tools()) if t.name == "remember")
-        assert sorted(tool.inputSchema["required"]) == ["learned_from", "text"], tool.inputSchema["required"]
+        assert sorted(tool.inputSchema["required"]) == ["basis", "learned_from", "text"], tool.inputSchema["required"]
         out = server.remember("The ferry leaves at dawn in winter", learned_from="  Peer,\n letter 12 ",
-                              questions="When do the boats run in the cold months?")
+                              questions="When do the boats run in the cold months?", basis="told")
         iid = out.split()[2]
         row = json.loads((items / f"{iid}.json").read_text(encoding="utf-8"))
         assert row["learned_from"] == "Peer, letter 12" and row["content"] == "The ferry leaves at dawn in winter", row
         assert "learned from Peer, letter 12" in out, out
         before = len(list(items.glob("*.json")))                             # nothing given: nothing written, and it says so
-        out = server.remember("The ferry leaves at noon", learned_from=" \n ")
+        out = server.remember("The ferry leaves at noon", learned_from=" \n ", basis="told")
         assert "Nothing was written" in out and len(list(items.glob("*.json"))) == before, out
         old = ix.remember("The ferry bell was recast")                       # a script, or an item from before the field
         assert json.loads((items / f"{old}.json").read_text(encoding="utf-8"))["learned_from"] is None
@@ -3004,13 +3004,13 @@ def test_a_memory_says_who_it_came_from():
             if again:
                 ix.build()
             found = server.search_memory("ferry dawn winter")
-            assert f"{iid} · from Peer, letter 12" in found, found
+            assert f"{iid} · told, from Peer, letter 12" in found, found
             found = server.search_memory("boats cold months")
-            assert f"{iid} · from Peer, letter 12 (via its questions)" in found, found
+            assert f"{iid} · told, from Peer, letter 12 (via its questions)" in found, found
             found = server.search_memory("ferry bell recast")
             assert old in found and f"{old} · from" not in found, found
             assert not ix.search("letter", k=5)                              # shown, not indexed: rankings stay as they were
-        long = server.remember("The ferry has two decks", learned_from="a page " + "x" * 300)
+        long = server.remember("The ferry has two decks", learned_from="a page " + "x" * 300, basis="told")
         lid = long.split()[2]
         assert json.loads((items / f"{lid}.json").read_text(encoding="utf-8"))["learned_from"].endswith("x" * 300)  # kept whole
         line = next(x for x in server.search_memory("ferry two decks").splitlines() if lid in x)

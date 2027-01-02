@@ -886,14 +886,13 @@ def test_a_correction_shows_what_else_may_rest_on_the_old_fact():
     from memory_mcp import server
     rows = [{"ref": r, "date": "2026-11-01", "snip": f"text of {r}", **m} for r, m in (
         ("itm_new", {}), ("itm_old", {}), ("itm_done", {"superseded_by": "itm_x"}), ("itm_a", {}), ("itm_b", {}))]
-    with mock.patch.object(server.index, "remember", lambda *a, **k: "itm_new"), \
-            mock.patch.object(server.index, "search", lambda *a, **k: rows):
-        out = server.remember("the meeting is on Tuesday", "Operator", supersedes="itm_old")
+    new = {"remember": lambda *a, **k: "itm_new", "known": lambda ref: True, "standing_after": lambda refs: {}, "resting_on": lambda refs: []}
+    with mock.patch.multiple(server.index, search=lambda *a, **k: rows, **new):
+        out = server.remember("the meeting is on Tuesday", "Operator", supersedes="itm_old", basis="told", because="changed: it was moved")
         assert "itm_a" in out and "itm_b" in out and "itm_done" not in out and out.count("itm_old") == 1, out
-        assert "itm_a" not in server.remember("the meeting is on Tuesday", "Operator")
-    with mock.patch.object(server.index, "remember", lambda *a, **k: "itm_new"), \
-            mock.patch.object(server.index, "search", side_effect=OSError("no index")):
-        assert "Remembered as itm_new" in server.remember("x", "Operator", supersedes="itm_old")
+        assert "itm_a" not in server.remember("the meeting is on Tuesday", "Operator", basis="told")
+    with mock.patch.multiple(server.index, search=mock.Mock(side_effect=OSError("no index")), **new):
+        assert "Remembered as itm_new" in server.remember("x", "Operator", supersedes="itm_old", basis="told", because="changed: it was moved")
 
 
 def test_paths_come_from_the_environment_then_the_env_file_then_the_profile():

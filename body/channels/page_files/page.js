@@ -319,7 +319,7 @@ async function settings(done = "") {
       ["Version", s.body && s.body.version], ["Agent home", s.home]]), ...(s.copies && s.copies.trouble ? [el("p", `${s.copies.trouble}.`, "note")] : []), acts);
     const long = s.lasting || {}, part = (title, rows) => rows && rows.length ? [el("h3", title), table([], rows)] : [];
     const going = [...part("Projects, and what comes next", long.projects), ...part("Running beside it", (long.side || []).map((t) => [t])),
-      ...part("Expected, and the day on which it is looked at", long.expects), ...part("Memories that no longer hold", long.stale)];
+      ...part("Promised, and the day by which", long.owes), ...part("Expected, and the day on which it is looked at", long.expects), ...part("Uncertain", (long.unsure || []).map((t) => [t]))];
     if (going.length) out.push(el("h2", "Long work"), ...going, ...(long.record ? [el("p", long.record, "soft")] : []));
     const minds = Object.entries(m.minds).map(([short, full]) => [full, `${short} (${full})`]);
     if (m.chosen && !minds.some(([full]) => full === m.chosen)) minds.push([m.chosen, m.chosen]);

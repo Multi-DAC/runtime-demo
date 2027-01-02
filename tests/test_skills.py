@@ -290,8 +290,8 @@ def test_an_idle_month_asks_no_clerk():
 def test_the_question_what_could_be_easier_has_a_switch():
     from body import boot
     with _home() as (home, state):
-        assert boot.EASIER in boot.compose() and boot.last_words("Hand off.").startswith("Hand off.\n\nAnd before this session closes")
-        (home / "parts.json").write_text('{"*": {"make_easier": false}}', encoding="utf-8")
+        assert boot.EASIER in boot.compose() and boot.last_words("Hand off.") == f"Hand off.\n\n{boot.ON_RECORD}\n\n{boot.EASIER_NOW}"
+        (home / "parts.json").write_text('{"*": {"make_easier": false, "on_record": false}}', encoding="utf-8")
         assert boot.EASIER not in boot.compose() and boot.last_words("Hand off.") == "Hand off."
 
 

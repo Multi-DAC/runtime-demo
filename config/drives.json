@@ -44,8 +44,7 @@
     "window_min": 1080,
     "kind": "housekeeping",
     "task": "self_check",
-    "needs_model": false,
-    "part": "self_check"
+    "needs_model": false
   },
   {
     "name": "records-check",

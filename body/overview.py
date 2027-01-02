@@ -90,14 +90,14 @@ def _copies(state: Path, now: datetime) -> dict:
 
 
 def _lasting(state: Path, now: datetime) -> dict:
-    """What goes on for longer than a day: projects, work beside the agent's own, what it expects, and memories that no longer hold."""
-    from . import checks, outcomes, projects, side
+    """What goes on for longer than a day: projects, work beside the agent's own, what it has promised and what it expects, and what can't simply be leaned on any more."""
+    from . import bearings, outcomes, projects, side
     home, open_ = paths.home(), []
     for p in projects.open_ones(home):
         got = projects.read(p)
         open_.append([got["name"], got["next"] or got["goal"]])
-    return {"projects": open_, "side": side.in_words(state, now), "expects": [[r["look_on"], r["what"]] for r in outcomes.waiting(home)], "record": outcomes.record(home),
-            "stale": [[str(r.get("content")), saw] for r, saw in checks.failing(home, state)]}
+    return {"projects": open_, "side": side.in_words(state, now), "owes": [[r.get("look_on") or "no day", r["what"]] for r in outcomes.waiting(home, outcomes.PROMISED)],
+            "expects": [[r["look_on"], r["what"]] for r in outcomes.waiting(home)], "record": outcomes.record(home), "unsure": bearings.gather(home, state, now)["What is uncertain"]}
 
 
 def _body(state: Path, now: datetime) -> dict:

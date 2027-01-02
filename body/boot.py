@@ -16,7 +16,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
 
-from body import checks, engines, manner, outcomes, parts, paths, projects, skills  # noqa: E402
+from body import bearings, checks, engines, manner, outcomes, parts, paths, projects, skills, standing  # noqa: E402
 from body.machine import git  # noqa: E402
 from body.secrets import keyless  # noqa: E402
 from memory_mcp import index  # noqa: E402
@@ -38,6 +38,11 @@ FIRST_DAYS = ("## The first days\nYou and Operator don't know each other yet. In
               "they don't want to hear from you, and what you are not to do without asking. Be of use early: one small real thing done today tells them more than a plan. What you "
               "learn you lose tonight unless it is written down, so write it down at once: about them with `remember`, a rule of theirs in memory/standing.md, who you are to be in "
               "identity/. What they want regularly becomes an entry in drives.json or a wake-up that repeats, and not a promise.")
+
+ON_RECORD = ("And before it closes: what was promised, decided, corrected or learnt in it lives on only if it is on record. Go through the day. Write down what isn't yet: a promise with "
+             "`promise`, a decision or a question of longer work with `project_note`, a fact or a correction with `remember`, a rule of Operator's in memory/standing.md, and `settle` what is done. "
+             "What is on record already, leave.")
+NEW_MIND = "## Where things stand\nAnother mind has taken over from {was}, so here is what is on record. `where_things_stand` shows it at any time, and with `about` all of one matter."
 
 # "Since the handoff": the daily log between the handoff's writing and now, so a session that opens
 # (or compacts) mid-day knows what the handoff can't. The log itself stays whole; this is an extract.
@@ -146,6 +151,21 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
         if parts.on("first_talk") and new_here(home, state, now):
             lines += ["", FIRST_DAYS]
 
+    # what is on record, for a mind that wasn't here yesterday: whether it is new, or comes back to what it left some weeks ago
+    try:
+        if was := changed_from(state):
+            lines += ["", NEW_MIND.format(was=was), "", bearings.view(home, state, now)]
+    except Exception as e:  # noqa: BLE001
+        lines.append(f"(where things stand could not be worked out: {e}; where_things_stand may do it)")
+
+    # what was promised stays until it is settled, whatever the last handoff left out
+    if parts.on("promises"):
+        try:
+            if about := outcomes.owed(home, now.date()):
+                lines += ["", *about]
+        except OSError as e:
+            lines.append(f"(your promises, {outcomes.PROMISED.folder.as_posix()}/, could not be read: {e})")
+
     # the long work, after a compaction too: the handoff is of one day, and a summary forgets first what did not work
     if parts.on("projects"):
         try:
@@ -155,15 +175,14 @@ def compose(now: datetime | None = None, after_compaction: bool = False) -> str:
             lines.append(f"(your projects, {projects.FOLDER.as_posix()}/, could not be read: {e})")
 
     # what Operator wants kept to: after a compaction too, for a summary seldom keeps the words
-    standing = home / "memory" / "standing.md"
+    held, back = standing.read(home)
     if parts.on("look_first"):
         lines += ["", LOOK_FIRST]
     if parts.on("make_easier"):
         lines += ["", EASIER]
-    if standing.exists() and parts.on("standing"):
-        lines.append("")
-        lines.append("## What Operator wants you to keep to (memory/standing.md)")
-        lines.append(standing.read_text(encoding="utf-8", errors="replace").strip())
+    if held and parts.on("standing"):
+        lines += ["", "## What Operator wants you to keep to (memory/standing.md)", held,
+                  f"(A rule that Operator takes back is not deleted: it goes below `## {standing.BACK}` in that file, with the day and why.{' Some are there.' if back else ''})"]
 
     if parts.on("manner"):
         lines += manner.section(home, parts.mind())
@@ -268,8 +287,18 @@ def new_here(home: Path, state: Path, now: datetime) -> bool:
 
 
 def last_words(prompt: str) -> str:
-    """The prompt of a session's last breath, with the question what could be easier next time: nobody knows it better than who has just done it."""
-    return f"{prompt}\n\n{EASIER_NOW}" if parts.on("make_easier") else prompt
+    """The prompt of a session's last breath, with the questions what isn't on record yet and what could be easier next time: nobody knows it better than who
+    has just done it."""
+    return "\n\n".join([prompt, *([ON_RECORD] if parts.on("on_record") else []), *([EASIER_NOW] if parts.on("make_easier") else [])])
+
+
+def changed_from(state: Path) -> str:
+    """The mind that was chosen before the one that is chosen now; "" when it is the same, or nobody knows."""
+    from body.state import State
+    with State(state) as db:
+        was = db.get("chosen_mind") or ""
+    now_ = parts.mind()
+    return was if was and now_ and manner.plain(was) != manner.plain(now_) else ""
 
 
 def resurfacing_line(r: dict) -> str:

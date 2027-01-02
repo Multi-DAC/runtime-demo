@@ -1,0 +1,18 @@
+{
+  "id": "itm_aaaaaa",
+  "type": "fact",
+  "content": "The harbour office closes at four.",
+  "source": "agent (remember)",
+  "learned_from": "Operator",
+  "categories": [
+    "fact"
+  ],
+  "related_items": [],
+  "links": [],
+  "supersedes": [],
+  "keywords": [],
+  "feeling": null,
+  "importance": 5,
+  "created": "2026-10-01T09:00:00.000001",
+  "last_accessed": "2026-10-01T09:00:00.000001"
+}

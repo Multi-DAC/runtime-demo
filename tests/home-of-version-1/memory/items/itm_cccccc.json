@@ -1,0 +1,21 @@
+{
+  "id": "itm_cccccc",
+  "type": "fact",
+  "content": "The blue boat is for sale.",
+  "source": "agent (remember)",
+  "learned_from": null,
+  "categories": [
+    "fact"
+  ],
+  "related_items": [],
+  "links": [],
+  "supersedes": [],
+  "keywords": [],
+  "feeling": null,
+  "importance": 5,
+  "created": "2026-10-01T09:00:00.000001",
+  "last_accessed": "2026-10-01T09:00:00.000001",
+  "faded": true,
+  "faded_at": "2026-10-10T09:00:00",
+  "faded_reason": "it is sold"
+}

@@ -27,7 +27,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import parts, paths, store
+from . import paths, store
 from .protect import elsewhere, names, private
 
 FORMS = "exists PATH · gone PATH · has PATH :: TEXT · lacks PATH :: TEXT · same PATH · newer PATH :: 2d · run SCRIPT.py"
@@ -257,7 +257,7 @@ def first(state: Path, ref: str, now: datetime) -> None:
 
 def in_words(row: dict, home: Path | None = None) -> str:
     """For the line that shows the memory; "" when it has no check."""
-    if not row.get("check") or row.get("faded") or not parts.on("self_check"):
+    if not row.get("check") or row.get("faded"):
         return ""
     ok, saw, when = at_once(row, home or paths.home())
     if ok:                                                 # with what was looked at: a check that asks too little holds too

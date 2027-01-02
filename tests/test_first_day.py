@@ -162,11 +162,12 @@ def test_how_it_is_and_what_can_be_set_stands_on_the_page():
         got = web.get("/api/state", headers=me).json()
         assert got["name"] == "Robin" and "unread" not in got and got["mind"]["minds"] and got["day"]["limit"] == "0" and len(got["lately"]) == 1, got
         assert got["channels"] == [{"label": "Local page", "trouble": "the port is taken", "approves": True}] and all(p["on"] for p in got["parts"]["rows"])
-        assert got["lasting"] == {"projects": [], "side": [], "expects": [], "record": "", "stale": []}
+        assert got["lasting"] == {"projects": [], "side": [], "owes": [], "expects": [], "record": "", "unsure": []}
         projects.note(home, "The Kiln", "goal", "No cracks.")
         outcomes.expect(home, "The roof stays dry.", "+30d", 80)
+        outcomes.promise(home, "Send the plan of the roof.")
         row = web.get("/api/state", headers=me).json()["lasting"]
-        assert row["projects"] == [["The Kiln", "No cracks."]] and row["expects"][0][1] == "The roof stays dry."
+        assert row["projects"] == [["The Kiln", "No cracks."]] and row["expects"][0][1] == "The roof stays dry." and row["owes"] == [["no day", "Send the plan of the roof."]]
         assert put("mind", "fable").status_code == 200 and "fable" in settings.chosen(c.state_dir, "model")["model"] and "fable" in parts.mind()
         assert put("effort", "low").status_code == 200 and put("limit", "2M").status_code == 200 and put("part", "off", "timeline").status_code == 200
         got = web.get("/api/state", headers=me).json()

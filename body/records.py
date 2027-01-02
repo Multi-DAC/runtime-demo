@@ -13,7 +13,7 @@ import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import backup, daylog, paths, sync
+from . import backup, daylog, lasting, outcomes, paths, projects, sync
 from .state import State
 from .store import read_json, write_json
 
@@ -22,7 +22,8 @@ WAITED = timedelta(days=3)         # a session that no copy has after so many ni
 SETTLED = timedelta(minutes=10)    # a message may be on its way into the log
 ENOUGH = 200                       # characters by which a message is known again
 FIRST_LOOK = timedelta(days=7)
-KEPT = re.compile(r"memory/(items/[^/]+\.json|\d{4}-\d\d-\d\d\.md|sessions/[^/]+\.md)")
+KEPT = re.compile(r"memory/((items|outcomes|promises)/[^/]+\.json|\d{4}-\d\d-\d\d\.md|sessions/[^/]+\.md|projects/(closed/)?[^/]+\.md|standing\.md)")
+GROWS = re.compile(r"(\d{4}-\d\d-\d\d|(closed|projects)/[^/]+)\.md")                   # files that are only added to
 NOTICE = re.compile(r"\[(runtime|body|proposals?)\b")                                # the body's own, which are not in the daily log ("body" until 2027)
 LATE = re.compile(r"^\(Written \d\d:\d\d; it could not be sent until now\.\)\s*")     # body/outbox.py puts it before a reply
 CUT = "more chars not logged]"
@@ -87,7 +88,7 @@ def look(home: Path, state: Path, now: datetime) -> tuple[list[tuple[str, str]],
     """(what is missing, as (what tells it from others, the words for it); what is to be remembered once Operator has been told)."""
     was = read_json(state / "records.json", {})
     found, new = [], dict(was)
-    for name, piece in (("the messages", _messages), ("the days", _days), ("the memory", _memory), ("the sessions' backup", _unsealed), ("the backup", _second)):
+    for name, piece in (("the messages", _messages), ("the days", _days), ("the memory", _memory), ("the form of the records", _forms), ("the sessions' backup", _unsealed), ("the backup", _second)):
         try:
             found += piece(home, state, now, was, new)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as e:
@@ -175,7 +176,8 @@ def _wrong_with(f: Path, added: str, gone: str) -> str:
     try:
         text = f.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
-        return "gone"
+        other = {"projects": f.parent / projects.CLOSED.name, "closed": f.parent.parent}.get(f.parent.name)          # closed since, or taken up again
+        return "" if other and any(other.glob(f"{f.stem}*.md")) else "gone"
     if not text.strip():
         return "empty"
     if f.suffix == ".json":
@@ -183,8 +185,22 @@ def _wrong_with(f: Path, added: str, gone: str) -> str:
             return "" if isinstance(json.loads(text), dict) else "not a memory any more"
         except ValueError:
             return "can't be read"
-    lines = int(gone) - int(added) if added.isdigit() and gone.isdigit() and f.parent.name == "memory" else 0
+    lines = int(gone) - int(added) if added.isdigit() and gone.isdigit() and (GROWS.fullmatch(f.name) or GROWS.fullmatch(f"{f.parent.name}/{f.name}")) else 0
     return f"{lines} lines fewer" if lines > 0 else ""
+
+
+def _forms(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:
+    """Records that a later version of this runtime has written, which happens when a home moves to a computer with an older one. They are read as far as they are
+    understood; that something in them isn't has to be said."""
+    later = 0
+    for folder in ("items", *(k.folder.name for k in outcomes.KINDS)):
+        for p in (home / "memory" / folder).glob("*.json"):
+            try:
+                row = json.loads(p.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):                 # the look at the memory tells of it
+                continue
+            later += isinstance(row, dict) and isinstance(row.get("format"), int) and row["format"] > lasting.VERSION
+    return [("later form", f"{later} of its records were written by a newer version of this runtime. They can be read, but what is new in them is ignored here; update the runtime")] if later else []
 
 
 def _unsealed(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:

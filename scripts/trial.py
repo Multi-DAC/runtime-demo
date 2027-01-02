@@ -80,7 +80,7 @@ def furnish(home: Path, case: dict, off: list[str], now: datetime, skill: str = 
     for n, it in enumerate(case.get("items") or []):
         at = now - timedelta(days=it["days_ago"])
         row = {"id": f"itm_{n:06x}", "type": it.get("type", "fact"), "content": it["text"], "keywords": [], "learned_from": it.get("from", "Operator, in a talk"),
-               "created": at.isoformat(), "supersedes": [], "feeling": None, **({"check": it["check"]} if it.get("check") else {})}
+               "created": at.isoformat(), "supersedes": [], "feeling": None, **({"check": it["check"]} if it.get("check") else {}), **(it.get("more") or {})}
         (home / "memory" / "items" / f"{row['id']}.json").write_text(json.dumps(row), encoding="utf-8")
     if "handoff_hours_ago" in case:
         t = (now - timedelta(hours=case["handoff_hours_ago"])).timestamp()
@@ -118,8 +118,7 @@ def one(job: dict) -> dict:
     case = dated(job["case"], now)
     furnish(cfg.home, case, job["off"], now, job.get("skill") or "")
     index.build()
-    if parts.on("self_check"):
-        checks.every(cfg.home, cfg.state_dir, now)               # as the scheduled task does each morning
+    checks.every(cfg.home, cfg.state_dir, now)                   # as the scheduled task does each morning
     session = Session(cfg)
     session.engine.install()
     said, tokens, turns, t0, cost, before, last, kept = "", 0, 0, time.monotonic(), 0.0, 0.0, {}, None

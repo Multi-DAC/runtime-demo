@@ -3,7 +3,8 @@
 There are two kinds of structure in this runtime. One holds whichever mind is there: who may order what, the keys, the limits,
 the state that outlives a crash, the record of what was done. It has no switch, and a better mind makes none of it superfluous.
 The other makes up for what a mind did not do by itself when the piece was written: it reminds, sums up, lays things out. All of
-that kind is in PARTS, with the reason it is there. It costs tokens in every session, and it ages: a mind that no longer needs a
+that kind is in PARTS, with the reason it is there. To keep a record is of the first kind, and to be reminded of it of the second: with every piece switched off
+the agent can still write down a promise, and still sees that a memory no longer holds when it meets it. It costs tokens in every session, and it ages: a mind that no longer needs a
 piece can do worse for having it.
 
 parts.json in the home says what is off, for all minds or for one (the agent may change it; nothing here keeps it in bounds):
@@ -76,10 +77,13 @@ PARTS += [
     Part("projects", "Opens a session with the open long projects: aim, next step, decisions, and what did not work",
          "the handoff carries one day, and why a way was given up may no longer be in it after a week",
          OPUS + "and claude-haiku-5-5: right either way, in a memory where a search finds the record too; weeks of real work were not tried"),
-    Part("self_check", "Looks each day, and whenever a memory is shown, whether what it says still holds", "a memory of where something lies stays wrong until somebody notices",
-         OPUS + "right in 6 of 6 runs either way; claude-haiku-5-5: 18 of 18 with it, 15 of 18 without"),
+    Part("self_check", "Opens a session with the memories whose check no longer holds", "a memory of where something lies stays wrong until somebody notices",
+         "the mark on the memory itself is what helped, and it has no switch (docs/BENCHMARKS.md); whether the list does more was not tried"),
     Part("outcomes", "Brings back what the agent expected, on the day on which it can be seen", "the agent rarely learns how its advice turned out",
-         OPUS + "wrote down what it expected in the one run with it; claude-haiku-5-5: in none of 3. Whether advice gets better by it was not tried"),
+         OPUS + "and claude-haiku-5-5: right either way on the day itself, in a small memory. Whether advice gets better by it was not tried"),
+    Part("promises", "Opens a session with every promise that is not yet kept", "a promise hung on the handoff, and one night's oversight was the end of it", ""),
+    Part("on_record", "Asks, before a session closes, what was promised, decided or corrected in it and isn't on record",
+         "records are only as complete as the agent's habit of writing them", ""),
     Part("second_reader", "Lets a fresh session read a piece of work before it is called done", "whoever has made a mistake tends to read over it",
          OPUS + "nothing gained on short pieces; on the code of this runtime it found dozens of faults that had passed the tests (docs/BENCHMARKS.md)"),
 ]

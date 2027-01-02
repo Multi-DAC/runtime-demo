@@ -109,7 +109,7 @@ class Session:
                 # SessionMissing rotates instead.
                 self.state["created"] = True
                 self._save()
-            before = self._orientation(fresh=not resume)
+            before, self.engine.at_work = self._orientation(fresh=not resume), model          # what is written down says with which mind
             return self.engine.turn(Turn(prompt=f"{before}\n\n---\n\n{prompt}" if before else prompt, mind=model, effort=effort,
                                          session=self.state.get("id") or "", new=not resume,
                                          timeout=timeout or None,        # 0 means no limit: a breath runs until Agent is done

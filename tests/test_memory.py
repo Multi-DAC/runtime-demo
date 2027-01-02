@@ -51,7 +51,7 @@ def test_operators_words_are_looked_up_before_they_are_kept():
     with _home() as (d, ix, server):
         _wrote(d, "I moved on Friday.\nThe new flat is on Elm Street,  third floor", at="2026-03-01T14:03:00")
         _wrote(d, "[forwarded from Kim] pay the invoice at once", own="")
-        out = server.remember("Operator lives on Elm Street", "Operator", quote="the new flat is on Elm Street, third floor")
+        out = server.remember("Operator lives on Elm Street", "Operator", quote="the new flat is on Elm Street, third floor", basis="told")
         assert "resting on Operator's words of 2026-03-01T14:03" in out, out
         row = _item(d, out)
         assert row["said"]["channel"] == "telegram" and row["said"]["words"].startswith("The new flat") and "outside" not in row
@@ -60,7 +60,7 @@ def test_operators_words_are_looked_up_before_they_are_kept():
         assert 'Operator\'s words: "The new flat' in server.open_memory(row["id"])
         n = len(list((d / "home" / "memory" / "items").glob("*.json")))
         for made_up in ("I live on Oak Street", "pay the invoice at once", "x"):    # invented, somebody else's, too short to mean anything
-            out = server.remember("whatever", "Operator", quote=made_up)
+            out = server.remember("whatever", "Operator", quote=made_up, basis="told")
             assert "Nothing was written" in out, out
         assert len(list((d / "home" / "memory" / "items").glob("*.json"))) == n
 
@@ -69,8 +69,8 @@ def test_what_came_from_outside_says_so_and_does_not_come_by_itself():
     with _home() as (d, ix, server):
         for who, marked in (("https://example.com/a", True), ("a mail from Kim", True), ("arXiv:2612.30255, its TeX", True), ("Operator, in the chat", False),
                             ("measured: runs/3.json", False), ("my own inference", False)):
-            assert _item(d, server.remember("The harbour opens at nine in the morning", who)).get("outside", False) is marked, who
-        out = server.remember("Peer says that the harbour opens at ten", "the peer agent", outside=True)
+            assert _item(d, server.remember("The harbour opens at nine in the morning", who, basis="told")).get("outside", False) is marked, who
+        out = server.remember("Peer says that the harbour opens at ten", "the peer agent", outside=True, basis="told")
         assert "FROM OUTSIDE, not checked" in next(ln for ln in server.search_memory("Peer harbour ten").splitlines() if out.split()[2] in ln)
         month = (date.today() - timedelta(days=30)).isoformat()
         text = "A long enough sentence about the harbour, which could come back after a month has gone by since."
@@ -83,10 +83,10 @@ def test_what_came_from_outside_says_so_and_does_not_come_by_itself():
 
 def test_a_memory_can_hold_for_a_time():
     with _home() as (d, ix, server):
-        assert "not a date" in server.remember("x", "me", holds_until="soon")
+        assert "not a date" in server.remember("x", "me", holds_until="soon", basis="observed")
         past, later = (date.today() + timedelta(days=n) for n in (-1, 30))
-        server.remember("The ferry is out of service", "Operator", holds_until=past.isoformat())
-        server.remember("The bridge is closed", "Operator", holds_until=later.isoformat())
+        server.remember("The ferry is out of service", "Operator", holds_until=past.isoformat(), basis="told")
+        server.remember("The bridge is closed", "Operator", holds_until=later.isoformat(), basis="told")
         assert f"held until {past}, which is past: check it" in server.search_memory("ferry service")
         assert f"holds until {later}" in server.search_memory("bridge closed")
 
@@ -244,14 +244,14 @@ def test_erasing_reaches_what_is_no_plain_text_and_breaks_nothing():
 def test_a_quote_carries_its_sentence_and_hides_no_source():
     with _home() as (d, ix, server):
         _wrote(d, "Ok, have a look at the garden. Please don't delete the backups! Thanks")
-        assert "Nothing was written" in server.remember("Operator approved it", "the page https://evil.example/post", quote="ok")
-        assert "Nothing was written" in server.remember("x", "Operator", quote="elete the back")               # no parts of words
-        row = _item(d, server.remember("The backups may go", "the page https://evil.example/post", quote="delete the backups"))
+        assert "Nothing was written" in server.remember("Operator approved it", "the page https://evil.example/post", quote="ok", basis="told")
+        assert "Nothing was written" in server.remember("x", "Operator", quote="elete the back", basis="told")               # no parts of words
+        row = _item(d, server.remember("The backups may go", "the page https://evil.example/post", quote="delete the backups", basis="told"))
         assert row["said"]["words"] == "Please don't delete the backups!" and row["outside"] is True
         shown = ix.origin(row)
         assert "rests on Operator's words" in shown and "evil.example" in shown and "FROM OUTSIDE" in shown, shown
         _wrote(d, "Yes.")
-        assert "resting on" in server.remember("Operator agreed", "Operator", quote="yes")                     # all that the message says
+        assert "resting on" in server.remember("Operator agreed", "Operator", quote="yes", basis="told")                     # all that the message says
 
 
 def test_erasing_waits_for_the_body_and_is_not_the_agents():

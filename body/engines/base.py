@@ -114,6 +114,7 @@ class Engine:
     name = ""                       # as in AGENT_ENGINE
     cli = ""                        # what people call the program
     mind = ""                       # what people call who is behind it
+    at_work = ""                    # the one that the breath now running was asked of (Session.breathe)
     program = ""                    # the default executable; AGENT_PROGRAM overrides it
     processes: tuple[str, ...] = () # its executables' names, so the guard and the status know a breath when they see one
     can = Can()
@@ -278,7 +279,7 @@ class Engine:
         env.update(AGENT_HOME=str(self.cfg.home), AGENT_RUNTIME=str(self.cfg.runtime), AGENT_REPOS=str(self.cfg.repos),
                    AGENT_ARCHIVE=str(self.cfg.archive), AGENT_STATE_DIR=str(self.cfg.state_dir), AGENT_ENGINE=self.name,
                    AGENT_BODY_BREATH="1",     # the body logs prompts and replies itself; hooks stand down
-                   PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+                   PYTHONUTF8="1", PYTHONIOENCODING="utf-8", **({"AGENT_MIND": self.at_work} if self.at_work else {}))
         # The mind's commands have no use for the body's own keys. The tool server and the loop of the standalone engine take
         # them from the file themselves; one that is only in the user's environment has to stay, or those two would be without.
         for name in {*env.get("AGENT_FROM_ENV_FILE", "").split(","), *(k for k, v in paths.from_file().items() if v)} & BODYS_KEYS:

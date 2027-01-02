@@ -33,16 +33,9 @@ PUBLISH_DEADLINE_S = 240   # publish() answers by then even if git has not; the 
 
 
 def _tool_of(aid: str):
-    """For a tool that is part of a prompt aid: while that is switched off, the mind isn't told of it, and it costs nothing."""
+    """For a tool that is part of a prompt aid: while that is switched off, the mind isn't told of it, and it costs nothing. Not for one that writes a
+    record: a strong mind may not need to be reminded of a promise, and it still has to be able to write one down."""
     return mcp.tool() if parts.on(aid) else lambda f: f
-
-
-def _and_with(aid: str, words: str):
-    """More of a tool's description, while the aid is on that it is about."""
-    def put(f):
-        f.__doc__ += f"\n    {words}" if parts.on(aid) else ""
-        return f
-    return put
 
 
 def _daylog(speaker: str, text: str) -> None:
@@ -62,12 +55,15 @@ def search_memory(query: str, k: int = 10, since: str = "", until: str = "", sou
     Use the words the memory would have used, and give one or two other wordings of the same question in `also`, one per line:
     they are searched together. If what comes back doesn't settle it, search once more with what you have learned from it, and
     open the best one whole with open_memory. `since`/`until` are YYYY-MM-DD.
-    `sources` is a comma list from: daily, session, telegram, item, store, doc, repo.
-    `as_of` (YYYY-MM-DD) answers "what did I know or believe on that day": only entries from on or
-    before it, with later corrections ignored. Without it, corrected items are shown with the id that
-    superseded them. Memories you let fade (forget) are left out unless `include_faded`.
+    `sources` is a comma list from: daily, session, telegram, item, record, store, doc, repo. A record is an entry of a project, a promise, an
+    expectation, a rule of Operator's or a goal.
+    `as_of` (YYYY-MM-DD, or with a time: YYYY-MM-DD HH:MM) answers "what did I know or believe then": only entries from before it,
+    with later corrections ignored. Without it, corrected items are shown with the id that
+    superseded them and why. Memories you let fade (forget) are left out unless `include_faded`.
     A memory item says who or what it came from ("· from …") if that was written down.
     Today is included up to this minute (its tool calls from tonight on)."""
+    if as_of and not index.AS_OF.fullmatch(as_of.strip()):
+        return f"as_of={as_of!r} is no day; write 2026-10-19, or 2026-10-19 14:30."
     srcs = [s.strip() for s in sources.split(",") if s.strip()] or None
     filt = dict(since=since or None, until=until or None, as_of=as_of or None, include_faded=include_faded,
                 also=[" ".join(a.split()) for a in also.splitlines() if a.strip()][:4])
@@ -78,13 +74,13 @@ def search_memory(query: str, k: int = 10, since: str = "", until: str = "", sou
     tier = []
     if srcs is None and ITEM_TIER and parts.on("item_tier"):                      # the curated tier, searched on its own, beside the rest
         seen = {r["ref"] for r in rows}
-        tier = [r for r in index.search(query, k=ITEM_TIER, sources=["item"], **filt) if r["ref"] not in seen]
+        tier = [r for r in index.search(query, k=ITEM_TIER, sources=["item", "record"], **filt) if r["ref"] not in seen]
     if not rows and not tier:
         return f"No matches for {query!r}{note}. Try fewer or different words, or recall_day/timeline."
     out = [f"{len(rows)} results for {query!r}" + (f" as of {as_of}" if as_of else "") + note + ":"]
     out += [_result_line(r) for r in rows]
     if tier:
-        out.append(f"Memory items for {query!r}, searched on their own ({len(tier)} not above):")
+        out.append(f"Memories and records for {query!r}, searched on their own ({len(tier)} not above):")
         out += [_result_line(r) for r in tier]
     return "\n".join(out)
 
@@ -104,7 +100,12 @@ ITEM_TIER = 5
 
 def _result_line(r: dict) -> str:
     when = f"{r['date'] or '????-??-??'} {r['time'] or ''}".strip()
-    tag = f" ⟶ superseded by {r['superseded_by']} on {r.get('superseded_at')}" if r.get("superseded_by") else ""
+    tag = ""
+    if r.get("superseded_by"):
+        tag = (f" ⟶ {'superseded' if r['source'] == 'item' else 'settled'} by {r['superseded_by']}" + (f" on {r['superseded_at']}" if r.get("superseded_at") else "")
+               + (f" ({r['superseded_why'][:200]})" if r.get("superseded_why") else ""))
+    if r.get("faded_since"):
+        tag += f" (let go since, on {str(r['faded_since'])[:10]})"
     via = " (via its questions)" if r.get("via_questions") else ""
     who = index.origin(index.item(r["ref"]), live=not r.get("superseded_by")) if r["source"] == "item" else ""
     who = f" · {who}" if who else ""
@@ -132,24 +133,28 @@ def timeline(start: str, end: str = "") -> str:
 
 
 @mcp.tool()
-@_and_with("self_check", """`check`: for what will stop being true without anybody telling you (where something lies, how something is set, what a file says), how the
-    body can look whether it still is. It looks each day, and (but for a script) whenever the memory is shown, and marks it when it no longer holds. One of: `exists PATH`, `gone PATH`,
-    `has PATH :: TEXT`, `lacks PATH :: TEXT`, `same PATH` (the file is unchanged since now), `newer PATH :: 2d` (something in it was written in the last two days),
-    `run tools/checks/x.py` (a script of yours that only looks; exit code 0 holds, 1 doesn't). Paths are absolute or from your home.
-    Ask for the very words that matter: `has bread.md :: spelt` still holds when the file says "no more spelt".""")
-def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "", supersedes: str = "",
-             feeling: str = "", questions: str = "", quote: str = "", outside: bool = False, holds_until: str = "", check: str = "") -> str:
+def remember(text: str, learned_from: str, basis: str, kind: str = "note", keywords: str = "", supersedes: str = "", because: str = "",
+             feeling: str = "", questions: str = "", quote: str = "", outside: bool = False, holds_from: str = "", holds_until: str = "", check: str = "", links: str = "") -> str:
     """Write a durable memory item and index it immediately. `kind` e.g. note, fact, decision, lesson.
     `learned_from` is who or what it came from, as exactly as you can: 'Operator, 03-14 13:03', 'the peer agent, its letter of 03-12',
     'arXiv:2612.30255, its TeX', a web address, 'measured: <the output file>', 'my own inference'. If there are several, put
     them in one line with ';' between. Name the nearest source too: what Operator passed on from someone else came
     from that person, through Operator. It is shown with the memory from then on.
+    `basis`: how you came by it: `told` (somebody said so), `observed` (you saw or measured it yourself) or `inferred` (you concluded it).
     `quote`: when it rests on something Operator wrote, their own words, exactly as they stand in the message. They are looked up in
     what the body received and kept with the time and the whole sentence, so that you see later what was said, and not only what you made of it.
     `outside=True` when it comes from where a stranger could have put it (a page, a mail, a file, another's message): it is
-    shown with that mark. `holds_until` (YYYY-MM-DD) for what will stop being true.
+    shown with that mark. `holds_from` (YYYY-MM-DD): since when it is so, if that isn't today. `holds_until`: for what will stop being true.
     `supersedes` is a comma list of earlier item ids this one corrects or replaces (e.g. 'itm_0469ed'):
-    they stay retrievable, labelled as superseded, and as_of searches still find them. `feeling` is
+    they stay retrievable, labelled as superseded, and as_of searches still find them. Then say in `because` what was the matter with the old one:
+    `wrong: …` (it never was so: a mistake, and whose) or `changed: …` (it was so until something happened).
+    `links`, if there are any: `derived_from itm_…` (what you concluded it from: when that is corrected, this one is marked), `supports itm_…`,
+    `contradicts itm_…` (two accounts that disagree, and you can't tell which is right: both stay, each marked as disputed), `belongs_to <project>`; several with ';' between.
+    `check`: for what will stop being true without anybody telling you (where something lies, how something is set, what a file says), how the
+    body can look whether it still is. It looks each day, and (but for a script) whenever the memory is shown, and marks it when it no longer holds. One of: `exists PATH`, `gone PATH`,
+    `has PATH :: TEXT`, `lacks PATH :: TEXT`, `same PATH` (the file is unchanged since now), `newer PATH :: 2d` (something in it was written in the last two days),
+    `run tools/checks/x.py` (a script of yours that only looks; exit code 0 holds, 1 doesn't). Paths are absolute or from your home.
+    Ask for the very words that matter: `has bread.md :: spelt` still holds when the file says "no more spelt". `feeling` is
     how it felt, in your words, if that matters; it is indexed, so you can later search for what mattered.
     `questions`, one per line, are kept beside the item (memory/item-questions/<id>.json) and searched as part of
     it; search shows the memory, never the questions. Leave it empty in a breath that also writes recall tests:
@@ -158,6 +163,20 @@ def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "
     if not who:
         return ("Nothing was written: `learned_from` is empty. Say who or what this came from (Operator, another agent, a paper, a page, "
                 "a measurement, your own inference) and call it again.")
+    how = basis.strip().lower() or ("told" if quote.strip() else "")
+    if how not in index.BASES:
+        return f"Nothing was written: `basis` is one of {', '.join(index.BASES)}: whether somebody said so, you saw it yourself, or you concluded it."
+    from body import lasting
+    olds, home = [s.strip() for s in supersedes.split(",") if s.strip()], paths.home()
+    try:
+        correction, ties = _correction(olds, because), lasting.links(links, home)
+    except lasting.Unfit as e:
+        return f"Nothing was written: {e}."
+    for old, news in index.standing_after(olds).items():
+        if left := [n for n in news if n not in olds and n not in ties.get("contradicts", [])]:
+            rows = "; ".join(f"{n}: \"{' '.join(str(index.item(n).get('content')).split())[:200]}\"" for n in left)
+            return (f"Nothing was written: {old} was corrected already, and this stands in its place: {rows}. If yours is the better one, supersede that too. If the two disagree and you "
+                    f"can't tell which is right, add links='contradicts {', '.join(left)}'. If it says the same, there is nothing to write.")
     said = None
     if words := " ".join(quote.split()):
         from body.config import load
@@ -167,45 +186,70 @@ def remember(text: str, learned_from: str, kind: str = "note", keywords: str = "
         if not said:
             return ("Nothing was written: Operator has not written these words in any message that the body received, or they are too few to tell "
                     "what was meant. Quote a passage exactly as it stands, without your own changes, or leave `quote` empty and say in `learned_from` how you know.")
-    if holds_until and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", holds_until):
-        return f"Nothing was written: holds_until={holds_until!r} is not a date like 2026-10-19."
+    for name, day in (("holds_from", holds_from), ("holds_until", holds_until)):
+        if day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            return f"Nothing was written: {name}={day!r} is not a date like 2026-10-19."
     looks = None
+    if check.strip().lower() == "none":
+        check = ""
+    elif not check.strip() and (had := [c for o in olds if (c := index.item(o).get("check"))]):
+        return (f"Nothing was written yet: what you correct had a check ({'; '.join(had)}), and this has none, so nobody would notice when it stops being true. Call again with a check for how "
+                "it is now, or with check='none' if it can't be looked after.")
     if check.strip():
         from body import checks
         try:
-            looks = checks.written(check, paths.home())
+            looks = checks.written(check, home)
         except checks.Unfit as e:
             return f"Nothing was written, because of the check: {e}. Put the check or the memory right, or leave `check` empty."
     kws = [k.strip() for k in keywords.split(",") if k.strip()]
-    olds = [s.strip() for s in supersedes.split(",") if s.strip()]
     qs = [q.strip() for q in questions.splitlines() if q.strip()]
     item_id = index.remember(text, kind=kind, keywords=kws, supersedes=olds, feeling=feeling, questions=qs,
-                             learned_from=who, said=said, outside=outside, holds_until=holds_until, check=looks)
+                             learned_from=who, said=said, outside=outside, holds_until=holds_until, check=looks,
+                             basis=how, correction=correction, holds_from=holds_from, links=ties)
     if looks:
         try:
             checks.first(paths.state(), item_id, datetime.now())
         except OSError:                                     # then the morning round sees to it
             pass
-    near = _still_true(text, item_id, olds) if olds and parts.on("nearest") else ""
+    near = _still_true(text, item_id, olds) if olds else ""
     return (f"Remembered as {item_id} (memory/items/{item_id}.json), learned from {who}"
             + (f", resting on Operator's words of {said['at'][:16]}" if said else "")
             + (f", superseding {', '.join(olds)}" if olds else "")
             + (f", checked ({looks['check']})" if looks else "")
+            + (f"; it {lasting.in_words(ties)}" if ties else "")
             + (f", with {len(qs)} questions" if qs else "") + "." + near)
 
 
+def _correction(olds: list[str], because: str) -> dict | None:
+    """Why what is superseded no longer stands. Whoever reads the old one later has to know whether it ever was true."""
+    from body.lasting import Unfit
+    if not olds:
+        return None
+    if gone := [o for o in olds if not index.known(o)]:
+        raise Unfit(f"there is no memory {', '.join(gone)}")
+    kind, _, why = because.strip().partition(":")
+    if kind.strip().lower() not in index.CORRECTIONS or len(why.strip()) < 4:
+        raise Unfit("say in `because` what was the matter with the old one: `wrong: …` if it never was so, and how the mistake came about, or `changed: …` if it was so until "
+                    "something happened, and what")
+    return {"kind": kind.strip().lower(), "why": " ".join(why.split())}
+
+
 def _still_true(text: str, item_id: str, olds: list[str]) -> str:
-    """A correction seldom reaches only the item it names: others were written from the old fact. These are the nearest
-    ones, so that whoever makes the correction, and knows why, can look at them now rather than meet them as true later."""
+    """A correction seldom reaches only the item it names: others were written from the old fact. Those that say so are marked from now on. The nearest
+    ones come with them, so that whoever makes the correction, and knows why, can look at them now rather than meet them as true later."""
+    out = ""
     try:
-        rows = [r for r in index.search(text, k=12, sources=["item"])
-                if r["ref"] not in (item_id, *olds) and not r.get("superseded_by")][:NEAR]
+        if resting := index.resting_on(olds):
+            out = ("\nThese were made from what you just corrected, and are marked until somebody has looked. Supersede or forget what no longer holds; where it still does, say so with "
+                   "settle(ref, 'holds', why):\n" + "\n".join(f"- {r}: {' '.join(str(index.item(r).get('content') or '').split())[:240]}" for r in resting[:NEAR * 2]))
+        rows = [r for r in index.search(text, k=12, sources=["item", "record"])
+                if r["ref"] not in (item_id, *olds, *resting) and not r.get("superseded_by")][:NEAR] if parts.on("nearest") else []
     except Exception:  # noqa: BLE001 — the memory is written; this is a courtesy
-        return ""
+        return out
     if not rows:
-        return ""
-    return ("\nThe memories nearest to it, which may rest on what you just corrected. Read them; supersede or forget those that no "
-            "longer hold:\n" + "\n".join(f"- {r['ref']} ({r['date']}): {' '.join(r['snip'].split())[:240]}" for r in rows))
+        return out
+    return out + ("\nThe memories and records nearest to it, which may rest on what you just corrected. Read them; supersede or forget those that no "
+                  "longer hold:\n" + "\n".join(f"- {r['ref']} ({r['date']}): {' '.join(r['snip'].split())[:240]}" for r in rows))
 
 
 @mcp.tool()
@@ -234,41 +278,65 @@ def keep_skill(name: str, when: str = "", steps: str = "", done: str = "") -> st
     return f"Kept as {kept.file}. You see it in your list from the next breath on." + (f"\n{look}" if look else "")
 
 
-@_tool_of("projects")
-def project_note(name: str, what: str, text: str) -> str:
+@mcp.tool()
+def project_note(name: str, what: str, text: str, learned_from: str = "", settles: str = "") -> str:
     """Add to the record of a piece of work that takes longer than a day, memory/projects/<name>.md. Each new session opens with the open ones, so that nobody has to
     find out again what you know now. `what`: goal (begins one, or changes its aim), next (the next step; takes the place of the last one), decided (with the reason),
     failed (what was tried, and why it did not work: at the moment at which you give that way up), open (a question), done, or closed (`text`: how it ended).
-    One thing in each call, in a sentence or two that somebody understands who wasn't there."""
+    One thing in each call, in a sentence or two that somebody understands who wasn't there. `learned_from`: who decided it or what it rests on; with `decided` always.
+    Nothing is ever taken out. `settles`: the names (prj_…) of earlier entries that no longer stand once this one is there: a decision that it takes back, a question that it
+    answers. What nothing has settled is shown to you as what holds, however old it is."""
     from body import projects
     try:
-        return projects.note(paths.home(), name, what, text)
+        return projects.note(paths.home(), name, what, text, learned_from=learned_from, settles=settles)
     except projects.Unfit as e:
         return f"Nothing was written: {e}."
 
 
-@_tool_of("outcomes")
-def expect_outcome(what: str, look_on: str, sure: int = 0, why: str = "") -> str:
+@mcp.tool()
+def expect_outcome(what: str, look_on: str, sure: int = 0, why: str = "", links: str = "") -> str:
     """Write down what you expect to come of something, to learn later whether you were right: advice that somebody acts on, a cause you have named, a repair that is to last,
     how long something will take. On the day it comes back to you, and you look. `what`: what will be so, in words by which anybody can tell. `look_on`: the day on which
-    it can be seen (2027-03-01, +10d, +3w). `sure`: how sure you are, 50 to 100 percent. `why`: what you go by. Not for what can be looked up now, and not for trifles."""
+    it can be seen (2027-03-01, +10d, +3w). `sure`: how sure you are, 50 to 100 percent. `why`: what you go by. `links` as in remember. Not for what can be looked up now, and not for trifles."""
     from body import outcomes
     try:
-        row = outcomes.expect(paths.home(), what, look_on, sure, why)
+        row = outcomes.expect(paths.home(), what, look_on, sure, why, links=links)
     except outcomes.Unfit as e:
         return f"Nothing was written: {e}."
     return " ".join(filter(None, (f"Written down as {row['id']}; it comes back to you on {row['look_on']}.", outcomes.record(paths.home(), sure) if sure else "")))
 
 
-@_tool_of("outcomes")
-def settle_outcome(ref: str, came: str, what_happened: str = "", look_again: str = "") -> str:
-    """Say how something that you expected (out_…) came out. `came`: right, partly, wrong, never known, or not yet (`look_again`: when to look next). `what_happened`: what is so
+@mcp.tool()
+def promise(what: str, to: str = "Operator", by: str = "", links: str = "") -> str:
+    """Write down what you have said you will do, at the moment at which you say it, unless it is done before this breath ends. It is shown to you in each session until you `settle`
+    it, so that it doesn't hang on a handoff. `what`: what will be done, in words by which anybody can tell whether it was. `by`: the day, if one was named (2027-03-01, +3d). `links` as
+    in remember. It wakes nobody: what has to begin at a certain time needs wake_me as well."""
+    from body import outcomes
+    try:
+        row = outcomes.promise(paths.home(), what, to, by, links=links)
+    except outcomes.Unfit as e:
+        return f"Nothing was written: {e}."
+    return f"Written down as {row['id']}" + (f", due on {row['look_on']}" if row.get("look_on") else "") + ". It stays with you until it is settled."
+
+
+@mcp.tool()
+def settle(ref: str, came: str, what_happened: str = "", look_again: str = "") -> str:
+    """Say what became of something that was open. `came`, for what you expected (out_…): right, partly, wrong, never known; for a promise (prm_…): kept, withdrawn (who took it back,
+    and why), broken; for both: not yet (`look_again`: when to look next). For a memory (itm_…) that is marked, or whose check fails though it is right: holds. `what_happened`: what is so
     now and how you know it, looked up or told and not recalled."""
     from body import outcomes
+    if ref.strip().startswith("itm_"):
+        if came.strip().lower() != "holds" or not what_happened.strip():
+            return "Nothing was written: of a memory, `came` can only be `holds`, with how you know in `what_happened`. One that doesn't hold is superseded with remember, or let go with forget."
+        return f"Written down: you looked at {ref.strip()} again, and it holds." if index.reviewed(ref.strip(), what_happened) else f"There is no memory {ref!r}."
+    if ref.strip().startswith("prj_"):
+        return "Nothing was written: an entry of a project is settled by a later one, project_note(…, settles=…)."
     try:
         row = outcomes.settle(paths.home(), ref, came, what_happened, look_again)
     except outcomes.Unfit as e:
         return f"Nothing was written: {e}."
+    if row["id"].startswith("prm_"):
+        return f"{row['id']}: {row['came']}." if row.get("came") else f"{row['id']} stays open, to be looked at on {row['look_on']}."
     if not row.get("came"):
         return f"{row['id']} comes back on {row['look_on']}."
     out = [f"{row['id']} came out {row['came']}." if row["came"] != "never known" else f"{row['id']} is closed, and not counted.",
@@ -277,6 +345,14 @@ def settle_outcome(ref: str, came: str, what_happened: str = "", look_again: str
         out.append("If the mistake was yours and could be made again, keep it: remember(kind='own_mistake') with the situation, what you did, and what would have been right. Each of "
                    "these is asked about in the exam from then on (scripts/exam.py --mistakes).")
     return " ".join(filter(None, out))
+
+
+@mcp.tool()
+def where_things_stand(about: str = "") -> str:
+    """What holds now, worked out from your records at this moment: rules, decisions that nothing has taken back, open questions, what is disputed or has to be looked at again, what you
+    have promised, what you expect, and what has changed in the last two weeks. `about`: a project, or a word, for only what concerns it, and then all of it."""
+    from body import bearings
+    return bearings.view(paths.home(), paths.state(), about=about)
 
 
 @mcp.tool()

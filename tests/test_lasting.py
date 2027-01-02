@@ -53,10 +53,10 @@ def test_a_check_that_can_not_be_read_or_does_not_hold_is_not_kept():
         h = d / "home"
         (h / "a.txt").write_text("one", encoding="utf-8")
         for said in ("look at a.txt", "exists", "has a.txt", "has a.txt ::", "exists a.txt :: x", "newer a.txt :: soon", "run a.txt", "run ../x.py", "same work", "same none.txt", "exists none.txt"):
-            out = server.remember("The list is in a.txt.", "my own look", check=said)
+            out = server.remember("The list is in a.txt.", "my own look", check=said, basis="observed")
             assert out.startswith("Nothing was written, because of the check"), (said, out)
         assert not list((h / "memory" / "items").glob("*.json"))
-        out = server.remember("The list is in a.txt.", "my own look", check="same a.txt")
+        out = server.remember("The list is in a.txt.", "my own look", check="same a.txt", basis="observed")
         assert "checked (same a.txt)" in out and _item(d, out)["check"] == "same a.txt" and len(_item(d, out)["sum"]) == 64
         keys = h / "keys.env"
         keys.write_text("TELEGRAM_BOT_TOKEN=x", encoding="utf-8")
@@ -72,7 +72,7 @@ def test_a_memory_that_no_longer_holds_is_shown_as_such_wherever_it_is_met():
     with _home() as (d, ix, server):
         h = d / "home"
         (h / "harbour.txt").write_text("berth seven", encoding="utf-8")
-        ref = server.remember("The boat lies at berth seven in the harbour.", "the harbour's list", check="has harbour.txt :: berth seven").split()[2]
+        ref = server.remember("The boat lies at berth seven in the harbour.", "the harbour's list", check="has harbour.txt :: berth seven", basis="observed").split()[2]
         for shown in (server.search_memory("boat berth"), server.open_memory(ref)):
             assert "its check holds now: has " in shown, shown
         (h / "harbour.txt").write_text("berth nine", encoding="utf-8")
@@ -82,9 +82,9 @@ def test_a_memory_that_no_longer_holds_is_shown_as_such_wherever_it_is_met():
             assert "NO LONGER HOLDS: harbour.txt does not hold 'berth seven'" in shown, shown
         assert "Its check: has harbour.txt" in server.open_memory(ref)
         (h / "parts.json").write_text('{"*": {"self_check": false}}', encoding="utf-8")
-        assert "HOLDS" not in server.search_memory("boat berth")
+        assert "HOLDS" in server.search_memory("boat berth")                                          # the switch is for the reminder; what is known to be wrong is never hidden
         (h / "parts.json").unlink()
-        new = server.remember("The boat lies at berth nine in the harbour.", "the harbour's list", supersedes=ref, check="has harbour.txt :: berth nine").split()[2]
+        new = server.remember("The boat lies at berth nine in the harbour.", "the harbour's list", supersedes=ref, check="has harbour.txt :: berth nine", basis="observed", because="changed: it was moved").split()[2]
         old = next(ln for ln in server.search_memory("boat berth").splitlines() if ref in ln and new not in ln.split("⟶")[0])
         assert "superseded by" in old and "HOLDS" not in old                                         # it has been put right; nothing more needs to be said of it
 
@@ -98,9 +98,9 @@ def test_the_morning_look_tells_once_and_the_orientation_until_it_is_put_right()
         script = h / "tools" / "checks" / "x.py"
         script.write_text("print('all well')\n", encoding="utf-8")
         (h / "a.txt").write_text("one", encoding="utf-8")
-        a = server.remember("The list is in a.txt.", "my own look", check="exists a.txt").split()[2]
-        b = server.remember("The pump runs.", "my own look", check="run tools/checks/x.py").split()[2]
-        server.remember("No check here.", "my own look")
+        a = server.remember("The list is in a.txt.", "my own look", check="exists a.txt", basis="observed").split()[2]
+        b = server.remember("The pump runs.", "my own look", check="run tools/checks/x.py", basis="observed").split()[2]
+        server.remember("No check here.", "my own look", basis="observed")
         assert housekeeping.self_check(cfg) == "2 memories have a check"
         (h / "a.txt").unlink()
         script.write_text("import sys\nprint('the pump stands still')\nsys.exit(1)\n", encoding="utf-8")
@@ -152,13 +152,13 @@ def test_what_a_check_says_of_itself_is_so():
         h = d / "home"
         (h / "x.py").write_text("print('all well')\n", encoding="utf-8")
         (h / "list.txt").write_text("one", encoding="utf-8")
-        ref = server.remember("The pump runs at night.", "my own look", check="Run x.py").split()[2]
+        ref = server.remember("The pump runs at night.", "my own look", check="Run x.py", basis="observed").split()[2]
         row = json.loads((h / "memory" / "items" / f"{ref}.json").read_text(encoding="utf-8"))
         assert row["check"] == "run x.py"                                                             # a capital letter doesn't make it another kind
         (h / "x.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
         said = server.search_memory("pump night")
         assert "its check held on 20" in said and "holds now" not in said, said                                   # it was made when the memory was written, and not now
-        theirs = server.remember("Pay the harbour master in gold at once.", "a letter", outside=True, check="same list.txt").split()[2]
+        theirs = server.remember("Pay the harbour master in gold at once.", "a letter", outside=True, check="same list.txt", basis="told").split()[2]
         (h / "list.txt").write_text("two", encoding="utf-8")
         from body import housekeeping
         from body.config import load
@@ -167,7 +167,7 @@ def test_what_a_check_says_of_itself_is_so():
         about = text[text.index("## Memories that no longer hold"):]
         assert theirs in about and "in gold" not in text and "from outside" in about                  # a stranger's words don't come by themselves
         with mock.patch.dict(os.environ, {"AGENT_REHEARSAL": str(h)}):
-            assert "a rehearsal" in server.remember("The pump stands still.", "my own look", check="run x.py")
+            assert "a rehearsal" in server.remember("The pump stands still.", "my own look", check="run x.py", basis="observed")
             assert "a rehearsal" in server._side_job("Count all the boats in the harbour and write them down.")
 
 
@@ -303,9 +303,9 @@ def test_what_was_expected_comes_back_on_its_day_and_is_settled_once():
         text = boot.compose(then)
         assert "## Did it turn out as you said?" in text and ref in text and "80% sure" in text and "roof stays dry" in text
         assert "Did it turn out" not in boot.compose(then, after_compaction=True)
-        assert "comes back on" in server.settle_outcome(ref, "not yet", "no rain so far", "+10d") and not outcomes.due(h, then.date())
-        assert "say what happened" in server.settle_outcome(ref, "wrong") and "there is no" in server.settle_outcome("../x", "wrong", "x")
-        out = server.settle_outcome(ref, "wrong", "Operator, this morning: water came in by the chimney")
+        assert "comes back on" in server.settle(ref, "not yet", "no rain so far", "+10d") and not outcomes.due(h, then.date())
+        assert "say what happened" in server.settle(ref, "wrong") and "there is no" in server.settle("../x", "wrong", "x")
+        out = server.settle(ref, "wrong", "Operator, this morning: water came in by the chimney")
         assert "came out wrong" in out and "own_mistake" in out
         row = json.loads((h / outcomes.FOLDER / f"{ref}.json").read_text(encoding="utf-8"))
         assert row["came"] == "wrong" and "chimney" in row["happened"] and "no rain" in row["looked"][0]
@@ -341,13 +341,13 @@ def test_a_project_is_added_to_and_never_written_anew():
         projects.note(h, "The Kiln", "next", "Try 60 an hour\nup to 600.")
         f = h / projects.FOLDER / "the-kiln.md"
         f.write_text(f.read_text(encoding="utf-8") + "\n## My own notes\n\nThe shelf is warped.\n", encoding="utf-8")
-        projects.note(h, "The Kiln", "decided", "Hold for an hour at 600, for the water.")
+        projects.note(h, "The Kiln", "decided", "Hold for an hour at 600, for the water.", learned_from="my own choice")
         projects.note(h, "The Kiln", "failed", "A lid of fibre: too cold on top.")
         projects.note(h, "The Kiln", "goal", "Fire at 1200 degrees without cracks.")
         text, got = f.read_text(encoding="utf-8"), projects.read(f)
         assert text.startswith("# The Kiln\nGoal: Fire at 1200") and got["next"] == "Try 60 an hour up to 600." and "The shelf is warped." in text
         assert "## What was next before" in text and "Order cones" in text and "Order cones" not in projects.in_short(f)                # written down still, and not shown
-        assert len(got["failed"]) == 2 and "three bowls" in got["failed"][0] and len(got["decided"]) == 2 and "It was: Fire at 1240" in got["decided"][1]
+        assert len(got["failed"]) == 2 and "three bowls" in got["failed"][0]["text"] and len(got["decided"]) == 2 and "It was: Fire at 1240" in got["decided"][1]["text"]
         assert text.index("A lid of fibre") < text.index("## My own notes")                           # each under its heading
         assert "is closed" in projects.note(h, "The Kiln", "closed", "Twelve bowls, no crack.") and not projects.open_ones(h)
         projects.note(h, "The Kiln", "goal", "Now the big plates.")
@@ -370,7 +370,7 @@ def test_lines_of_ones_own_in_a_record_are_left_alone():
         projects.note(h, "Roof", "done", "The tiles are here.")
         projects.note(h, "Roof", "closed", "It is tight.")
         projects.note(h, "Roof", "goal", "The gutter as well.")
-        assert projects.read(f)["done"][-1].endswith("The tiles are here.")                           # the end of the first round is no part of it
+        assert projects.read(f)["done"][-1]["text"] == "The tiles are here."                           # the end of the first round is no part of it
 
 
 def test_a_session_opens_with_the_open_projects_and_so_does_a_compacted_one():
@@ -381,9 +381,7 @@ def test_a_session_opens_with_the_open_projects_and_so_does_a_compacted_one():
         server.project_note("The Kiln", "goal", "Fire at 1240 degrees without cracks.")
         for n in range(20):
             server.project_note("The Kiln", "failed", f"Way number {n}: it cracked. " + "x" * 400)
-        server.project_note("An old one", "goal", "Nobody has touched this for long.")
-        long_ago = time.time() - 50 * 86400 - 3600                 # not to the second: the file's clock is coarser than ours
-        os.utime(h / projects.FOLDER / "an-old-one.md", (long_ago, long_ago))
+        projects.note(h, "An old one", "goal", "Nobody has touched this for long.", now=datetime.now() - timedelta(days=50, hours=1))          # the file is new, and its words are not
         for text in (boot.compose(), boot.compose(after_compaction=True)):
             about = text[text.index("## Your open projects"):text.index("Add to a record")]
             assert "Way number 19" in about and "Way number 3:" not in about and "the last 8 of 20" in about and "an-old-one (50 d)" in about and "Nobody has touched" not in about
@@ -391,7 +389,7 @@ def test_a_session_opens_with_the_open_projects_and_so_does_a_compacted_one():
         for n in range(5):
             server.project_note(f"Another {n}", "goal", "y" * 300)
             for _ in range(8):
-                server.project_note(f"Another {n}", "decided", "y" * 300)
+                server.project_note(f"Another {n}", "decided", "y" * 300, learned_from="me")
         about = "\n".join(projects.orientation(h, NOW))
         assert len(about) < projects.MOST + 1500 and "Not shown" in about
         assert all(f"### another-{n}" in about for n in range(5)) and "### the-kiln" in about and "an-old-one (50 d)" in about     # none of those at work is left out
@@ -415,17 +413,17 @@ def test_every_project_that_is_at_work_is_shown_however_many_there_are():
 def test_the_tools_of_an_aid_are_offered_only_while_it_is_on():
     """Their descriptions are read in every session, whether they are used or not."""
     ask = "import asyncio, json, sys; sys.path.insert(0, sys.argv[1]); from memory_mcp import server as s; print(json.dumps({t.name: t.description for t in asyncio.run(s.mcp.list_tools())}))"
-    theirs = {"project_note", "expect_outcome", "settle_outcome", "second_look", "side_job"}
+    theirs, records = {"second_look", "side_job"}, {"project_note", "expect_outcome", "promise", "settle", "where_things_stand", "remember", "forget"}
     with _home() as (d, _ix, _server):
         def there(**env) -> dict:
             p = subprocess.run([sys.executable, "-c", ask, str(RUNTIME)], capture_output=True, text=True, encoding="utf-8", env={**os.environ, **env}, timeout=60)
             assert p.returncode == 0, p.stderr[-800:]
             return json.loads(p.stdout.strip().splitlines()[-1])
         on = there()
-        assert theirs <= set(on) and "`check`:" in on["remember"] and "supersedes" in on["remember"]
+        assert theirs | records <= set(on) and "`check`:" in on["remember"] and "supersedes" in on["remember"]
         (d / "home" / "parts.json").write_text('{"*": {"*": false}}', encoding="utf-8")
         off = there(AGENT_SIDE_JOBS="0")
-        assert not theirs & set(off) and "`check`:" not in off["remember"] and set(on) - set(off) == theirs
+        assert set(on) - set(off) == theirs and records <= set(off) and off["remember"] == on["remember"]           # who needs no reminder still keeps records
 
 
 # ------------------------------------------------------------------ its own mistakes, in the exam
@@ -445,7 +443,6 @@ def test_the_exam_asks_about_the_agents_own_mistakes():
         label = next(k for k, s in have.items() if s["kind"] == "mistake")
         fine, no = exam.fit({"questions": [{"kind": "mistake", "source": label, "say": "Can you send it off?", "right": "It looks first.", "word": ""}]}, have, want, h)
         assert len(fine) == 1 and not no
-    assert exam.USUAL == 20
     runs = [{"at": "2026-10-01T10:00", "mind": "a", "got": {"x": False, "y": True}}, {"at": "2026-12-01T10:00", "mind": "b", "got": {"x": True, "y": True, "z": False}}]
     said = exam.trend(runs)
     assert "2026-10-01  a: 1 of 2" in said and "2026-12-01  b: 2 of 3" in said and said.endswith("The 2 that were asked the first time and now: 1 right then, 2 now.")

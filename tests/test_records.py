@@ -257,6 +257,28 @@ def test_a_memory_that_is_gone_or_empty_is_told_of_with_the_way_back():
         assert _told(d) == []
 
 
+def test_a_project_that_is_closed_is_no_loss_and_one_that_is_gone_is():
+    from body import outcomes, projects
+    with _life() as (d, _):
+        home = d / "home"
+        for name in ("Roof", "Cellar"):
+            projects.note(home, name, "goal", "Dry.")
+            projects.note(home, name, "failed", "Paint: it came off.")
+        ref = outcomes.promise(home, "Bring the ladder back.")["id"]
+        _commit(home)
+        assert _told(d) == []
+        projects.note(home, "Roof", "closed", "Dry since spring.")
+        assert _told(d) == []
+        projects.note(home, "Roof", "goal", "The gutter.")
+        outcomes.settle(home, ref, "kept", "Brought back.")
+        assert _told(d) == []
+        f = home / projects.FOLDER / "cellar.md"
+        f.write_text("\n".join(f.read_text(encoding="utf-8").splitlines()[:3]), encoding="utf-8")                 # somebody has tidied up
+        (home / outcomes.PROMISED.folder / f"{ref}.json").unlink()
+        [words] = _told(d)
+        assert "cellar.md" in words and "lines fewer" in words and f"{ref}.json (gone)" in words and "roof" not in words
+
+
 def test_erased_words_are_not_missed():
     with _life() as (d, _):
         home = d / "home"

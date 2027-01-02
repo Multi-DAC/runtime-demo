@@ -32,7 +32,7 @@ _BODY = Path(__file__).resolve().parent
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != _BODY]
 sys.path.insert(0, str(RUNTIME))
 
-from body import approvals, boot, channels, daylog, housekeeping, manner, orders, parts, paths, procs, proposals, settings, side, store, sync  # noqa: E402
+from body import approvals, bearings, boot, channels, daylog, housekeeping, manner, orders, parts, paths, procs, proposals, settings, side, standing, store, sync  # noqa: E402
 from body.channels import Channel, Channels, Heard  # noqa: E402
 from body.config import Config, load  # noqa: E402
 from body.machine import only_mine  # noqa: E402
@@ -48,6 +48,7 @@ from memory_mcp import index  # noqa: E402
 
 log = logging.getLogger("body")
 TAKE_IN_TRIES = 5            # an update that breaks the body this often is passed over, and Operator is told
+AWAY_DAYS = 30               # a mind that hasn't run here for so long is left a letter, as a new one is
 HANDOVER_S = 600             # so long is a mind of another program waited for, before the next one takes over
 NEW_DAY_HOUR = 4          # a session older than today rotates after this hour if no handoff closed it
 CAP_NOTICE_EVERY = timedelta(hours=6)
@@ -288,6 +289,9 @@ class Body:
         began = time.time()
         if self.stopped_note:
             prompt, self.stopped_note = f"({self.stopped_note})\n\n{prompt}", ""
+        if not mind:
+            with may_fail("where things stand, for another mind"):
+                prompt = self.taken_over(prompt)
         try:
             try:
                 res = self.session.breathe(prompt, kind=kind, label=label, effort=effort, model=model, **kw)
@@ -305,6 +309,9 @@ class Body:
                     e2.began = e2.began or e.began
                     raise
             self.last_good = stamp(datetime.now())
+            if not mind:
+                with may_fail("noting which mind was chosen"), State(self.cfg.state_dir) as db:
+                    db.set("chosen_mind", parts.mind())
             self.tools_were_there(began, label)
             with may_fail("the look at the guard"):
                 self.guard_was_there(began, label)
@@ -395,13 +402,15 @@ class Body:
         guard_note = "" if there else "THE GUARD WAS NOT ASKED last time: Operator knows; do nothing that it would refuse"
 
     def maybe_hand_over(self, now: datetime) -> None:
-        """Another mind has been chosen, and it has never run here: the one before it gets a last breath first (body/manner.py). It is asked once. If
-        that fails, for whatever reason, nothing waits for it: it may have been left because it can't be reached."""
+        """Another mind has been chosen, and it has never run here, or not for a month: the one before it gets a last breath first (body/manner.py). It is
+        asked once. If that fails, for whatever reason, nothing waits for it: it may have been left because it can't be reached."""
         engine, new = self.session.engine, self._model_pref() or self.cfg.self_model
         with State(self.cfg.state_dir) as db:
             was, its, to = db.get("mind"), db.get("mind_engine") or engine.name, f"{engine.name}:{new}"
             here = its == engine.name
-            if not was or here and new in ("", was) or new in json.loads(db.get("minds") or "[]") or db.get("handed_over") == to or not parts.on("manner"):
+            if not was or here and new in ("", was) or db.get("handed_over") == to or not parts.on("manner"):
+                return
+            if new in json.loads(db.get("minds") or "[]") and (bearings.days_away(self.cfg.state_dir, new, now.date()) or 0) < AWAY_DAYS:
                 return
             db.set("handed_over", to)
         rows, words = manner.offered(self.cfg.home, self.cfg.state_dir, was), new or f"another one, by {engine.cli}"
@@ -426,6 +435,13 @@ class Body:
         daylog.append("body", f"kept from {was}: {', '.join(f.as_posix() for f in wrote) or 'nothing, since its answer had not the form that was asked for'}")
         if here:
             self.session.rotate(f"the mind changes from {was} to {new}")          # the next one begins with the handoff, the letter and the exchanges
+
+    def taken_over(self, prompt: str) -> str:
+        """In the middle of a session, a mind that has been here before takes over without a handoff. What it knew is as old as its last day, so it is shown what is
+        on record; a new session's orientation has that by itself (body/boot.py)."""
+        if not self.session.state.get("breaths") or not (was := boot.changed_from(self.cfg.state_dir)):
+            return prompt
+        return f"{boot.NEW_MIND.format(was=was)}\n\n{bearings.view(self.cfg.home, self.cfg.state_dir)}\n\n---\n\n{prompt}"
 
     def _said_by_another(self, engine: str, mind: str, prompt: str) -> str:
         """What a mind of another program answers, as the agent, in a copy of its home: only one program at a time is set up for the home itself."""
@@ -1087,6 +1103,8 @@ class Body:
                                       f"{'part' if len(other) < len(res.models) else 'all'} of it")
             if res.text.strip():
                 daylog.append("Agent", res.text)
+        with may_fail("the look at the rules"):
+            standing.watch(self.cfg.home, self.cfg.state_dir)
         if sync_after:
             with may_fail("the sync"):
                 self.note_sync(sync.sync_self(self.cfg.home, f"{kind} {label}"))
