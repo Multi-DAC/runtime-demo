@@ -132,9 +132,9 @@ def test_the_morning_round_ends_in_time_and_goes_on_the_next_day_with_what_it_le
 
         def slow(row, *_a):
             seen.append(row["id"])
-            time.sleep(0.25)
+            time.sleep(0.6)
             return True, "there"
-        with mock.patch.object(checks, "ROUND_S", 0.4), mock.patch.object(checks, "look", slow):
+        with mock.patch.object(checks, "ROUND_S", 1.0), mock.patch.object(checks, "look", slow):
             n, _, _, late = checks.every(h, state, NOW)
             assert n == 4 and late == 2 and seen == ["itm_0", "itm_1"]
             checks.every(h, state, NOW + timedelta(days=1))
@@ -142,7 +142,7 @@ def test_the_morning_round_ends_in_time_and_goes_on_the_next_day_with_what_it_le
         with mock.patch.object(checks, "FILE_S", 0.05), mock.patch.object(checks, "look", slow):          # one that hangs costs its own time and no more
             t0 = time.monotonic()
             checks.every(h, state, NOW + timedelta(days=2))
-            assert time.monotonic() - t0 < 0.9
+            assert time.monotonic() - t0 < 2.2
         assert "too long" in json.loads((state / checks.BOOK).read_text(encoding="utf-8"))["itm_0"]["saw"]
 
 
@@ -188,6 +188,56 @@ def test_a_disk_that_is_away_proves_nothing():
             assert checks.look({"check": f"gone {top}/full/x"}, top)[0] is True and checks.look({"check": f"exists {top}/full/a"}, top)[0] is True
 
 
+def test_a_disk_may_stand_at_either_depth():
+    from body import checks
+    if WINDOWS:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        top = Path(tmp).resolve()
+        for n in ("usb/notes.md", "ines/stick/a.txt", "lies-here.md"):
+            (top / n).parent.mkdir(parents=True, exist_ok=True)
+            (top / n).write_text("the harbour", encoding="utf-8")
+        mounted = {top / "usb", top / "ines" / "stick"}
+        with mock.patch.object(checks, "MOUNTS", {str(top).lstrip("/"): 2}), mock.patch.object(checks.os.path, "ismount", lambda p: Path(p) in mounted):
+            look = lambda said: checks.look({"check": said}, top)[0]                                        # noqa: E731
+            assert look(f"exists {top}/usb/notes.md") and look(f"has {top}/usb/notes.md :: harbour") and look(f"exists {top}/ines/stick/a.txt") and look(f"exists {top}/lies-here.md")
+            assert look(f"exists {top}/usb/gone.md") is False and look(f"exists {top}/gone.md") is False
+            assert look(f"exists {top}/otto/stick/a.txt") is None and look(f"exists {top}/ines/other/a.txt") is None
+
+
+def test_a_file_is_read_as_what_it_is():
+    from body import checks
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp).resolve()
+        for name, code in (("plain.txt", "utf-8"), ("marked.txt", "utf-8-sig"), ("wide.txt", "utf-16")):
+            (h / name).write_bytes("no more spelt, Grüße".encode(code))
+            assert checks.look({"check": f"has {name} :: SPELT, grüße"}, h)[0] is True and checks.look({"check": f"lacks {name} :: spelt"}, h)[0] is False, name
+        (h / "picture.png").write_bytes(b"\x89PNG\0\0spelt")
+        assert checks.look({"check": "lacks picture.png :: spelt"}, h)[0] is None
+
+
+def test_in_a_copy_of_the_home_what_is_missing_proves_nothing():
+    from body import checks
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp).resolve()
+        (h / "a.txt").write_text("the harbour", encoding="utf-8")
+        assert checks.look({"check": "exists private-list.md"}, h)[0] is False
+        with mock.patch.dict(os.environ, {"AGENT_REHEARSAL": "x"}):
+            assert all(checks.look({"check": c}, h)[0] is None for c in ("exists list.md", "gone list.md", "has list.md :: x", "newer a.txt :: 2d"))
+            assert checks.look({"check": "has a.txt :: harbour"}, h)[0] is True and checks.look({"check": "has a.txt :: station"}, h)[0] is False
+
+
+def test_a_check_that_takes_too_long_is_not_taken():
+    from body import checks
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(checks, "FILE_S", 0.2), mock.patch.object(checks, "_look", lambda *a: time.sleep(1.5) or (True, "x")):
+        t0 = time.monotonic()
+        try:
+            checks.written("exists a.txt", Path(tmp).resolve())
+            raise AssertionError("it was taken")
+        except checks.Unfit as e:
+            assert "took too long" in str(e) and time.monotonic() - t0 < 1.4
+
+
 def test_a_place_that_does_not_answer_holds_nobody_up_twice():
     from body import checks
     with _home() as (d, _ix, _server), mock.patch.object(checks, "_impatient_until", 0.0), mock.patch.object(checks, "AT_ONCE_S", 0.2), \
@@ -222,6 +272,22 @@ def test_an_outcome_is_kept_whole_and_what_was_held_before_stays():
             assert "by hand" in str(e)
         at.write_text(good, encoding="utf-8")
         assert len(outcomes.all_(h)) == 1
+
+
+def test_an_outcome_saved_with_notepad_is_settled_and_not_lost():
+    from body import outcomes, projects
+    with _home() as (d, _ix, _server):
+        h = d / "home"
+        row = outcomes.expect(h, "The roof stays dry.", "+10d", 80, now=NOW)
+        at = h / outcomes.FOLDER / f"{row['id']}.json"
+        at.write_text(at.read_text(encoding="utf-8"), encoding="utf-8-sig")
+        assert outcomes.settle(h, row["id"], "wrong", "water came in", now=NOW)["what"] == "The roof stays dry."
+        projects.note(h, "Roof", "goal", "It stays dry.")
+        assert [f.name for f in at.parent.iterdir()] == [at.name] and [f.name for f in (h / projects.FOLDER).iterdir()] == ["roof.md"]          # and no lock lies in the home
+        # it is opened again, and what it was held for stays in it
+        got = outcomes.settle(h, row["id"], "not yet", "that was the gutter", "+7d", now=NOW)
+        assert "came" not in got and got["before"][-1]["came"] == "wrong" and [r["id"] for r in outcomes.waiting(h)] == [row["id"]]
+        assert outcomes.settle(h, row["id"], "right", "dry", now=NOW)["came"] == "right"
 
 
 def test_what_was_expected_comes_back_on_its_day_and_is_settled_once():
@@ -331,6 +397,19 @@ def test_a_session_opens_with_the_open_projects_and_so_does_a_compacted_one():
         assert all(f"### another-{n}" in about for n in range(5)) and "### the-kiln" in about and "an-old-one (50 d)" in about     # none of those at work is left out
         (h / "parts.json").write_text('{"*": {"projects": false}}', encoding="utf-8")
         assert "## Your open projects" not in boot.compose()
+
+
+def test_every_project_that_is_at_work_is_shown_however_many_there_are():
+    from body import projects
+    with tempfile.TemporaryDirectory() as tmp:
+        h = Path(tmp)
+        for many in (3, 12):
+            for p in range(many):
+                text = f"# P{p}\nGoal: {'g' * 60}\nNext: {'n' * 60}\n" + "".join(f"\n## {projects.LISTS[k]}\n" + "".join(f"- {'e' * 100}\n" for _ in range(n)) for k, n in (("decided", 12), ("failed", 12), ("open", 6), ("done", 9)))
+                (h / projects.FOLDER).mkdir(parents=True, exist_ok=True)
+                (h / projects.FOLDER / f"p{p}.md").write_text(text, encoding="utf-8")
+            about = "\n".join(projects.orientation(h, datetime.now()))
+            assert "Not shown" not in about and all(f"### p{p} " in about for p in range(many)) and about.count("Next: nnn") == many and len(about) < projects.MOST + 100 * many + 400, len(about)
 
 
 def test_the_tools_of_an_aid_are_offered_only_while_it_is_on():

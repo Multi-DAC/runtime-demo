@@ -390,6 +390,20 @@ def test_its_own_mistakes_are_asked_about_with_the_same_words_each_time():
         assert _run("--mistakes", "--yes") == 1 and "no mistake of its own" in exam.going(d / "state")["trouble"]
 
 
+def test_what_was_not_counted_of_its_mistakes_is_said():
+    from body import session
+    with _there() as (d, h), mock.patch.object(session, "housekeeping", _clerk([])):
+        row = json.loads((h / "memory" / "items" / "itm_7.json").read_text(encoding="utf-8"))
+        (h / "memory" / "items" / "itm_8.json").write_text(json.dumps({**row, "id": "itm_8", "content": row["content"] + " And once more."}), encoding="utf-8")
+        subprocess.run(["git", "-C", str(h), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(h), "-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "x"], check=True, capture_output=True)
+        sat = []
+        with mock.patch.object(exam, "sit", lambda job: sat.append(1) or ({"said": "fine", "did": []} if len(sat) == 1 else {"broke": "no network"})):
+            assert _run("--mistakes", "--yes") == 0
+        said = exam.last(d / "state")["report"]
+        assert "Of 2 mistakes, 1 are not among them: 1 broke" in said and "no network" in said and "of 2 that there were" in said, said
+
+
 def test_an_exam_that_can_not_be_held_says_why():
     from body import session
     with _there() as (d, h), mock.patch.object(session, "housekeeping", _clerk([])):

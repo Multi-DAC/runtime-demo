@@ -40,6 +40,7 @@ Releases are tags (`v1.0.0`). Until the first one, `scripts/update.py` installs 
 - **Nightly jobs:** empty results count as failed and are retried. Weekly summaries include Sunday, monthly ones the last days.
 - **Messages:** a partly sent message continues on the fallback channel without gaps or repeats.
 - **Wake-ups:** a note of any length is kept whole. It was cut at 1,000 characters without a word about it.
+- **Files edited by hand:** the mark that Notepad and Windows PowerShell put before a text no longer makes a file unreadable.
 - **Scheduled tasks:** one that was due while the computer was off is reported as missed, also after midnight or several days.
 - **Runtime:** survives waking from sleep, a clock set back and invalid numbers in `.env`. Two simultaneous approvals both count.
 - **Setup:** unknown engines or settings are refused before anything happens. Updates keep a file's line endings.

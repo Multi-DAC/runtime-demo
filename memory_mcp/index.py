@@ -978,7 +978,7 @@ def forget(item_id: str, reason: str = "") -> bool:
     p = HOME / "memory" / "items" / f"{item_id}.json"
     if not p.exists():
         return False
-    row = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+    row = json.loads(p.read_text(encoding="utf-8-sig", errors="replace"))
     row["faded"] = True
     row["faded_at"] = datetime.now().isoformat(timespec="minutes")
     row["faded_reason"] = reason.strip()

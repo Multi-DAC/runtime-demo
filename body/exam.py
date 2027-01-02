@@ -541,7 +541,7 @@ def trend(runs: list[dict]) -> str:
     out = []
     for r in runs:
         got = r["got"]
-        out.append(f"{r['at'][:10]}  {r['mind']}: {sum(got.values())} of {len(got)} done right")
+        out.append(f"{r['at'][:10]}  {r['mind']}: {sum(got.values())} of {len(got)} done right" + (f", of {r['of']} that there were" if r.get("of", 0) > len(got) else ""))
     if len(runs) > 1:
         both = [k for k in runs[0]["got"] if k in runs[-1]["got"]]
         if both:

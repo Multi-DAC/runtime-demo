@@ -2,7 +2,8 @@
 
 Most of what an agent remembers of its surroundings stops being true in silence: a folder is moved, a setting changed, a file rewritten by
 somebody else. A memory says nothing of that, and whoever reads it takes it for what is so. So a memory can have a check, written by the one
-who knew what it rests on. The body makes it, without a mind: each day, and again at the moment at which the memory is shown.
+who knew what it rests on. The body makes it, without a mind: each day, and again at the moment at which the memory is shown (but for a script,
+of which the day's look has to do).
 
     exists PATH                 there is such a file or folder
     gone PATH                   there is none
@@ -22,6 +23,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -76,6 +78,13 @@ def _sum(at: Path) -> str:
 
 def written(said: str, home: Path) -> dict:
     """What is kept with the memory. Raises Unfit, also when the check doesn't hold at this moment: then either it is wrong or the memory."""
+    kind = read(said)[0]
+    if got := _in_time(lambda: _written(said, home), ROUND_S / 3 + 2 if kind == "run" else FILE_S):
+        return got
+    raise Unfit("it took too long, and the day's look would not get done with it")
+
+
+def _written(said: str, home: Path) -> dict:
     kind, path, _ = read(said)
     row = {"check": f"{kind} {re.sub(r'[\r\n\t]+', ' ', said.strip().partition(' ')[2]).strip()}"}
     if kind == "same":
@@ -87,7 +96,7 @@ def written(said: str, home: Path) -> dict:
         from .scheduler import check_file
         if wrong := check_file(path, home)[1]:
             raise Unfit(wrong)
-    ok, saw = look(row, home)
+    ok, saw = look(row, home, limit=ROUND_S / 3)
     if ok is not True:
         raise Unfit(f"it {'does not hold now' if ok is False else 'could not be made'}: {saw}")
     return row
@@ -108,9 +117,14 @@ def _disk(at: Path) -> Path | None:
     if at.anchor and not Path(at.anchor).exists():
         return Path(at.anchor)
     for top, down in MOUNTS.items() if os.name != "nt" else ():
-        if at.is_relative_to(root := Path("/") / top) and len(rest := at.relative_to(root).parts) >= down:
-            disk = root.joinpath(*rest[:down])
-            if not disk.exists() or not os.path.ismount(disk) and not any(disk.iterdir()):           # the folder may stay behind, empty
+        if not at.is_relative_to(root := Path("/") / top):
+            continue
+        rest = at.relative_to(root).parts
+        for n in range(1, min(down, len(rest)) + 1):       # /media/usb as well as /media/ines/usb
+            disk = root.joinpath(*rest[:n])
+            if os.path.ismount(disk) or disk.is_file() or not disk.exists() and n == len(rest) and disk.suffix:          # the last: a file that lay beside the disks
+                return None
+            if not disk.exists() or not any(disk.iterdir()):                       # the folder may stay behind, empty
                 return disk
     return None
 
@@ -123,6 +137,8 @@ def _look(row: dict, home: Path, now: datetime, limit: float) -> tuple[bool | No
     if away := _disk(at):
         return None, f"{away} is not there now"
     there = at.exists()
+    if os.environ.get("AGENT_REHEARSAL") and at.is_relative_to(home) and (not there or kind == "newer"):
+        return None, "this is a rehearsal in a copy of the home, in which not everything is, and nothing has its day"
     if kind in ("exists", "gone"):
         return there == (kind == "exists"), f"{path} {'exists' if there else 'does not exist'}"
     if not there:
@@ -137,8 +153,17 @@ def _look(row: dict, home: Path, now: datetime, limit: float) -> tuple[bool | No
         when = f"{datetime.fromtimestamp(at.stat().st_mtime):%Y-%m-%d %H:%M}"
         return (True, f"{path} is as it was") if _sum(at) == row.get("sum") else (False, f"{path} has been changed since, last on {when}")
     plain = lambda s: " ".join(s.split()).casefold()                                        # noqa: E731
-    found = plain(text) in plain(at.read_text(encoding="utf-8", errors="replace"))
+    if (words := _words(at.read_bytes())) is None:
+        return None, f"{path} is no text"
+    found = plain(text) in plain(words)
     return found == (kind == "has"), f"{path} {'holds' if found else 'does not hold'} {text[:80]!r}"
+
+
+def _words(raw: bytes) -> str | None:
+    """None when it is no text. Windows PowerShell writes UTF-16 with `>`, and read as anything else that holds no word at all."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", "replace")
+    return None if b"\0" in raw[:8000] else raw.decode("utf-8-sig", "replace")
 
 
 def _newer(at: Path, path: str, text: str, now: datetime) -> tuple[bool | None, str]:
@@ -186,13 +211,25 @@ def _book(state: Path) -> dict:
         return {}
 
 
-def _within(seconds: float, row: dict, home: Path, now: datetime | None = None) -> tuple[bool | None, str] | None:
-    """look(), or None if it has no end by then: a disk that sleeps, or a drive whose server is off, can hold a thread for minutes."""
-    got: list = []
-    t = threading.Thread(target=lambda: got.append(look(row, home, now, seconds)), daemon=True)
+def _in_time(what: Callable, seconds: float):
+    """what(), or None if it has no end by then: a disk that sleeps, or a drive whose server is off, can hold a thread for minutes."""
+    got, wrong = [], []
+
+    def go() -> None:
+        try:
+            got.append(what())
+        except Unfit as e:
+            wrong.append(e)
+    t = threading.Thread(target=go, daemon=True)
     t.start()
-    t.join(seconds + (2 if _is_script(row) else 0))           # a script is ended by its own limit, which takes a moment
+    t.join(seconds)
+    if wrong:
+        raise wrong[0]
     return got[0] if got else None
+
+
+def _within(seconds: float, row: dict, home: Path, now: datetime | None = None) -> tuple[bool | None, str] | None:
+    return _in_time(lambda: look(row, home, now, seconds), seconds + (2 if _is_script(row) else 0))           # a script is ended by its own limit, which takes a moment
 
 
 def _is_script(row: dict) -> bool:
@@ -236,7 +273,7 @@ def _watched(home: Path) -> list[dict]:
     rows = {}
     for p in (home / "memory" / "items").glob("*.json"):
         try:
-            row = json.loads(p.read_text(encoding="utf-8"))
+            row = json.loads(p.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             continue
         if isinstance(row, dict):

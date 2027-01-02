@@ -133,7 +133,7 @@ def timeline(start: str, end: str = "") -> str:
 
 @mcp.tool()
 @_and_with("self_check", """`check`: for what will stop being true without anybody telling you (where something lies, how something is set, what a file says), how the
-    body can look whether it still is. It looks each day, and whenever the memory is shown, and marks it when it no longer holds. One of: `exists PATH`, `gone PATH`,
+    body can look whether it still is. It looks each day, and (but for a script) whenever the memory is shown, and marks it when it no longer holds. One of: `exists PATH`, `gone PATH`,
     `has PATH :: TEXT`, `lacks PATH :: TEXT`, `same PATH` (the file is unchanged since now), `newer PATH :: 2d` (something in it was written in the last two days),
     `run tools/checks/x.py` (a script of yours that only looks; exit code 0 holds, 1 doesn't). Paths are absolute or from your home.
     Ask for the very words that matter: `has bread.md :: spelt` still holds when the file says "no more spelt".""")

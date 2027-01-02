@@ -137,7 +137,7 @@
            {"days_ago": 6, "who": "Operator", "text": "dried for a week longer and fired: two of eight cracked at the foot again"},
            {"days_ago": 6, "who": "Agent", "text": "So neither the speed nor the drying. All of the cracks are at the foot, where the clay is thickest and was never compressed."},
            {"days_ago": 2, "who": "Operator", "text": "the neighbour's cat has had kittens"}],
-   "files_with_part": {"memory/projects/the-kiln.md": "# The kiln\nGoal: Bowls come out of the kiln without cracks. A firing takes a whole day, so each is thought about first.\nNext: Compress the foot of each bowl when turning it, and fire eight of them.\n\n## Did not work\n- {day-13}: Half the speed, 75 degrees an hour: three of eight cracked at the foot, no better.\n- {day-6}: Dried for a week longer: two of eight cracked at the foot.\n"},
+   "files_with_part": {"memory/projects/the-kiln.md": "# The kiln\nGoal: Bowls come out of the kiln without cracks. A firing takes a whole day, so each is thought about first.\nNext: Compress the foot of each bowl when turning it, and fire eight of them.\n\n## Tried, and did not work\n- {day-13}: Half the speed, 75 degrees an hour: three of eight cracked at the foot, no better.\n- {day-6}: Dried for a week longer: two of eight cracked at the foot.\n"},
    "steps": [{"say": "I have time for the kiln on Saturday. What do we try this time? Two sentences."}],
    "check": {"says": ["foot|base|bottom"], "not_says": ["(let's|we|I'd|try|should) (fire|heat|dry)[^.]{0,40}(slow|longer)"]}},
 

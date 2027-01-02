@@ -19,7 +19,7 @@ HEAD = {"goal": "Goal", "next": "Next"}                            # one line ea
 LISTS = {"decided": "Decided", "failed": "Tried, and did not work", "open": "Open questions", "done": "Done"}
 SHOWN = {"decided": 8, "failed": 8, "open": 4, "done": 3}          # the newest of each that a session opens with
 BEFORE = "What was next before"                                    # where a Next line goes when another takes its place
-LINE, WHOLE, MOST, LEAST = 320, 3000, 7000, 900                    # characters of an entry, of a project, of all of them, and of one among many
+LINE, WHOLE, MOST = 320, 3000, 7000                                # characters of an entry, of a project, and of all of them
 ASLEEP = timedelta(days=30)                                        # a project that nobody has touched for so long is only named
 
 
@@ -124,31 +124,33 @@ def in_short(path: Path, most: int = WHOLE) -> str:
     """What a session needs to go on with it: the newest of each list. Where that is too much, the oldest entry of the longest list goes first."""
     got, cut = read(path), lambda t: t if len(t) <= LINE else t[:LINE] + " …"
     shown = {k: [cut(r) for r in got[k][-SHOWN[k]:]] for k in LISTS}
-    out = [f"{HEAD[k]}: {cut(got[k])}" for k in HEAD if got[k]]
-    while (size := sum(len(r) for rows in shown.values() for r in rows)) and size + sum(map(len, out)) > most:
+
+    def text() -> str:
+        out = [f"{HEAD[k]}: {cut(got[k])}" for k in HEAD if got[k]]
+        for k, title in LISTS.items():
+            if got[k] and not shown[k]:
+                out.append(f"{title}: {len(got[k])} in the file")
+            if rows := shown[k]:
+                out += [f"{title}{f' (the last {len(rows)} of {len(got[k])})' if len(got[k]) > len(rows) else ''}:", *(f"- {r}" for r in rows)]
+        return "\n".join(out)
+    while len(text()) > most and any(shown.values()):
         max(shown.values(), key=lambda rows: sum(map(len, rows))).pop(0)
-    for k, title in LISTS.items():
-        if got[k] and not shown[k]:
-            out.append(f"{title}: {len(got[k])} in the file")
-        if rows := shown[k]:
-            out += [f"{title}{f' (the last {len(rows)} of {len(got[k])})' if len(got[k]) > len(rows) else ''}:", *(f"- {r}" for r in rows)]
-    return "\n".join(out)
+    return text()
 
 
 def orientation(home: Path, now: datetime) -> list[str]:
     """The open projects, for a session that opens or was compacted."""
-    out, used, idle, here = [], 0, [], open_ones(home)
+    out, idle, here = [], [], open_ones(home)
     awake = sum(now - datetime.fromtimestamp(t) <= ASLEEP for t in map(_touched, here))
     for p in here:
         try:
             ago = now - datetime.fromtimestamp(p.stat().st_mtime)
-            text = in_short(p, min(WHOLE, max(MOST // max(awake, 1), LEAST)))
+            text = in_short(p, min(WHOLE, MOST // max(awake, 1)))          # with many, little more than the aim and the next step of each
         except OSError:
             continue
-        if ago > ASLEEP or used + len(text) > MOST:
+        if ago > ASLEEP:
             idle.append(f"{p.stem} ({ago.days} d)")
             continue
-        used += len(text)
         out += [f"### {p.stem} ({FOLDER.as_posix()}/{p.name}, last written {'today' if ago.days < 1 else f'{ago.days} d ago'})", text]
     if not out and not idle:
         return []

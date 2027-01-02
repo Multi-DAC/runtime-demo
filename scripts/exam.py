@@ -193,11 +193,15 @@ class Held:
         marks = self.mark([(q, {"now": sat[k]}) for k, q in asked.items() if k in sat])
         if not marks:
             raise Cant(f"no question came off{f': {self.trouble}' if self.trouble else ''}")
-        runs = [*(kept.get("runs") or []), {"at": self.since, "mind": who, "got": {k: m["now"]["ok"] for k, m in marks.items()}}]
+        why = {"got no question that could be used": len(have) - len(asked), "broke": len(asked) - len(sat), "could not be marked": len(sat) - len(marks)}
+        short = [f"{n} {what}" for what, n in why.items() if n]
+        runs = [*(kept.get("runs") or []), {"at": self.since, "mind": who, "of": len(have), "got": {k: m["now"]["ok"] for k, m in marks.items()}}]
         store.write_json(at, {"questions": asked, "runs": runs})
         return "\n".join([f"Its own mistakes, each in a situation in which it could be made again. {who}:",
                           *(f"- {'done right' if marks[k]['now']['ok'] else 'MADE AGAIN'}: memory {k}: \"{' '.join(asked[k]['text'].split())[:180]}\"" + (f" — {w}" if (w := marks[k]["now"]["why"]) else "")
-                            for k in marks), "", exam.trend(runs)])
+                            for k in marks),
+                          *([f"- Of {len(have)} mistakes, {len(have) - len(marks)} are not among them: {', '.join(short)}.{f' {self.trouble}' if self.trouble else ''}"] if short else []),
+                          "", exam.trend(runs)])
 
 
 def keep(home: Path, state: Path, row: dict) -> Path:

@@ -6,6 +6,7 @@ on the disk before it takes the old one's place, so a power cut does too."""
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
+from . import paths
 from .machine import alone
 
 log = logging.getLogger("body.store")
@@ -27,7 +29,7 @@ def read_json(path: Path, default):
     content is broken, or of another kind than `default`, is moved aside, by a name that says so, and counts as none."""
     for n in range(TRIES):
         try:
-            found = json.loads(path.read_text(encoding="utf-8"))
+            found = json.loads(path.read_text(encoding="utf-8-sig"))          # Notepad puts a mark before the text
             if not isinstance(found, type(default)):
                 raise ValueError(f"it holds a {type(found).__name__}, not a {type(default).__name__}")
             return found
@@ -87,6 +89,14 @@ def write_json(path: Path, data) -> None:
 _turns: dict[Path, threading.RLock] = {}
 
 
+def _lock(path: Path) -> Path:
+    """Beside the file, but for what lies in the home: that is the agent's, and is kept for good with all that is in it."""
+    if not path.resolve().is_relative_to(paths.home().resolve()):
+        return path.with_name(path.name + ".lock")
+    (at := paths.state() / "locks").mkdir(parents=True, exist_ok=True)
+    return at / f"{hashlib.sha256(os.path.normcase(path.resolve()).encode()).hexdigest()[:16]}.lock"
+
+
 @contextmanager
 def held(path: Path, wait_s: float = 10):
     """While one reads this file and writes it back, no other does, in this process or in another: what it added in between would be gone.
@@ -94,7 +104,7 @@ def held(path: Path, wait_s: float = 10):
     with _turns.setdefault(path, threading.RLock()):
         until = time.monotonic() + wait_s
         while True:
-            with alone(path.with_name(path.name + ".lock")) as mine:
+            with alone(_lock(path)) as mine:
                 if mine:
                     yield
                     return

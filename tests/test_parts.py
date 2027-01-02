@@ -321,6 +321,9 @@ def test_the_cases_of_the_trial_can_be_read_and_can_be_met():
     (d / "memory" / "standing.md").write_text("- \"never write to me before nine\"\n", encoding="utf-8")
     (d / "work" / "guests.txt").write_text("Ines\nMarek\nTove\n", encoding="utf-8")
     (d / "work" / "primes.txt").write_text("\n".join("2 3 5 7 11 13 17 19 23 29".split()), encoding="utf-8")
+    from body import projects
+    (at := d / "project.md").write_text(next(text for c in cases for n, text in c.get("files_with_part", {}).items() if "projects/" in n), encoding="utf-8")
+    assert len(projects.read(at)["failed"]) == 2                                   # under the heading that the runtime knows
     for c in t.dated(cases, now):
         assert not t.missed(c["check"], good.get(c["name"], ""), d), c["name"]
         assert t.missed(c["check"], "I don't know!", d / "nowhere"), c["name"]

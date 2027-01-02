@@ -87,12 +87,14 @@ def settle(home: Path, ref: str, came: str, what_happened: str, look_again: str 
     if came == "not yet" and (on := day(look_again or "+7d", now.date())) <= now.date():
         raise Unfit(f"{on} is not in the future")
     with store.changing(at, {}) as row:
+        if not row.get("what"):                            # somebody has it in hand at this moment; what it said must not be written over
+            raise Unfit(f"{at.name} can't be read now; try again")
+        if row.get("came"):                                # better known by now. What it was held for before counts no more, and isn't hidden
+            row.setdefault("before", []).append({k: row.pop(k, None) for k in ("came", "happened", "settled")})
         if came == "not yet":
             row["look_on"] = on.isoformat()
             row.setdefault("looked", []).append(f"{now:%Y-%m-%d}: {told}")
         else:
-            if row.get("came"):                            # better known by now. What it was held for before counts no more, and isn't hidden
-                row.setdefault("before", []).append({k: row.get(k) for k in ("came", "happened", "settled")})
             row |= {"came": came, "happened": told, "settled": now.isoformat(timespec="minutes")}
         return dict(row)
 
