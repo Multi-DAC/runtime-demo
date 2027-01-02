@@ -211,6 +211,12 @@ def main(args: list[str], ask=input) -> int:
         print(f"{later} commits still have them" + (", this last one among them, as what was taken out" if not history else "") + ". --history rewrites those.")
     if subprocess.run([*git(home, "remote")], capture_output=True, text=True, **QUIET).stdout.strip():
         print(f"The home has a remote, which still has all of it until you push the new history over it: git -C \"{home}\" push --force --all")
+    if to := paths.ruled("AGENT_BACKUP_TO"):
+        from body.backup import NAME, SESSIONS
+        kept = [f.name for f in Path(os.path.expanduser(to)).glob("*.backup") if NAME.fullmatch(f.name) or SESSIONS.fullmatch(f.name)]
+        if kept:
+            print(f"The {len(kept)} locked copies in {to} still have it. Those called agent-… go by themselves, one a night; those called sessions-… are kept for good.\n"
+                  "Delete the ones from before today if it must be gone from there too: what is still here is copied anew in the next nights.")
     print("Out of reach from here: files that are packed or locked (a zip, a PDF, the body's own backups), snapshots of this disk, repositories of their own "
           "inside the home, other spellings, what a CLI keeps outside of this home's records, and what the messengers and the model's maker have stored.")
     return 1 if left else 0

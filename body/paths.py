@@ -37,6 +37,11 @@ def _dotenv() -> dict[str, str]:
     return {**out, **{k: v for k, v in _read(Path(os.path.expanduser(at))).items() if v and k in KEYS}} if at else out
 
 
+def look_again() -> None:
+    """A body runs for weeks, and the setup may be run beside it."""
+    _dotenv.cache_clear()
+
+
 def from_file() -> dict[str, str]:
     """What the .env and the file with the keys say."""
     return dict(_dotenv())

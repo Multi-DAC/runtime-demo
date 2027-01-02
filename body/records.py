@@ -1,0 +1,204 @@
+"""Whether everything that should be on record is, and whether there is a second copy of it.
+
+Nothing can promise that no record is ever lost. This looks each morning for what is missing, so that a loss is known of while there is
+still something to be done about it. First it does what the night could not, on a computer that is off at night: the record of the days and
+the locked copy. Then it looks at what came and went since the last time, and Operator is told of each thing once. It puts no words back by
+itself: what is missing from the daily log may have been taken out on purpose."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from . import backup, daylog, paths, sync
+from .state import State
+from .store import read_json, write_json
+
+STALE = timedelta(days=2)          # a copy that is older than this has missed a night
+WAITED = timedelta(days=3)         # a session that no copy has after so many nights
+SETTLED = timedelta(minutes=10)    # a message may be on its way into the log
+ENOUGH = 200                       # characters by which a message is known again
+FIRST_LOOK = timedelta(days=7)
+KEPT = re.compile(r"memory/(items/[^/]+\.json|\d{4}-\d\d-\d\d\.md|sessions/[^/]+\.md)")
+NOTICE = re.compile(r"\[(body|proposals?)\b")                                        # the body's own, which are not in the daily log
+LATE = re.compile(r"^\(Written \d\d:\d\d; it could not be sent until now\.\)\s*")     # body/outbox.py puts it before a reply
+CUT = "more chars not logged]"
+
+
+# ------------------------------------------------------------------ the second copy
+def copies(home: Path, now: datetime) -> dict:
+    """What there is of a second copy, for the page and for the morning. `trouble`: why there is none that would help, or ""."""
+    paths.look_again()
+    to, said, trouble = paths.ruled("AGENT_BACKUP_TO"), [], ""
+    if to:
+        folder = Path(os.path.expanduser(to))
+        last = max((datetime.strptime(m[1], "%Y%m%d-%H%M%S") for f in _names(folder) if (m := backup.NAME.fullmatch(f))), default=None)
+        if last is None:
+            trouble = f"There is no locked copy in {folder} yet; the first is due tonight (python scripts/backup.py makes one now)"
+        elif now - last > STALE:
+            trouble = f"The last locked copy in {folder} is of {last:%Y-%m-%d %H:%M}, and there should be one each night (python scripts/backup.py says what is wrong)"
+        else:
+            said.append(f"a locked copy of {last:%Y-%m-%d %H:%M} in {folder}" + (", on the same disk" if _same_disk(folder, home) else ""))
+    if at := _pushed(home):
+        said.append(f"its home as of {at:%Y-%m-%d %H:%M}, at the remote of its repository")
+    if not to and not said:
+        trouble = ("There is only one copy of the agent, on this computer's disk. If that breaks, it is gone. The setup makes a locked copy each night, "
+                   "in a folder you name (--set backup=FOLDER)")
+    elif not to:
+        said.append("the messages and the full sessions have none")
+    return {"there": "; ".join(said), "trouble": trouble}
+
+
+def copy_is_late(now: datetime) -> bool:
+    """Whether one is to be made, and last night's was not."""
+    paths.look_again()
+    to = paths.ruled("AGENT_BACKUP_TO")
+    return bool(to) and not any(now - datetime.strptime(m[1], "%Y%m%d-%H%M%S") < timedelta(days=1)
+                                for f in _names(Path(os.path.expanduser(to))) if (m := backup.NAME.fullmatch(f)))
+
+
+def _names(folder: Path) -> list[str]:
+    try:
+        return os.listdir(folder)
+    except OSError:
+        return []
+
+
+def _same_disk(a: Path, b: Path) -> bool:
+    try:
+        return a.stat().st_dev == b.stat().st_dev
+    except OSError:
+        return False
+
+
+def _pushed(home: Path) -> datetime | None:
+    """The time of the newest commit that the remote is known to have."""
+    if not (home / ".git").exists() or not sync.has_remote(home):
+        return None
+    code, out = sync._git(home, "log", "-1", "--format=%ct", "@{u}")
+    return datetime.fromtimestamp(int(out)) if code == 0 and out.strip().isdigit() else None
+
+
+# ------------------------------------------------------------------ the morning's look
+def look(home: Path, state: Path, now: datetime) -> tuple[list[tuple[str, str]], dict]:
+    """(what is missing, as (what tells it from others, the words for it); what is to be remembered once Operator has been told)."""
+    was = read_json(state / "records.json", {})
+    found, new = [], dict(was)
+    for name, piece in (("the messages", _messages), ("the days", _days), ("the memory", _memory), ("the sessions' copies", _unsealed), ("the second copy", _second)):
+        try:
+            found += piece(home, state, now, was, new)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as e:
+            found.append((f"unread {name}", f"{name} could not be looked through: {str(e)[:150]}"))
+    new["told"] = sorted({key for key, _ in found})               # what has come right is told again if it goes wrong once more
+    return [(key, words) for key, words in found if key not in was.get("told", [])], new
+
+
+def _messages(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:
+    """Each message, of either side, against the daily log of its day. The body's own notices are not written there."""
+    plain, logs, out = lambda t: " ".join(t.split()), {}, []
+
+    def logged(at: datetime, text: str) -> bool:
+        for d in (at.date(), at.date() + timedelta(days=1)):
+            if d not in logs:
+                try:
+                    logs[d] = plain((home / "memory" / f"{d}.md").read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    logs[d] = ""
+            if text in logs[d]:
+                return True
+        return False
+    for table, when, who in (("inbox", "received", "of Operator's"), ("said", "at", "of the agent's")):
+        with State(state) as db:
+            rows = [dict(r) for r in db.conn.execute(f"SELECT * FROM {table} WHERE id > ? AND {when} > ? ORDER BY id",
+                                                     (was.get(table, 0), "" if table in was else (now - FIRST_LOOK).isoformat()))]
+        lost = []
+        for r in rows:
+            at = datetime.fromisoformat(r[when])
+            if now - at < SETTLED:
+                break
+            new[table] = r["id"]
+            text = plain(daylog.as_kept(LATE.sub("", r["text"] or "")))[:ENOUGH]
+            if table == "said" and (r["file"] or NOTICE.match(text)) or not text or logged(at, text):
+                continue
+            if table == "inbox" or CUT not in logs[at.date()]:        # else it may be the end of a long one, which the log leaves out and says so
+                lost.append(at)
+        new.setdefault(table, 0)
+        if lost:
+            out.append((f"{table} {lost[0]:%m-%d %H:%M}", f"{len(lost)} message(s) {who} are not in the daily log, the first of {lost[0]:%Y-%m-%d %H:%M}. "
+                                                         "They stand whole in state/body.db, and on the page"))
+    return out
+
+
+def _days(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:
+    days = missed_days(home, now)
+    return [(f"days {days[0]}", f"the session record of {len(days)} day(s) is missing, the first of {days[0]}")] if days else []
+
+
+def missed_days(home: Path, now: datetime) -> list[date]:
+    """Yesterday's is finished tonight; these should have been."""
+    from memory_mcp import sessions
+    return [d for d in sessions.wanting(home, now) if d < now.date() - timedelta(days=1)]
+
+
+def _memory(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:
+    """What the home's repository had at the last look and the disk has no more. A memory is replaced or let fade, and a daily log only grows."""
+    if not (home / ".git").exists():
+        return []
+    code, head = sync._git(home, "rev-parse", "HEAD")
+    if code:
+        return []
+    new["commit"], since = head, was.get("commit") or head
+    if sync._git(home, "cat-file", "-e", f"{since}^{{commit}}")[0]:             # words were erased, and the history with them written anew
+        since = head
+    code, out = sync._git(home, "-c", "core.quotepath=false", "diff", "--numstat", "--no-renames", since, "--", "memory")
+    if code:
+        raise OSError(out[-150:])
+    found = []
+    for added, gone, name in (ln.split("\t", 2) for ln in out.splitlines() if ln.count("\t") >= 2):
+        if KEPT.fullmatch(name) and (wrong := _wrong_with(home / name, added, gone)):
+            found.append((name, wrong))
+    if not found:
+        return []
+    first = ", ".join(f"{n} ({w})" for n, w in found[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+    return [(f"memory {len(found)} {found[0][0]}", f"{len(found)} file(s) of its memory have lost something since the last look: {first}. "
+                                                   f"As they were: git -C \"{home}\" show {since[:10]}:{found[0][0]}")]
+
+
+def _wrong_with(f: Path, added: str, gone: str) -> str:
+    try:
+        text = f.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return "gone"
+    if not text.strip():
+        return "empty"
+    if f.suffix == ".json":
+        try:
+            return "" if isinstance(json.loads(text), dict) else "not a memory any more"
+        except ValueError:
+            return "can't be read"
+    lines = int(gone) - int(added) if added.isdigit() and gone.isdigit() and f.parent.name == "memory" else 0
+    return f"{lines} lines fewer" if lines > 0 else ""
+
+
+def _unsealed(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:
+    """Sessions that have waited for their copy while none was made. A great many are sealed over several nights, and that is no loss."""
+    if not paths.ruled("AGENT_BACKUP_TO") or not backup.sessions_too():
+        return []
+    folder, late = Path(os.path.expanduser(paths.ruled("AGENT_BACKUP_TO"))), now - WAITED
+    if any(datetime.strptime(m[1], "%Y%m%d-%H%M%S") > late for f in _names(folder) if (m := backup.SESSIONS.fullmatch(f))):
+        return []
+    old = [f for f, (_, _, changed) in backup.unsealed(folder).items() if datetime.fromtimestamp(changed / 1e9) < late]
+    return [("sessions' copies", f"{len(old)} full session record(s) are in no locked copy, and the program that made them deletes them after a while "
+                                 "(python scripts/backup.py says what is wrong)")] if old else []
+
+
+def _second(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:
+    got = copies(home, now)["trouble"]
+    return [("second copy", got)] if got else []
+
+
+def remember(state: Path, new: dict) -> None:
+    write_json(state / "records.json", new)

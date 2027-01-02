@@ -44,7 +44,7 @@ class Stop(Exception):
 
 # ------------------------------------------------------------------ asking
 NAMES = {"understood", "voice", "recall", "engine", "install", "signin", "provider", "url", "day", "newkey", "mind", "spare", "clerk",
-         "home", "agent", "operator", "channels", "programs", "webhook", "chat", "spoken", "check", "autostart", "start"}
+         "home", "agent", "operator", "channels", "programs", "webhook", "chat", "spoken", "backup", "check", "autostart", "start"}
 
 
 def unknown(given: dict[str, str]) -> str:
@@ -81,6 +81,7 @@ class Asker:
         self.given, self.auto, self.everything = dict(given or {}), auto, everything
         self.taken: list[str] = []
         self.passphrase = ""              # the page's, when this setup has made it: shown once more at the end, and kept nowhere
+        self.copies = ""                  # the locked copies', the same way
 
     def _passes(self, seldom: str, answer: str) -> bool:
         if seldom and not self.auto and not self.everything:
@@ -441,9 +442,47 @@ def the_home(ask: Asker) -> dict[str, str]:
                 print(f"NOTE  {note}")
         except GateFailed as e:
             print(f"NOTE  nothing is committed yet: {e}")
-        print("It is a git repository, so nothing the agent changes is lost. For a copy elsewhere, make a PRIVATE one and add it as origin;\n"
-              "the body pushes after every breath, and not to one that anyone can read.")
+        print("It is a git repository, so what the agent changes or deletes in it can be had back, for as long as this disk lives. To have it\n"
+              "elsewhere as well, make a PRIVATE one and add it as origin; the body pushes after every breath, and not to one that anyone can read.")
     return new
+
+
+# ------------------------------------------------------------------ the second copy
+def the_copies(ask: Asker) -> None:
+    """Saved before the first is made, and that one is made at once: a folder that can't be written to shows here, and not in the night."""
+    from body import backup, paths
+    had = paths.ruled("AGENT_BACKUP_TO")
+    print("All that the agent is lies on this computer's disk, and nowhere else. Name a folder, and each night a locked copy of everything goes into it.\n"
+          "Best is one on another disk, or one that a service of yours keeps elsewhere too (OneDrive, Dropbox, a network drive).")
+    said = ask.text("backup", "Which folder? Or none", had or "none").strip().strip("\"'")
+    if said.lower() in ("", "none", "no"):
+        if had:
+            save({"AGENT_BACKUP_TO": ""})
+        print("Then there is only this one. If the disk breaks, the agent is gone.")
+        return
+    to = Path(os.path.expanduser(said)).absolute()
+    if any(to == p or to.is_relative_to(p) for p in (paths.home().absolute(), paths.state().absolute(), RUNTIME)):
+        raise Stop("the folder for the copies has to be apart from the agent's own and from the runtime: what breaks those would break the copies")
+    phrase = os.environ.get("AGENT_BACKUP_PASSPHRASE") or paths.get("AGENT_BACKUP_PASSPHRASE")
+    if not phrase:
+        phrase = "" if ask.auto else ask.secret("AGENT_BACKUP_PASSPHRASE", "A passphrase to lock them with, of 12 characters or more, or press Enter and take one that is made up for you")
+        if not phrase:
+            phrase = ask.copies = _made_up()
+            print(f"\n    The copies' passphrase:  {phrase}\n\nWrite it down somewhere that is not this computer. Without it nobody can open them, and this computer is what may be gone.")
+    if len(phrase) < backup.SHORTEST:
+        raise Stop(f"the copies' passphrase is shorter than {backup.SHORTEST} characters")
+    save({"AGENT_BACKUP_TO": str(to), "AGENT_BACKUP_PASSPHRASE": phrase})
+    try:
+        if not to.is_dir() or not any(backup.NAME.fullmatch(f.name) for f in to.iterdir()):
+            print(f"The first: {backup.write(to, phrase)[1]}.")
+    except (backup.Trouble, OSError) as e:
+        raise Stop(f"no copy could be made in {to}: {e}") from None
+    if to.stat().st_dev == paths.home().stat().st_dev:
+        print("NOTE  That folder is on the same disk as the agent. It helps if something is deleted, and not if the disk breaks, unless a service copies it elsewhere.")
+
+
+def _made_up() -> str:
+    return "-".join("".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(5)) for _ in range(4))
 
 
 # ------------------------------------------------------------------ where the two of them talk
@@ -539,7 +578,7 @@ def the_page(ask: Asker, wait_s: int = 0) -> dict[str, str]:
     from body.channels.page import PORT, sealed
     print("It answers on this computer only, to whoever knows its passphrase. The agent's own programs run here too, so the passphrase is what\n"
           "keeps them from speaking as you: don't give it to the agent, and don't keep it in a file here.")
-    made = "-".join("".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(5)) for _ in range(4))
+    made = _made_up()
     own = "" if ask.auto else ask.secret("PAGE_PASSPHRASE", "Type one of 12 characters or more, or press Enter and take one that is made up for you")
     if own and len(own) < 12:
         raise Stop("that is shorter than 12 characters")
@@ -652,6 +691,9 @@ The safest place for it is a computer, a virtual machine or at least a user acco
                                          paths.get("VOICE_ON_EVERY_MESSAGE", "0") == "1", seldom="every reply spoken as well")
     save({"VOICE_ON_EVERY_MESSAGE": "1" if aloud else "0"})
 
+    head("If this computer breaks")
+    the_copies(ask)
+
     head("What the engine reads")
     code = subprocess.call([sys.executable, str(RUNTIME / "scripts" / "configure.py")])
     if code:
@@ -705,6 +747,10 @@ def what_next(ask: Asker, always: bool) -> list[str]:
         rows += ["                  On its first day it writes to you first. Give it a minute or two."]
     if not set(channels.chosen()) - {"page"}:
         rows += [f"On your phone     {again()} --set channels={','.join([*channels.chosen(), 'telegram'])}"]
+    if to := paths.ruled("AGENT_BACKUP_TO"):
+        rows += [f"A locked copy     each night in {to}" + (f"   with the passphrase {ask.copies}   (write it down elsewhere)" if ask.copies else "")]
+    else:
+        rows += [f"Only one copy     {again()} --set backup=FOLDER makes a locked one each night, best on another disk"]
     rows += [f"How it is         {_shown(PY)} scripts/status.py" + (f", and scripts/autostart.py off to end it" if always else "")]
     rows += [f"Bring along       {_shown(PY)} scripts/import_memory.py FILE   what ChatGPT, Claude or another agent knows of you"]
     if ask.taken:

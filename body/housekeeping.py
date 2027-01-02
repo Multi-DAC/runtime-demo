@@ -5,7 +5,7 @@ import logging
 import shutil
 import subprocess
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import engines, procs
@@ -288,6 +288,33 @@ def backup(cfg: Config) -> str:
     return nightly()
 
 
-TASKS = {"backup": backup, "daily_summary": daily_summary, "nightly_sync": nightly_sync, "prune_cap_transcripts": prune_cap_transcripts,
+def records_check(cfg: Config) -> str:
+    """Each morning: what the night missed is made up for, and Operator is told of what is not on record (body/records.py). No model involved."""
+    from . import daylog, records
+    from .channels import Channels
+    now, done = datetime.now(), []
+    for needed, what, run in ((bool(records.missed_days(cfg.home, now)), "the record of earlier days", lambda: run_script(cfg, "scripts/reindex.py")),
+                              (records.copy_is_late(now), "the locked copy", lambda: backup(cfg))):
+        if needed:
+            try:
+                run()
+                done.append(f"{what} made up for")
+            except Exception as e:  # noqa: BLE001 — what is still missing afterwards is told below, and why it is stands in the log
+                log.error("%s could not be made up for: %s", what, e)
+                done.append(f"{what} could not be made up for ({str(e)[:120]})")
+    found, new = records.look(cfg.home, cfg.state_dir, now)
+    if found:
+        text = "The morning's look at the records:\n" + "\n".join(f"- {words}" for _, words in found)
+        talk = Channels(cfg)
+        if talk:
+            ok, detail = talk.send("[body] " + text)
+            if not ok:
+                raise CameToNothing(f"what is missing from the records was not sent: {detail}")
+        daylog.append("body", text)
+    records.remember(cfg.state_dir, new)
+    return "; ".join([*done, f"{len(found)} thing(s) told" if found else "everything is on record"])
+
+
+TASKS = {"backup": backup, "records_check": records_check, "daily_summary": daily_summary, "nightly_sync": nightly_sync, "prune_cap_transcripts": prune_cap_transcripts,
          "weekly_summary": weekly_summary, "monthly_summary": monthly_summary,
          "proposals_digest": proposals_digest, "skill_mining": skill_mining}

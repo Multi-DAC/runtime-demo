@@ -44,7 +44,8 @@ The previous runtime worked, but every invocation was a fresh process that paid 
 - An item is opened whole with what stood around it. Provenance acts where it matters: a quote is checked against the inbox when it is written, and the mark of an outside source is shown wherever the item is.
 - Memory items can supersede earlier ones. Superseded items are labelled, never hidden, and an `as_of` search ignores links made after the date asked about.
 - When an item is superseded, the nearest others are shown to whoever corrects it, since they may rest on the same mistake.
-- Each night the day's transcripts are distilled into a digest, the index is rebuilt in one pass, and a prose summary is written. Weekly and monthly summaries roll those up.
+- Each night the day's transcripts are distilled into a digest, the index is rebuilt in one pass, and a prose summary is written. Weekly and monthly summaries roll those up. Days that were missed are made up for, a digest that was written before its day was over gets the rest, and one that holds more than is left of its transcripts is left alone.
+- Each morning the records are looked through for what is missing (`body/records.py`): messages against the daily log, days against the session digests, memory files against the last commit that was seen, full transcripts against the locked copies. What was missed because the computer is off at night is done then. Each finding is told once.
 - A recall battery (`scripts/recall_battery.py`) scores the index against known questions, so changes to retrieval are judged by measurement.
 
 ## Change control

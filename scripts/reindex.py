@@ -1,11 +1,10 @@
-"""Write today's and yesterday's sessions into memory/sessions/, then build the index again. The drive "reindex" does it at
-night; run it by hand after changing much in the home."""
+"""Write today's sessions into memory/sessions/, and those of every day that has been missed, then build the index again. The drive
+"reindex" does it at night; run it by hand after changing much in the home."""
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
-from datetime import date, timedelta
 from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parent.parent
@@ -15,12 +14,10 @@ from body.machine import QUIET  # noqa: E402
 
 
 def main() -> int:
-    code = 0
-    for script, *args in (["sessions.py", date.today().isoformat()], ["sessions.py", (date.today() - timedelta(days=1)).isoformat()],
-                          ["index.py", "build"]):
-        code = subprocess.run([sys.executable, str(RUNTIME / "memory_mcp" / script), *args], stdin=subprocess.DEVNULL,
-                              env={**os.environ, "PYTHONUTF8": "1"}, **QUIET).returncode
-    return code
+    """The index is built even when the sessions could not be written, and that they were not is said all the same."""
+    codes = [subprocess.run([sys.executable, str(RUNTIME / "memory_mcp" / script), *args], stdin=subprocess.DEVNULL,
+                            env={**os.environ, "PYTHONUTF8": "1"}, **QUIET).returncode for script, *args in (["sessions.py", "night"], ["index.py", "build"])]
+    return next(filter(None, codes), 0)
 
 
 if __name__ == "__main__":

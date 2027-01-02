@@ -27,6 +27,7 @@ class State:
         self.conn.executescript(
             """
             PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=FULL;        -- a message that is in stays in when the power goes; some systems' SQLite is built to do less
             CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS inbox(
                 id INTEGER PRIMARY KEY,

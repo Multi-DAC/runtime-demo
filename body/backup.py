@@ -1,5 +1,8 @@
 """The agent in one locked file: its home, the body's state, the settings and the keys. scripts/backup.py is how a person uses it.
 
+The programs' own records of its sessions are too large for that, gigabytes in some months, and the programs delete them after a while (Claude
+Code after thirty days). Each is sealed once, into a file of its night, `sessions-….backup`, and those files are never thinned out.
+
 The form: the word AGENTBK1, 16 bytes of salt, then a zip in pieces of a megabyte, each sealed with AES-256-GCM under a key that scrypt makes
 of the passphrase. A piece's number, and whether it is the last, are sealed with it, so none can be left out, moved or added. Each new file is
 read back whole before it counts."""
@@ -19,7 +22,9 @@ from . import paths
 from .machine import only_mine
 
 MAGIC, PIECE, SALT, TAG = b"AGENTBK1", 1 << 20, 16, 16
-NAME = re.compile(r"agent-\d{8}-\d{6}\.backup")
+NAME = re.compile(r"agent-(\d{8}-\d{6})\.backup")
+SESSIONS = re.compile(r"sessions-(\d{8}-\d{6})\.backup")
+A_NIGHT = 1 << 30                                                 # bytes of sessions in one night, the oldest first: messages wait while it runs
 SKIP = {"node_modules", "__pycache__", ".venv", "venv"}          # made again from what is kept
 SHORTEST = 12                                                     # characters a passphrase has to have
 
@@ -157,15 +162,22 @@ def write(to: Path, phrase: str, now: datetime | None = None) -> tuple[Path, str
     to.mkdir(parents=True, exist_ok=True)
     if to.resolve().is_relative_to(home.resolve()) or to.resolve().is_relative_to(state.resolve()):
         raise Trouble("the folder for the backups may not lie in what they are made of")
-    out, missed, count = to / f"agent-{now or datetime.now():%Y%m%d-%H%M%S}.backup", [], 0
-    tmp = out.with_name(out.name + ".part")
+    found = [*_tree(home, "home", {home / "index"}), *_tree(state, "state", {state / "housekeeping", state / "trials"}),
+             *((f, f"settings/{n}{f.name}") for n, f in zip(("", "keys-"), paths.with_keys()) if f.is_file())]
+    out = to / f"agent-{now or datetime.now():%Y%m%d-%H%M%S}.backup"
+    count, missed = _pack(out, phrase, found)
+    said = f"{out.name}: {count:,} files, {out.stat().st_size / 1e6:,.1f} MB, read back whole"
+    return out, said + (f"; NOT in it, {len(missed)} that could not be read: {', '.join([*missed.values()][:5])}" if missed else "")
+
+
+def _pack(out: Path, phrase: str, found) -> tuple[int, dict[Path, str]]:
+    """Lock these files, each under its name, into a new file. (how many are in it, those that are not and why)"""
+    missed, count, tmp = {}, 0, out.with_name(out.name + ".part")
     try:
         with tmp.open("wb") as raw:
             only_mine(tmp)
             sealer = Sealer(raw, phrase)
             with zipfile.ZipFile(sealer, "w", zipfile.ZIP_DEFLATED, compresslevel=5, strict_timestamps=False) as z:
-                found = [*_tree(home, "home", {home / "index"}), *_tree(state, "state", {state / "housekeeping", state / "trials"}),
-                         *((f, f"settings/{n}{f.name}") for n, f in zip(("", "keys-"), paths.with_keys()) if f.is_file())]
                 for f, name in found:
                     try:
                         if re.search(r"\.db-(wal|shm|journal)$", f.name):
@@ -180,7 +192,7 @@ def write(to: Path, phrase: str, now: datetime | None = None) -> tuple[Path, str
                             z.write(f, name, zipfile.ZIP_STORED if packed else None)
                         count += 1
                     except (OSError, ValueError, sqlite3.Error) as e:
-                        missed.append(f"{name} ({str(e)[:80]})")
+                        missed[f] = f"{name} ({str(e)[:80]})"
             sealer.finish()
             raw.flush()
             os.fsync(raw.fileno())
@@ -190,8 +202,64 @@ def write(to: Path, phrase: str, now: datetime | None = None) -> tuple[Path, str
         tmp.replace(out)
     finally:
         tmp.unlink(missing_ok=True)
-    said = f"{out.name}: {count:,} files, {out.stat().st_size / 1e6:,.1f} MB, read back whole"
-    return out, said + (f"; NOT in it, {len(missed)} that could not be read: {', '.join(missed[:5])}" if missed else "")
+    return count, missed
+
+
+# ------------------------------------------------------------------ the sessions
+def _records() -> dict[Path, str]:
+    """What the programs keep of this home's sessions outside of the home and the state, which the nightly file has: each with its name in the
+    backup, which says where under your own folder it belongs."""
+    from memory_mcp import sessions
+
+    from . import engines
+    home, state, mine, out = paths.home(), paths.state(), Path.home(), {}
+
+    def name(engine: str, f: Path) -> str:
+        return f"sessions/{engine}/" + (f.relative_to(mine) if f.is_relative_to(mine) else f.relative_to(f.anchor)).as_posix()
+    for n in engines.NAMES:
+        for top in engines.find(n).records(home):
+            out |= {f: name(n, f) for f, called in _tree(top, "", set()) if not called.endswith("/")}
+    out |= {f: name(e.name, f) for e, f in sessions.transcripts(home) if f not in out and not f.is_symlink()}
+    return {f: called for f, called in out.items() if not f.is_relative_to(home) and not f.is_relative_to(state)}
+
+
+def sessions_too() -> bool:
+    return paths.ruled("AGENT_BACKUP_SESSIONS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def unsealed(to: Path) -> dict[Path, tuple[str, int, int]]:
+    """Those that are in none of the files there as they are now: (its name there, its size, when it was last changed), the oldest first."""
+    from .store import read_json
+    sealed, there, out = read_json(paths.state() / "sealed.json", {}), {f.name for f in to.iterdir()} if to.is_dir() else set(), {}
+    for f, name in _records().items():
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        size, changed, where = sealed.get(str(f), (None, None, ""))
+        if (size, changed) != (st.st_size, st.st_mtime_ns) or where not in there:
+            out[f] = name, st.st_size, st.st_mtime_ns
+    return dict(sorted(out.items(), key=lambda kv: kv[1][2]))
+
+
+def seal_sessions(to: Path, phrase: str, now: datetime | None = None, most: int = A_NIGHT) -> str:
+    """One more file with what is new since the last. A session that went on since is sealed again, whole."""
+    from .store import changing
+    new, tonight, size = unsealed(to), {}, 0
+    for f, row in new.items():
+        if tonight and size + row[1] > most:
+            break
+        tonight[f], size = row, size + row[1]
+    if not tonight:
+        return "no new sessions"
+    out = to / f"sessions-{now or datetime.now():%Y%m%d-%H%M%S}.backup"
+    count, missed = _pack(out, phrase, [(f, row[0]) for f, row in tonight.items()])
+    with changing(paths.state() / "sealed.json", {}) as sealed:
+        sealed |= {str(f): [size_, changed, out.name] for f, (_, size_, changed) in tonight.items() if f not in missed}
+        for gone in [f for f in sealed if not Path(f).exists()]:            # the program has deleted it; the file there still has it
+            del sealed[gone]
+    return (f"{out.name}: {count:,} session files, {out.stat().st_size / 1e6:,.1f} MB" + (f"; {len(new) - len(tonight):,} more in the next nights" if len(new) > len(tonight) else "")
+            + (f"; NOT in it: {', '.join([*missed.values()][:5])}" if missed else ""))
 
 
 def thin(to: Path, keep: int) -> int:
@@ -238,12 +306,14 @@ def restore(src: Path, phrase: str, to: Path) -> str:
             f"  home/       the agent's home: put it where AGENT_HOME says, or let AGENT_HOME say where it is\n"
             f"  state/      the body's state: it belongs at AGENT_STATE_DIR (usually state/ in the runtime)\n"
             f"  settings/   your .env, and the file with the keys: one belongs in the runtime, the other where AGENT_KEYS_FILE says\n"
+            f"  sessions/   in a file called sessions-…: what the programs kept of its sessions, each at its path in your own folder\n"
             f"Then: python scripts/configure.py, python scripts/reindex.py, and start the body. Two bodies must not live at once on one home's channels.")
 
 
-def nightly() -> str:
+def nightly(phrase: str = "") -> str:
     """The night's, for body/housekeeping.py."""
-    to, phrase = paths.ruled("AGENT_BACKUP_TO"), paths.get("AGENT_BACKUP_PASSPHRASE")
+    paths.look_again()
+    to, phrase = paths.ruled("AGENT_BACKUP_TO"), phrase or paths.get("AGENT_BACKUP_PASSPHRASE")
     if not to:
         return "AGENT_BACKUP_TO is not set, so there is no backup"
     if len(phrase) < SHORTEST:
@@ -251,4 +321,10 @@ def nightly() -> str:
     folder = Path(os.path.expanduser(to))
     _, said = write(folder, phrase)
     gone = thin(folder, int(paths.ruled("AGENT_BACKUP_KEEP", "14")))
-    return said + (f"; {gone} old one(s) removed" if gone else "")
+    said += f"; {gone} old one(s) removed" if gone else ""
+    if not sessions_too():
+        return said
+    try:
+        return f"{said}; {seal_sessions(folder, phrase)}"
+    except (Trouble, OSError, sqlite3.Error) as e:            # the night's own file is made, and is not made again for this. body/records.py tells
+        return f"{said}; THE SESSIONS ARE NOT IN IT: {str(e)[:200]}"

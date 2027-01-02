@@ -1,7 +1,8 @@
 """One file with all that the agent is: its home, the body's state, the settings and the keys. Locked with a passphrase.
 
-    python scripts/backup.py                            writes one into AGENT_BACKUP_TO, and keeps the newest AGENT_BACKUP_KEEP (14)
-    python scripts/backup.py --to FOLDER                the same into another folder: a second disk, a folder that is synced elsewhere
+    python scripts/backup.py                            writes one into AGENT_BACKUP_TO, and keeps the newest AGENT_BACKUP_KEEP (14). What the
+                                                        programs keep of its sessions goes there too, each once, as sessions-….backup, for good
+    python scripts/backup.py --to FOLDER                the first of these into another folder: a second disk, one that is synced elsewhere
     python scripts/backup.py --check FILE               reads it all through, and says what is in it
     python scripts/backup.py --restore FILE --to FOLDER puts it all into a new folder, and says what to do next
 
@@ -20,7 +21,7 @@ RUNTIME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RUNTIME))
 
 from body import paths  # noqa: E402
-from body.backup import SHORTEST, Trouble, look, restore, thin, write  # noqa: E402
+from body.backup import SHORTEST, Trouble, look, nightly, restore, write  # noqa: E402
 
 
 def main() -> int:
@@ -50,10 +51,7 @@ def main() -> int:
         else:
             if len(phrase) < SHORTEST:
                 raise Trouble(f"a passphrase needs {SHORTEST} characters or more")
-            to = a.to or Path(os.path.expanduser(usual))
-            print(write(to, phrase)[1])
-            if not a.to:
-                thin(to, int(paths.ruled("AGENT_BACKUP_KEEP", "14")))
+            print(write(a.to, phrase)[1] if a.to else nightly(phrase))
     except (Trouble, OSError, EOFError, zipfile.BadZipFile) as e:
         print(f"That did not work: {e or type(e).__name__}")
         return 1

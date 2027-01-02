@@ -10,7 +10,7 @@ So the wall has to be yours:
 
 - Give the agent a user account of its own, without administrator rights, or a virtual machine, or a computer.
 - Don't run it where you are signed in to your bank, your employer or your mail, unless you would hand those to it.
-- Keep a backup that this account can't delete. `scripts/backup.py` writes one locked file with everything in it, each night if you name a folder; have that folder synced or copied to where this account can't reach the older versions. (`scripts/install_snapshots.ps1` keeps old versions of a whole disk on Windows.)
+- Keep a backup that this account can't delete. `scripts/backup.py` writes one locked file with everything in it, each night if you name a folder, and seals the full session records beside it; have that folder synced or copied to where this account can't reach the older versions. (`scripts/install_snapshots.ps1` keeps old versions of a whole disk on Windows.)
 
 ## Whose words count
 
@@ -66,7 +66,7 @@ The agent can make commits too, and nothing looks at those as they are made. So 
 
 ## Forgetting for good
 
-`python scripts/erase.py "the exact words"` takes them out of the home, every database in it, the names of files, the body's state, what the program keeps of this home's sessions, and the search index, and with `--history` out of every commit. A file that is neither text nor a database is left whole and named, for you to decide. It can't reach what is packed or locked, nor what has left the computer: a remote that the home was pushed to, backups, and the companies whose services carried the messages. It names those at the end.
+`python scripts/erase.py "the exact words"` takes them out of the home, every database in it, the names of files, the body's state, what the program keeps of this home's sessions, and the search index, and with `--history` out of every commit. A file that is neither text nor a database is left whole and named, for you to decide. It can't reach what is packed or locked, nor what has left the computer: a remote that the home was pushed to, backups, and the companies whose services carried the messages. It names those at the end. Of the locked copies, those called `agent-…` are replaced one a night, and after two weeks none has the words any more; those called `sessions-…` are never thinned out. If the words must be gone from there too, delete the ones from before: what is still on this computer is sealed anew, without them.
 
 ## Adding to it
 

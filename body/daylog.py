@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import paths
 from .secrets import redacted
+from .store import on_disk
 
 CAP = 6000
 TRIES, PAUSE_S = 6, 0.1
@@ -30,9 +31,14 @@ def said(text: str) -> str:
     return re.sub(r"\n(\s*)(?=\*\*\d{1,2}:\d{2})", r"\n\1> ", text)
 
 
+def as_kept(text: str) -> str:
+    """Somebody's words as they stand in the log, but for their length."""
+    return said(redacted((text or "").strip()))      # this file is committed, and pushed
+
+
 def append(speaker: str, text: str, when: datetime | None = None) -> Path:
     when = when or datetime.now()
-    text = said(redacted((text or "").strip()))      # this file is committed, and pushed
+    text = as_kept(text)
     if len(text) > CAP:
         text = text[:CAP] + f" … [{len(text) - CAP} more chars not logged]"
     path = _home() / "memory" / f"{when.date().isoformat()}.md"
@@ -42,6 +48,7 @@ def append(speaker: str, text: str, when: datetime | None = None) -> Path:
             new = not path.exists()
             with path.open("a", encoding="utf-8") as fh:
                 fh.write((f"# {when.date().isoformat()}\n" if new else "") + f"\n**{when.strftime('%H:%M:%S')}** — {speaker}: {text}\n")
+                on_disk(fh)
             return path
         except PermissionError:            # another program has it open
             if n == TRIES - 1:

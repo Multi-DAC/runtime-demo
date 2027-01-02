@@ -124,6 +124,33 @@ def test_the_whole_way_without_a_mind():
         assert paths.from_file() == got and (d / "home" / "AGENTS.md").read_text(encoding="utf-8") == "mine\n"
 
 
+def test_the_first_locked_copy_is_made_at_once_and_opens_with_what_was_shown():
+    from body import backup
+    with _machine() as (d, said), mock.patch.object(S.getpass, "getpass", lambda q: ""):
+        home, safe = d / "home", d / "safe"
+        S.save(S.the_home(S.Asker({"home": str(home), "agent": "Robin", "operator": "Sam"}, auto=True)))
+        for bad in (home, home / "x", S.RUNTIME / "copies"):
+            assert "apart" in _stops(S.the_copies, S.Asker({"backup": str(bad)}, auto=True)), bad
+        S.the_copies(S.Asker(auto=True))
+        assert "only this one" in said.getvalue() and not paths.from_file().get("AGENT_BACKUP_TO")
+        ask = S.Asker()
+        with _typing(f'"{safe}"'):
+            S.the_copies(ask)
+        [first] = safe.iterdir()
+        assert backup.look(first, ask.copies) > 2 and ask.copies in said.getvalue() and "same disk" in said.getvalue()
+        env = (d / ".env").read_text(encoding="utf-8")
+        assert ask.copies not in env and paths.from_file()["AGENT_BACKUP_TO"] == str(safe) and paths.from_file()["AGENT_BACKUP_PASSPHRASE"] == ask.copies
+        assert any(ask.copies in row and str(safe) in row for row in S.what_next(ask, False))
+        again = S.Asker()                                              # once more: the same passphrase, or the older copies could not be opened
+        with _typing(""):
+            S.the_copies(again)
+        assert not again.copies and len(list(safe.iterdir())) == 1 and paths.from_file()["AGENT_BACKUP_PASSPHRASE"] == ask.copies
+        (d / "a file").write_text("x", encoding="utf-8")
+        assert "no copy could be made" in _stops(S.the_copies, S.Asker({"backup": str(d / "a file")}, auto=True))
+        S.the_copies(S.Asker({"backup": "none"}, auto=True))
+        assert not paths.from_file().get("AGENT_BACKUP_TO")
+
+
 def test_nothing_happens_without_a_yes():
     with _machine() as (d, _):
         assert _stops(S.steps, S.Asker(auto=True)) == "nothing was changed"
