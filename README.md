@@ -129,7 +129,7 @@ More in [DESIGN.md](DESIGN.md).
 <tr><td width="27%"><b>6,896 runs on 117 of 118 days</b></td><td>The first agent on this design, across five Claude models, since September 2026. A second has run on Gemini since November. Both run their own version of the design, not this repository.</td></tr>
 <tr><td width="27%"><b>1 session a day</b></td><td>Down from 35 to 79 cold starts, each reloading 25,000 to 35,000 tokens.</td></tr>
 <tr><td width="27%"><b>43 of 45 kept</b></td><td>Rules, memories, skills and promises that survived a switch from Opus 5.6 to Haiku 5.5.</td></tr>
-<tr><td width="27%"><b>668 tests on 3 systems</b></td><td>No model and no network needed.</td></tr>
+<tr><td width="27%"><b>676 tests on 3 systems</b></td><td>No model and no network needed.</td></tr>
 </table>
 
 <picture>

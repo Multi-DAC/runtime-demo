@@ -9,9 +9,15 @@ from pathlib import Path
 
 
 SHORT_QUOTE, LONG_SENTENCE = 10, 400
+_QUOTES = str.maketrans("’‘“”„«»", "''\"\"\"\"\"")
 
 
-def _sentence(text: str, a: int, b: int) -> str:
+def straight(text: str) -> str:
+    """With one kind of quotation marks: a phone writes others than a model. Each sign stays where it was."""
+    return text.translate(_QUOTES)
+
+
+def sentence(text: str, a: int, b: int) -> str:
     """What stands between `a` and `b`, with the whole sentence around it: without it, "delete the backups" can come from "don't delete the backups". Of a very long
     one, as somebody dictates it, as much as there is room for, and in any case what was quoted."""
     begin = max((m.end() for m in re.finditer(r"[.!?…]\s+", text[:a])), default=0)
@@ -96,8 +102,7 @@ class State:
         """The last message in which Operator wrote these very words themselves, with the sentence they stand in: not what they forwarded, nor what
         came with the key for programs. Line breaks and capitals don't matter. Parts of words don't count, nor does a word or two out of a
         longer message: "ok" stands in many, and means something else in each."""
-        plain = lambda t: " ".join(str(t).replace("’", "'").split())
-        if not (want := plain(words)):
+        if not (want := straight(" ".join(str(words).split()))):
             return None
         there = re.compile(rf"(?<!\w){re.escape(want)}(?!\w)", re.I)
         for r in self.conn.execute("SELECT id, received, channel, meta FROM inbox ORDER BY id DESC"):
@@ -105,8 +110,8 @@ class State:
                 own = json.loads(r["meta"] or "{}").get("own") or ""
             except ValueError:
                 continue
-            if (m := there.search(own := plain(own))) and (len(want) >= SHORT_QUOTE or len(own) <= len(want) + 2):
-                return {"number": r["id"], "at": r["received"], "channel": r["channel"], "words": _sentence(own, *m.span())}
+            if (m := there.search(straight(own := " ".join(str(own).split())))) and (len(want) >= SHORT_QUOTE or len(own) <= len(want) + 2):
+                return {"number": r["id"], "at": r["received"], "channel": r["channel"], "words": sentence(own, *m.span())}
         return None
 
     def unanswered(self) -> list[sqlite3.Row]:

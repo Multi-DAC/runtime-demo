@@ -466,3 +466,165 @@ def test_no_key_leaves_with_an_export_wherever_it_stands():
         with zipfile.ZipFile(to, "a") as z:
             z.writestr("home/memory/items/itm_999999.json", "{}")
         assert any("added later" in w for w in export.check(to))
+
+
+def test_what_may_be_a_key_is_named_and_none_is_cut_in_two():
+    export = _script("export")
+    with _home() as (d, _ix, _server):
+        h, state, to = d / "home", d / "state", d / "out.zip"
+        old, perhaps = "sk-" + "a1B2c3D4" * 6, "gh" + "p_" + "q9" * 12
+        _said(state, datetime(2026, 12, 1, 9, 0), f"the key is {old}")
+        _said(state, datetime(2026, 12, 1, 9, 5), f"and this one? {perhaps}")
+        line = b"x " * 499_980
+        (h / "work").mkdir()
+        (h / "work" / "one-line.txt").write_bytes(line + old.encode() + b" " + b"y " * 700_000 + perhaps.encode())          # the first piece would end within the key
+        got = export.write(to, h, state)
+        with zipfile.ZipFile(to) as z:
+            assert old not in z.read(export.MESSAGES).decode("utf-8") and old.encode() not in z.read("home/work/one-line.txt")
+        left = "\n".join(got["left"])
+        assert "1 may hold a key (2026-12-01T09:05: github token); look before" in left and "one-line.txt: api key, blacked out" in left and "one-line.txt: it may hold a github token" in left, left
+
+
+# ------------------------------------------------------------------ what a third reader found
+def test_every_call_that_is_sent_twice_gives_the_same_record():
+    from body import lasting, outcomes, projects
+    with _home() as (d, _ix, server):
+        h = d / "home"
+        twice = lambda f, *a, **k: [_ref(f(*a, **k)) for _ in (1, 2)]                       # noqa: E731
+        server.project_note("kiln", "goal", "Bowls without cracks")
+        a, b = twice(server.project_note, "kiln", "failed", "Half the speed cracked three of eight")
+        assert a == b and len(projects.read(h / projects.FOLDER / "kiln.md")["failed"]) == 1
+        first = _ref(server.project_note("kiln", "decided", "Fire with wood", "Operator"))
+        a, b = twice(server.project_note, "kiln", "decided", "Fire with gas", "Operator", settles=first)
+        got = projects.read(h / projects.FOLDER / "kiln.md")["decided"]
+        assert a == b and [e["by"] and e["by"]["ref"] for e in got] == [a, None]
+        other = _ref(server.project_note("kiln", "decided", "Buy the gas in Mill Street", "Operator"))
+        assert f"settles {other}" in server.project_note("kiln", "decided", "Fire with gas", "Operator", settles=other).lower()          # and with more to settle it still does that
+        for _ in (1, 2):
+            assert "is closed" in server.project_note("kiln", "closed", "Eight of eight came out whole")
+        old = _remember(server, "The key lies under the mat.")
+        a, b = (_ref(server.remember("The key hangs in the hall.", "Operator", "told", supersedes=old, because="changed: new hook")) for _ in (1, 2))
+        assert a == b and "was corrected already" in server.remember("The key is at the neighbour's.", "Operator", "told", supersedes=old, because="changed: moved")
+        a, b = twice(server.promise, "Send the plan to the carpenter.", by="2099-01-05")
+        assert a == b and _ref(server.promise("Send the plan to the carpenter.", to="Ines", by="2099-01-05")) != a
+        assert "on record already" in server.promise("Send the plan to the carpenter.", by="2099-02-05")                                # another day is no second call
+        for _ in (1, 2):
+            server.settle(a, "not yet", "the plan isn't drawn", look_again="2099-01-02")
+        assert len(lasting.read(h / outcomes.PROMISED.folder / f"{a}.json")["looked"]) == 1
+        for _ in (1, 2):
+            server.settle(a, "kept", "sent by mail")
+        row = lasting.read(h / outcomes.PROMISED.folder / f"{a}.json")
+        assert row["came"] == "kept" and "before" not in row
+        green = _remember(server, "The mat is green.")
+        for _ in (1, 2):
+            server.settle(green, "holds", "I looked")
+        assert "reviewed_before" not in lasting.read(h / "memory" / "items" / f"{green}.json")
+
+
+def test_what_was_sent_as_a_message_or_within_one_second_is_found_and_shown_as_a_whole_sentence():
+    from body import overlooked
+    with _home() as (d, _ix, _server):
+        h, state, day = d / "home", d / "state", date.today() - timedelta(days=1)
+        at = datetime.combine(day, datetime.min.time()) + timedelta(hours=9)
+        said = ["Please don't delete the backups on Sunday. Thanks!", "Always write “Kiln” with a capital."]
+        _log(h, day, *(("09:00:00", "Operator", t) for t in said), ("09:01:00", "Agent (message)", "Good morning! I'll send the plan to the carpenter by Friday."),
+             ("09:02:00", "Agent (proposal)", "7: I'll make the log shorter."))
+        for t in said:
+            _said(state, at, t)
+        new = overlooked.take(h, state, day, "RULE | 09:00:00 | delete the backups on Sunday\nRULE | 09:00:00 | Always write \"Kiln\" with a capital.\n"
+                              "PROMISE | 09:01:00 | I'll send the plan to the carpenter by Friday.\nPROMISE | 09:02:00 | I'll make the log shorter.", datetime.now())
+        assert [r["words"] for r in new] == ["Please don't delete the backups on Sunday.", "Always write “Kiln” with a capital.", "I'll send the plan to the carpenter by Friday."], new
+        assert not overlooked.take(h, state, day, 'RULE | 09:00:00 | Always write “Kiln” with a capital.', datetime.now())
+
+
+def test_the_pointer_says_what_stands_now_since_when_and_whether_it_was_let_go():
+    with _home() as (d, ix, server):
+        h, ago = d / "home", lambda n: date.today() - timedelta(days=n)                       # noqa: E731
+        _log(h, ago(90), ("09:00:00", "Operator", "The harbor office closes at four on Fridays, they told me."), ("09:10:00", "Agent", "I'll send the plan to the carpenter in the village."))
+        items = h / "memory" / "items"
+        items.mkdir(parents=True, exist_ok=True)
+        put = lambda ref, text, day, **k: (items / f"{ref}.json").write_text(json.dumps(          # noqa: E731
+            {"id": ref, "type": "fact", "content": text, "learned_from": "Operator", "supersedes": [], **({"created": f"{day}T10:00:00"} if day else {}), **k}), encoding="utf-8")
+        put("itm_aaaa01", "The harbor office closes at four on Fridays.", ago(100))
+        put("itm_aaaa02", "The harbor office closes at five on Fridays.", ago(60), supersedes=["itm_aaaa01"])
+        put("itm_aaaa03", "The harbor office closes at noon on Fridays.", ago(20), supersedes=["itm_aaaa02"])
+        ix.build()
+        found = server.search_memory("harbor office closes Fridays")
+        assert f"Since then, on {ago(20)}: itm_aaaa03 The harbor office closes at noon on Fridays." in found and f"on {ago(60)}: itm_aaaa03" not in found, found
+        assert f"Since then, on {ago(60)}: itm_aaaa02" in server.search_memory("harbor office closes Fridays", as_of=str(ago(30)))
+        server.forget("itm_aaaa03", "the office is gone")
+        assert f"closes at noon on Fridays. (and this was let go on {date.today()})" in server.search_memory("harbor office closes Fridays")
+        assert "let go on" not in server.search_memory("harbor office closes Fridays", as_of=str(ago(10)))
+        p = _ref(server.promise("Send the plan to the carpenter in the village."))
+        f = h / "memory" / "promises" / f"{p}.json"
+        f.write_text(json.dumps(json.loads(f.read_text(encoding="utf-8")) | {"at": f"{ago(90)}T09:00", "came": "kept", "happened": "It went out by mail", "settled": f"{ago(80)}T09:00"}), encoding="utf-8")
+        ix.build()
+        found = server.search_memory("send the plan to the carpenter")
+        assert "#came Promise kept: Send the plan" in found and "It went out by mail" in found, found
+        put("itm_aaaa04", "The harbor office has moved to the lighthouse.", None, supersedes=["itm_aaaa03"])               # by hand, and nobody knows when
+        ix.build()
+        assert "on None" not in server.search_memory("harbor office closes Fridays")
+
+
+def test_a_not_and_words_that_begin_alike_are_noticed_and_so_is_the_old_store():
+    from memory_mcp import newer
+    told = newer.says_the_old
+    assert told("There is a key under the mat, in case you come early.", "There is a key under the mat.", "There is no key under the mat.")
+    assert not told("There is no key under the mat.", "There is a key under the mat.", "There is no key under the mat.")
+    assert told("The bakery closes at seven.", "The bakery closes at seven.", "The bakery closes at seventeen.") and not told("The bakery closes at seventeen.", "The bakery closes at seven.", "The bakery closes at seventeen.")
+    with _home() as (d, ix, server):
+        f = d / "home" / "memory" / "store_export" / "memory.jsonl"
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps({"memory_id": "m-17", "content": "The spare key lies at the baker's.", "valid_from": "2026-01-05T10:00:00", "partition": "facts"}) + "\n", encoding="utf-8")
+        _log(d / "home", date.today() - timedelta(days=30), ("09:00:00", "Agent", "The spare key lies at the baker's, as you said."))
+        ix.build()
+        new = _remember(server, "The spare key lies in the green box.", supersedes="m-17", because="changed: the baker moved")
+        found = server.search_memory("spare key lies at the baker's")
+        assert f"⟶ superseded by {new}" in found and f"Since then, on {date.today()}: {new} The spare key lies in the green box." in found, found
+
+
+def test_a_memory_that_operator_erased_is_no_loss_and_each_loss_is_told_once():
+    from body.channels.page import Page
+    with _life() as (d, _):
+        from memory_mcp import index
+        home = d / "home"
+        a, b, c = (index.remember(f"The {w} stands in the garden.") for w in ("lamp", "ladder", "table"))
+        _commit(home)
+        assert not [w for w in _told(d) if "memory" in w]
+        page = Page.__new__(Page)
+        page.state_dir, page.name = d / "state", "page"
+        assert "erased" in page.mend("erase", a, "")
+        (home / "memory" / "items" / f"{b}.json").unlink()
+        [words] = [w for w in _told(d) if "memory" in w]
+        assert f"{b}.json (gone)" in words and a not in words and "1 file(s)" in words, words
+        (home / "memory" / "items" / f"{c}.json").unlink()
+        [words] = [w for w in _told(d) if "memory" in w]
+        assert f"{c}.json (gone)" in words and b not in words, words
+        _commit(home, "without them")
+        assert not [w for w in _told(d) if "memory" in w]
+
+
+def test_a_lost_reply_is_told_of_though_another_of_that_day_was_too_long_for_the_log():
+    with _life() as (d, _):
+        at = datetime.now() - timedelta(hours=2)
+        long = "\n\n".join(f"paragraph {n} " + "words " * 60 for n in range(30))
+        daylog.append("Agent", long, at)
+        with State(d / "state") as db:
+            for n, text in enumerate((long[:4000], long[4000:8000], long[8000:], "This one never got into the log.")):
+                db.said("page", text)
+                db.conn.execute("UPDATE said SET at = ? WHERE text = ?", ((at + timedelta(seconds=n) if n < 3 else at + timedelta(minutes=30)).isoformat(), text))
+            db.conn.commit()
+        [words] = _told(d)
+        assert "1 message(s) of the agent's" in words, words
+
+
+def test_the_page_shows_what_stands_now_beside_an_old_entry():
+    from body.channels.page import Page
+    with _home() as (d, ix, server):
+        _log(d / "home", date.today() - timedelta(days=20), ("09:00:00", "Operator", "The bakery on Mill Street closes at six."))
+        old = _remember(server, "The bakery on Mill Street closes at six.")
+        new = _remember(server, "The bakery on Mill Street closes at four.", supersedes=old, because="changed: new owners")
+        ix.build()
+        page = Page.__new__(Page)
+        page.finder = mock.Mock(search=ix.search)
+        assert any(r["since"] == f"Since then, on {date.today()}: {new} The bakery on Mill Street closes at four." for r in page.memories("bakery Mill Street closes"))

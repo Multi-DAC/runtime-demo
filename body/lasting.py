@@ -71,7 +71,10 @@ def reviews(row: dict) -> list[dict]:
 
 
 def review(row: dict, why: str, now: datetime) -> None:
-    if had := reviews(row):
+    had = reviews(row)
+    if had and had[-1].get("why") == why and str(had[-1]["at"]) > (now - AGAIN).isoformat():             # the same call once more
+        return
+    if had:
         row["reviewed_before"] = had
     row["reviewed"] = {"at": now.isoformat(timespec="seconds"), "why": why}
 

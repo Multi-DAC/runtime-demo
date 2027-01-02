@@ -203,7 +203,7 @@ def test_a_message_that_is_not_in_the_log_is_told_of_once():
             daylog.append(who, text, ago(30))
         _wrote(d, "Did the **backup**\nfinish?", at=ago(30).isoformat())
         with State(d / "state") as db:
-            for text in ("It did.\r\nAt noon.", long[:4000], long[-3000:], "One more thing", "[runtime] Nothing starts by itself.", "[body] As it was called before.", "[proposal 7] A change", "[proposals] Waiting on you: 1",
+            for text in ("It did.\r\nAt noon.", long[:4000], long[4000:8000], long[8000:], "One more thing", "[runtime] Nothing starts by itself.", "[body] As it was called before.", "[proposal 7] A change", "[proposals] Waiting on you: 1",
                          "(Written 12:10; it could not be sent until now.)\n\nIt did.\r\nAt noon."):
                 db.said("page", text)
             db.said("page", "a caption", "photo.png")
@@ -309,7 +309,7 @@ def test_a_further_day_without_a_record_is_told_of_as_well():
         assert "1 day(s) is missing" in "".join(_told(d))
         assert not [w for w in _told(d) if "day(s)" in w]
         days.append(date(2026, 12, 3))
-        assert "2 day(s) is missing" in "".join(_told(d))
+        assert "1 day(s) is missing, the first of 2026-12-03" in "".join(_told(d))
 
 
 def test_erased_words_are_not_missed():

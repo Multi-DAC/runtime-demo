@@ -168,7 +168,7 @@ Memories, outcomes and promises that are `derived_from` something which has chan
   "words": "I'll send the plan to the carpenter by Friday.", "found": "2026-12-15T23:21"}]
 ```
 
-A session that breaks off can't write down what was settled in it. The background job that sums up a day therefore also names promises, decisions, rules, corrections and failures that stand only in the log. The runtime keeps one only if the words are in that entry, and yours only if you wrote them yourself. The agent sees the words for two weeks, writes the record itself, and answers with `settle`: `recorded` or `not needed`. An answered one never comes back.
+A session that breaks off can't write down what was settled in it. The background job that sums up a day therefore also names promises, decisions, rules, corrections and failures that stand only in the log. The runtime keeps one only if the words are in that entry, and yours only if you wrote them yourself. It keeps the whole sentence, so that "don't delete the backups" can't come back as "delete the backups". The agent sees it for two weeks, writes the record itself, and answers with `settle`: `recorded` or `not needed`. An answered one never comes back.
 
 ## Rules
 

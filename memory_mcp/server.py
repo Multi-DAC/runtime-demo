@@ -104,7 +104,7 @@ def _result_line(r: dict, then: str = "") -> str:
     when = f"{r['date'] or '????-??-??'} {r['time'] or ''}".strip() + (" (without a date: as it stands now, not then)" if then and not r["date"] else "")
     tag = ""
     if r.get("superseded_by"):
-        tag = (f" ⟶ {'superseded' if r['source'] == 'item' else 'settled'} by {r['superseded_by']}" + (f" on {r['superseded_at']}" if r.get("superseded_at") else "")
+        tag = (f" ⟶ {'settled' if r['source'] == 'record' else 'superseded'} by {r['superseded_by']}" + (f" on {r['superseded_at']}" if r.get("superseded_at") else "")
                + (f" ({r['superseded_why'][:200]})" if r.get("superseded_why") else ""))
     if r.get("faded_since"):
         tag += f" (let go since, on {str(r['faded_since'])[:10]})"
@@ -179,6 +179,8 @@ def remember(text: str, learned_from: str, basis: str, kind: str = "note", keywo
         correction, ties = _correction(olds, because), lasting.links(links, home)
     except lasting.Unfit as e:
         return f"Nothing was written: {e}."
+    if same := index.twin(text, olds):
+        return f"It is on record already, as {same} (memory/items/{same}.json), superseding {', '.join(olds)}."
     for old, news in index.standing_after(olds).items():
         if left := [n for n in news if n not in olds and n not in ties.get("contradicts", [])]:
             rows = "; ".join(f"{n}: \"{lasting.says(home, n, 200)}\"" for n in left)

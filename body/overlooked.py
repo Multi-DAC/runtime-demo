@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import lasting, outcomes, projects, standing
 from .lasting import Unfit
+from .state import State, sentence, straight
 from .store import changing, read_json
 
 FILE = Path("memory") / "overlooked.json"
@@ -42,7 +43,8 @@ KIND | HH:MM:SS | the words
 The time is that of the log entry. The words are one sentence of that entry, copied exactly as it stands. If nothing is missing, as on most days, reply only: none"""
 
 _LINE = re.compile(rf"^\W*({'|'.join(KINDS)})\W*\|\s*(\d\d:\d\d:\d\d)\s*\|\s*(.+?)\s*$", re.M)
-plain = lambda t: " ".join(str(t).replace("’", "'").replace("“", '"').replace("”", '"').split())
+SPOKE = {"Operator": "Operator", **dict.fromkeys(("Agent", "Agent (message)", "Agent (voice)"), "Agent")}          # as the log names them; what a tool notes there is nobody's word
+plain = lambda t: straight(" ".join(str(t).split()))
 
 
 def _all(home: Path) -> list[dict]:
@@ -83,26 +85,32 @@ def question(home: Path, day: date) -> str:
 def take(home: Path, state: Path, day: date, answer: str, now: datetime) -> list[dict]:
     """Keep what the clerk named and the log bears out. Returns what is new."""
     from .boot import _log_entries
-    from .state import State
-    said = {f"{at:%H:%M:%S}": (who, plain(text)) for at, who, text in _log_entries(home / "memory" / f"{day}.md", day) if who in ("Operator", "Agent")}
+    said: dict[str, list[tuple[str, str]]] = {}                # several may have come within one second
+    for at, who, text in _log_entries(home / "memory" / f"{day}.md", day):
+        if who in SPOKE:
+            said.setdefault(f"{at:%H:%M:%S}", []).append((SPOKE[who], " ".join(text.split())))
     fit = []
     for kind, at, words in _LINE.findall(answer):
-        words = plain(words).strip('"')[:MOST]
-        who, text = said.get(at, ("", ""))
-        if len(words) < LEAST or words.lower() not in text.lower() or kind == "PROMISE" and who != "Agent" or kind in ("RULE", "CORRECTION") and who != "Operator":
+        words, may = plain(words).strip('"')[:MOST], {"PROMISE": ("Agent",), "RULE": ("Operator",), "CORRECTION": ("Operator",)}.get(kind, ("Agent", "Operator"))
+        found = next(((who, text, m) for who, text in said.get(at, []) if who in may and (m := re.search(re.escape(words), straight(text), re.I))), None) if len(words) >= LEAST else None
+        if not found:
             continue
+        who, text, m = found
+        words = sentence(text, *m.span())                     # the whole of it: "delete the backups" may stand in "don't delete the backups"
         if who == "Operator":                                # what they passed on from somebody else stands in the log as well
             with State(state) as db:
-                if not db.wrote(words):
-                    continue
+                own = db.wrote(words) or db.wrote(m[0])
+            if not own:
+                continue
+            words = own["words"]
         fit.append({"day": day.isoformat(), "time": at, "who": who, "kind": kind.lower(), "words": words})
     new = []
     if fit:
         with changing(home / FILE, []) as rows:
             had = {plain(r.get("words")).lower() for r in rows if isinstance(r, dict)}
             for r in fit[:A_DAY]:
-                if r["words"].lower() not in had:
-                    had.add(r["words"].lower())
+                if (key := plain(r["words"]).lower()) not in had:
+                    had.add(key)
                     ref = lasting.name("ovl", f"{r['day']}{r['time']}{r['words']}", lambda n: any(x.get("id") == n for x in rows if isinstance(x, dict)))
                     new.append({"id": ref, **r, "found": now.isoformat(timespec="minutes")})
             rows += new

@@ -278,7 +278,8 @@ class Page(Channel):
         for r in found:
             it = index.item(r["ref"]) if r["source"] == "item" else {}
             rows.append({"ref": r["ref"], "at": f"{r['date'] or ''} {(r['time'] or '')[:5]}".strip(), "kind": r["kind"], "own": bool(it),
-                         "text": it.get("content") or r.get("snip") or r.get("text") or "", "origin": index.origin(it), "later": r.get("superseded_by") or ""})
+                         "text": it.get("content") or r.get("snip") or r.get("text") or "", "origin": index.origin(it), "later": r.get("superseded_by") or "",
+                         "since": " ".join(index.since(r).split())})
         return rows
 
     def mend(self, what: str, ref: str, text: str) -> str:
@@ -297,6 +298,8 @@ class Page(Channel):
             index.forget(ref, "by Operator, on the page")
             done = f"{ref} fades"
         elif what == "erase":
+            with State(self.state_dir) as db:                 # first: else the morning's look would take it for a loss, and say how to bring it back
+                db.set("erased", json.dumps([*json.loads(db.get("erased") or "[]"), ref]))
             index.erase(ref)
             done = f"{ref} erased"
         else:

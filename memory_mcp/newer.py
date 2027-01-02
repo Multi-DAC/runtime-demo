@@ -24,9 +24,9 @@ _BRACKETS = re.compile(r"\n\[(?:Operator's words|keywords|feeling): [^\n]*|^(?:P
 
 
 @lru_cache(maxsize=4096)
-def words(text: str) -> frozenset[str]:
+def words(text: str, most: int = 5) -> frozenset[str]:
     """Those that say something, by their beginnings: closes and closed are one, and so are fire and fired."""
-    return frozenset(w if any(c.isdigit() for c in w) else w[:5] for w in _WORD.findall(text.lower()) if len(w) > 2 or any(c.isdigit() for c in w))
+    return frozenset(w if any(c.isdigit() for c in w) else w[:most] for w in _WORD.findall(text.lower()) if len(w) > 2 or w in NOT or any(c.isdigit() for c in w))
 
 
 def _much(some: frozenset[str]) -> float:
@@ -34,9 +34,9 @@ def _much(some: frozenset[str]) -> float:
     return sum(1.0 if len(w) > 3 or any(c.isdigit() for c in w) else 0.5 for w in some)
 
 
-def _pieces(text: str) -> list[frozenset[str]]:
+def _pieces(text: str, most: int) -> list[frozenset[str]]:
     """Each sentence, and each with the next: a fact is seldom said over more."""
-    each = [words(s) for s in _SENTENCE.split(text[:4000]) if s.strip()]
+    each = [words(s, most) for s in _SENTENCE.split(text[:4000]) if s.strip()]
     return each + [a | b for a, b in zip(each, each[1:])]
 
 
@@ -51,36 +51,39 @@ def _says(piece: frozenset[str], old: frozenset[str], new: frozenset[str]) -> bo
 
 def says_the_old(text: str, old: str, new: str) -> bool:
     """Whether a text says what `old` says, and not what came to stand in its place."""
-    a, b = words(_BRACKETS.sub("", old)), words(_BRACKETS.sub("", new))
-    return a != b and any(_says(p, a, b) for p in _pieces(text))
+    old, new = _BRACKETS.sub("", old), _BRACKETS.sub("", new)
+    most = next((n for n in (5, 99) if words(old, n) != words(new, n)), 0)                  # seven and seventeen begin alike: then it goes by the whole words
+    return bool(most) and any(_says(p, words(old, most), words(new, most)) for p in _pieces(text, most))
 
 
 def corrections(conn: sqlite3.Connection, until: str = "") -> list[dict]:
-    """Every record that another has taken the place of, with what each of the two says: {old, new, at, was, now}. `until`: as it was at that moment."""
+    """Every record that another has taken the place of, with what each of the two says: {old, new, at, was, now}. `until`: as it was at that moment. One of which
+    nobody knows when it was written is left out: it can't be said of any entry that it came before."""
     return [dict(r) for r in conn.execute(
         "SELECT s.old_ref old, s.new_ref new, COALESCE(s.at, n.date) at, o.text was, n.text now FROM supersessions s "
-        "JOIN docs o ON o.ref = s.old_ref AND o.source IN ('item','record') AND o.kind NOT LIKE '%expansion' "
-        "JOIN docs n ON n.ref = s.new_ref AND n.source IN ('item','record') AND n.kind NOT LIKE '%expansion' WHERE ? = '' OR s.at IS NULL OR s.at <= ?", (until, until))]
+        "JOIN docs o ON o.ref = s.old_ref AND o.source IN ('item','record','store') AND o.kind NOT LIKE '%expansion' "
+        "JOIN docs n ON n.ref = s.new_ref AND n.source IN ('item','record') AND n.kind NOT LIKE '%expansion' "
+        "WHERE COALESCE(s.at, n.date, '') <> '' AND (? = '' OR COALESCE(s.at, n.date) <= ?)", (until, until))]
 
 
 def mark(results: list[dict], conn: sqlite3.Connection, until: str = "") -> None:
-    """Give each entry of a log among these that says an older thing `since`: [(the day, the record that stands now)]."""
-    logs = [r for r in results if r["source"] not in RECORDS and r.get("date")]
+    """Give each entry of a log among these that says an older thing `since`: [(the day, the record that stands now, what it says, since when that one is let go or "")]."""
+    logs = [r for r in results if r["source"] not in RECORDS and r.get("date") and not r.get("superseded_by")]
     if not logs or not (pairs := corrections(conn, until)):
         return
-    after: dict[str, str] = {}
-    for p in sorted(pairs, key=lambda p: str(p["at"])):
-        after[p["old"]] = p["new"]
+    pairs.sort(key=lambda p: str(p["at"]))
+    after = {p["old"]: p for p in pairs}
     for r in logs:
         row = conn.execute("SELECT text FROM docs WHERE id=?", (r["id"],)).fetchone()
         text, found = row["text"] if row else "", {}
         its = words(text[:4000])
         for p in pairs:
             if str(p["at"])[:10] > r["date"] and len(its & words(_BRACKETS.sub("", p["was"]))) > 1 and says_the_old(text, p["was"], p["now"]):       # of the same day: most likely the talk in which it was put right
-                last, seen = p["new"], {p["old"]}
-                while last in after and last not in seen and len(seen) < CHAIN:
-                    seen.add(last)
-                    last = after[last]
-                found[last] = str(p["at"])[:10]
+                last, seen = p, {p["old"]}
+                while last["new"] in after and last["new"] not in seen and len(seen) < CHAIN:
+                    seen.add(last["new"])
+                    last = after[last["new"]]
+                found[last["new"]] = last
         if found:
-            r["since"] = sorted(((day, ref) for ref, day in found.items()), reverse=True)[:2]
+            gone = lambda ref: conn.execute("SELECT at FROM fadings WHERE ref=? AND (? = '' OR at IS NULL OR at <= ?)", (ref, until, until)).fetchone()
+            r["since"] = sorted(((str(p["at"])[:10], ref, p["now"], str(g["at"] or "some day")[:10] if (g := gone(ref)) else "") for ref, p in found.items()), reverse=True)[:2]

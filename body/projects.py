@@ -205,6 +205,8 @@ def note(home: Path, name: str, what: str, text: str, now: datetime | None = Non
     f.parent.mkdir(parents=True, exist_ok=True)
     with store.held(f):
         new = not f.exists()
+        if new and what == "closed" and old.exists() and _text(old).rstrip().endswith(f": {said}"):                # the same call once more
+            return f"{at} is closed already; its record is in {CLOSED.as_posix()}/{old.name}."
         if new and what != "goal":
             have = ", ".join(p.stem for p in open_ones(home)) or "none"
             raise Unfit(f"there is no open project {at!r} (open: {have}). Begin one with what='goal'")
@@ -226,12 +228,16 @@ def note(home: Path, name: str, what: str, text: str, now: datetime | None = Non
             body = _head(body, HEAD[what], said)
             body = _head(body, BEGUN, f"{now:%Y-%m-%d %H:%M}") if new else body
         elif what in LISTS:
-            gone = _settled(got, settles)
-            for e in gone:
-                body = _with_name(body, e)
             just = lambda e: (at := _stamp(e["day"], e["time"])) and e["time"] and abs(now - at) <= AGAIN
             same = next((e for e in got[what] if e["text"] == said and not e["by"] and e["named"] and just(e)), None) if got["entries"] else None
-            if same and gone and same not in gone:          # the same words again, now with what they settle: the entry is the same
+            had = same["settles"] if same else []
+            more = [r for r in re.split(r"[\s,;]+", settles) if r and r not in had]
+            if same and not more:                           # the same call once more: its answer got lost on the way
+                return f"It is on record already, as {same['ref']}, in {FOLDER.as_posix()}/{f.name}."
+            gone = _settled(got, " ".join(more))
+            for e in gone:
+                body = _with_name(body, e)
+            if same and same not in gone:          # the same words again, now with what they settle: the entry is the same
                 ref = same["ref"]
                 body = _put(body, same, _line(_stamp(same["day"], same["time"]), ref, said, learned_from or same["from"], [*same["settles"], *(e["ref"] for e in gone)], same["mind"] or mind))
             else:

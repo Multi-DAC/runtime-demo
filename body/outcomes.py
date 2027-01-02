@@ -100,9 +100,12 @@ def promise(home: Path, what: str, to: str = "Operator", by: str = "", now: date
     on = day(by, now.date()) if by.strip() else None
     if on and on < now.date():
         raise Unfit(f"{on} is past")
-    if twin := next((r for r in waiting(home, PROMISED) if r["what"].lower() == what.lower()), None):
+    to = " ".join(to.split()) or "Operator"
+    if twin := next((r for r in waiting(home, PROMISED) if r["what"].lower() == what.lower() and str(r.get("to") or "Operator").lower() == to.lower()), None):
+        if str(twin.get("at")) > (now - lasting.AGAIN).isoformat() and str(twin.get("look_on") or "") == (on.isoformat() if on else ""):
+            return twin                        # the same call, sent once more
         raise Unfit(f"it is on record already, as {twin['id']} of {str(twin.get('at'))[:10]}")
-    return _keep(home, PROMISED, what, now, to=" ".join(to.split()) or "Operator", look_on=on.isoformat() if on else "", links=lasting.links(links, home))
+    return _keep(home, PROMISED, what, now, to=to, look_on=on.isoformat() if on else "", links=lasting.links(links, home))
 
 
 def settle(home: Path, ref: str, came: str, what_happened: str, look_again: str = "", now: datetime | None = None) -> dict:
@@ -127,11 +130,14 @@ def settle(home: Path, ref: str, came: str, what_happened: str, look_again: str 
         if came == "holds":                                # what it was made from has changed, and it stands all the same
             lasting.review(row, told, now)
             return dict(row)
+        if row.get("came") == came and row.get("happened") == told and str(row.get("settled")) > (now - lasting.AGAIN).isoformat():             # the same call once more
+            return dict(row)
         if row.get("came"):                                # better known by now. What it was held for before counts no more, and isn't hidden
             row.setdefault("before", []).append({k: row.pop(k, None) for k in ("came", "happened", "settled")})
         if came == "not yet":
-            row["look_again"] = on.isoformat()
-            row.setdefault("looked", []).append(f"{now:%Y-%m-%d}: {told}")
+            row["look_again"], looked = on.isoformat(), f"{now:%Y-%m-%d}: {told}"
+            if looked not in row.setdefault("looked", [])[-1:]:
+                row["looked"].append(looked)
         else:
             row |= {"came": came, "happened": told, "settled": now.isoformat(timespec="minutes")}
         return dict(row)

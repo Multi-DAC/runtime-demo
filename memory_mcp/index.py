@@ -991,7 +991,7 @@ def known(ref: str) -> bool:
 
 def _mark_superseded(results: list[dict], conn, as_of) -> None:
     for r in results:
-        if r["source"] not in ("item", "record"):
+        if r["source"] not in ("item", "record", "store"):
             continue
         q = "SELECT new_ref, at FROM supersessions WHERE old_ref=?"
         p: list = [r["ref"]]
@@ -1001,7 +1001,7 @@ def _mark_superseded(results: list[dict], conn, as_of) -> None:
         if sup:
             r["superseded_by"] = sup["new_ref"]
             r["superseded_at"] = (sup["at"] or "")[:10]
-            r["superseded_why"] = why_corrected(item(sup["new_ref"])) if r["source"] == "item" else ""
+            r["superseded_why"] = why_corrected(item(sup["new_ref"])) if r["source"] != "record" else ""
 
 
 def why_corrected(row: dict) -> str:
@@ -1202,6 +1202,15 @@ def _again(row: dict, now: datetime) -> str:
     return ""
 
 
+def twin(text: str, olds: list[str]) -> str:
+    """The memory in which the same was written down a moment ago in place of the same ones: then this is that call once more, and nothing has been corrected twice."""
+    for p in (HOME / "memory" / "items").glob("itm_*.json") if olds else ():
+        row = lasting.read(p)
+        if row.get("content") == text and sorted(lasting.olds(row)) == sorted(olds) and not row.get("faded") and str(row.get("created")) > (datetime.now() - lasting.AGAIN).isoformat():
+            return p.stem
+    return ""
+
+
 def _index_new(row: dict, kind: str, qs: list[str], now: datetime) -> None:
     item_id, conn = row["id"], connect(waits_s=SOON_S)
     try:
@@ -1331,7 +1340,8 @@ def entry(ref: str, around: int = 2, max_chars: int = 12_000) -> str:
 
 def since(r: dict) -> str:
     """For an entry of a log that says what no longer stands: what stands now, on lines of its own."""
-    return "".join(f"\n  Since then, on {day}: {ref} {lasting.says(HOME, ref)}" for day, ref in r.get("since") or [])
+    said = lambda ref, text: lasting.says(HOME, ref) if ref.startswith("itm_") else " ".join(text.split())[:240]           # whether a memory is from outside stands in its file
+    return "".join(f"\n  Since then, on {day}: {ref} {said(ref, text)}" + (f" (and this was let go on {gone})" if gone else "") for day, ref, text, gone in r.get("since") or [])
 
 
 def _record_entry(conn, row, head, max_chars: int) -> str:

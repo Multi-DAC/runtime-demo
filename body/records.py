@@ -28,6 +28,7 @@ GROWS = re.compile(r"(\d{4}-\d\d-\d\d|(closed|projects)/[^/]+)\.md")            
 NOTICE = re.compile(r"\[(runtime|body|proposals?)\b")                                # the body's own, which are not in the daily log ("body" until 2027)
 LATE = re.compile(r"^\(Written \d\d:\d\d; it could not be sent until now\.\)\s*")     # body/outbox.py puts it before a reply
 CUT = "more chars not logged]"
+AT_ONCE = timedelta(minutes=2)     # the pieces of one long message follow each other within this
 
 
 # ------------------------------------------------------------------ the backup
@@ -122,7 +123,7 @@ def _messages(home: Path, state: Path, now: datetime, was: dict, new: dict) -> l
         with State(state) as db:
             rows = [dict(r) for r in db.conn.execute(f"SELECT * FROM {table} WHERE id > ? AND {when} > ? ORDER BY id",
                                                      (was.get(table, 0), "" if table in was else (now - FIRST_LOOK).isoformat()))]
-        lost = []
+        lost, before, so_far = [], datetime.min, 0                               # when the one before went out, and how much was said at one go up to now
         for r in rows:
             at = datetime.fromisoformat(r[when])
             if now - at < SETTLED:
@@ -130,9 +131,13 @@ def _messages(home: Path, state: Path, now: datetime, was: dict, new: dict) -> l
             marks[table] = r["id"]
             late = table == "said" and bool(LATE.match(r["text"] or ""))
             text = plain(daylog.as_kept(LATE.sub("", r["text"] or "")))[:ENOUGH]
-            if table == "said" and (r["file"] or NOTICE.match(text)) or not text or logged(at, text, late):
+            if table == "said" and (r["file"] or NOTICE.match(text)) or not text:
                 continue
-            if table == "inbox" or not any(CUT in logs[d] for d in days(at, late)):        # else it may be the end of a long one, which the log leaves out and says so
+            so_far, before = (so_far if at - before <= AT_ONCE else 0) + len(r["text"]), at
+            if logged(at, text, late):
+                continue
+            the_end = late or so_far - len(r["text"]) >= daylog.CAP * 0.9                   # of a long one, which the log leaves out and says so
+            if table == "inbox" or not the_end or not any(CUT in logs[d] for d in days(at, late)):
                 lost.append(at)
         marks.setdefault(table, was.get(table, 0))
         if lost:
@@ -144,6 +149,8 @@ def _messages(home: Path, state: Path, now: datetime, was: dict, new: dict) -> l
 
 def _days(home: Path, state: Path, now: datetime, was: dict, new: dict) -> list[tuple[str, str]]:
     days = missed_days(home, now)
+    new["days"] = [d.isoformat() for d in days]
+    days = [d for d in days if d.isoformat() not in was.get("days", [])]
     return [(f"days {days[-1]}", f"the session record of {len(days)} day(s) is missing, the first of {days[0]}")] if days else []
 
 
@@ -182,12 +189,16 @@ def _memory(home: Path, state: Path, now: datetime, was: dict, new: dict) -> lis
             elif KEPT.fullmatch(ln) and ln not in found and _wrong_with(home / ln) == "gone":
                 found[ln] = "gone", at
     new["commit"] = head                                                        # not before: what couldn't be looked through now is looked through tomorrow
+    with State(state) as db:
+        erased = {f"memory/items/{ref}.json" for ref in json.loads(db.get("erased") or "[]")}              # on the page, by Operator
+    key = lambda n: hashlib.sha1(f"{n} {found[n][0]}".encode()).hexdigest()[:10]                              # the loss itself: a second one in the same file is news
+    new["lost"] = sorted(key(n) for n in found)
+    found = {n: f for n, f in found.items() if n not in erased and key(n) not in was.get("lost", [])}
     if not found:
         return []
     name, (_, at) = next(iter(found.items()))
     first = ", ".join(f"{n} ({w})" for n, (w, _) in list(found.items())[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
-    which = hashlib.sha1(repr(sorted((n, w) for n, (w, _) in found.items())).encode()).hexdigest()[:10]        # the loss itself: a second one in the same file is news
-    return [(f"memory {which}", f"{len(found)} file(s) of its memory have lost something since the last look: {first}. As it was: git -C \"{home}\" show {at}:{name}")]
+    return [(f"memory {' '.join(sorted(key(n) for n in found))}", f"{len(found)} file(s) of its memory have lost something since the last look: {first}. As it was: git -C \"{home}\" show {at}:{name}")]
 
 
 def _moved(f: Path) -> list[Path]:
